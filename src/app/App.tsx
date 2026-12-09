@@ -1,0 +1,197 @@
+import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { LibraryList } from "../features/library/LibraryList";
+import { PanelSeparator } from "../features/workspace/PanelSeparator";
+import { useWorkspaceWidth } from "../features/workspace/useWorkspaceWidth";
+import type { LibraryItem, LibraryPort } from "../platform/contracts/library";
+import "../App.css";
+
+interface AppProps {
+  library: LibraryPort;
+  nativeAvailable: boolean;
+  desktopTools?: ReactNode;
+}
+
+type Panel = "library" | "chat";
+type FocusTarget = Panel | "library-toggle" | "chat-toggle" | "document";
+
+const sidePanel = {
+  library: { minimum: 176, maximum: 320 },
+  chat: { minimum: 224, maximum: 384 },
+};
+
+export default function App({ library, nativeAvailable, desktopTools }: AppProps) {
+  const [active, setActive] = useState<LibraryItem>();
+  const [widePanels, setWidePanels] = useState({ library: true, chat: true });
+  const [drawer, setDrawer] = useState<Panel>();
+  const [widths, setWidths] = useState({ library: 244, chat: 308 });
+  const [focusTarget, setFocusTarget] = useState<FocusTarget>();
+  const viewportWidth = useWorkspaceWidth();
+  const compact = viewportWidth < 1040;
+  const libraryVisible = compact ? drawer === "library" : widePanels.library;
+  const chatVisible = compact ? drawer === "chat" : widePanels.chat;
+  const libraryToggle = useRef<HTMLButtonElement>(null);
+  const chatToggle = useRef<HTMLButtonElement>(null);
+  const libraryTitle = useRef<HTMLHeadingElement>(null);
+  const chatDraft = useRef<HTMLTextAreaElement>(null);
+  const documentTitle = useRef<HTMLHeadingElement>(null);
+  const libraryPanel = useRef<HTMLElement>(null);
+  const chatPanel = useRef<HTMLElement>(null);
+  const focusInPanel = useRef<Panel>(null);
+
+  useLayoutEffect(() => {
+    const targets = {
+      library: libraryTitle,
+      chat: chatDraft,
+      "library-toggle": libraryToggle,
+      "chat-toggle": chatToggle,
+      document: documentTitle,
+    };
+
+    if (focusTarget) {
+      targets[focusTarget].current?.focus();
+      setFocusTarget(undefined);
+    } else if (focusInPanel.current === "library" && !libraryVisible) {
+      libraryToggle.current?.focus();
+    } else if (focusInPanel.current === "chat" && !chatVisible) {
+      chatToggle.current?.focus();
+    }
+  }, [focusTarget, libraryVisible, chatVisible]);
+
+  function showOrHide(panel: Panel) {
+    const alreadyVisible = panel === "library" ? libraryVisible : chatVisible;
+    if (compact) {
+      setDrawer(alreadyVisible ? undefined : panel);
+    } else {
+      setWidePanels((previous) => ({ ...previous, [panel]: !alreadyVisible }));
+    }
+    setFocusTarget(alreadyVisible ? `${panel}-toggle` : panel);
+  }
+
+  function handlePanelEscape(event: KeyboardEvent<HTMLElement>, panel: Panel) {
+    if (!compact || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    showOrHide(panel);
+  }
+
+  function selectItem(item: LibraryItem) {
+    setActive(item);
+    if (compact) setDrawer(undefined);
+    setFocusTarget("document");
+  }
+
+  function getPanelMaximum(panel: Panel) {
+    return Math.max(sidePanel[panel].minimum, Math.min(sidePanel[panel].maximum, viewportWidth - 48));
+  }
+
+  function getPanelWidth(panel: Panel) {
+    return Math.min(widths[panel], getPanelMaximum(panel));
+  }
+
+  function resizePanel(panel: Panel, width: number) {
+    setWidths((previous) => ({ ...previous, [panel]: width }));
+  }
+
+  const panelStyles = {
+    "--library-width": `${getPanelWidth("library")}px`,
+    "--chat-width": `${getPanelWidth("chat")}px`,
+  } as CSSProperties;
+
+  return (
+    <div className="app-shell" onFocusCapture={(event) => {
+      const current = event.target;
+      focusInPanel.current = libraryPanel.current?.contains(current) || current.id === "library-separator"
+        ? "library"
+        : chatPanel.current?.contains(current) || current.id === "chat-separator" ? "chat" : null;
+    }}>
+      <header className="app-header">
+        <h1><span className="brand-mark" aria-hidden="true">∑</span>MathNotes</h1>
+        <div className="toolbar">
+          <button type="button" ref={libraryToggle} aria-controls="library-panel" aria-expanded={libraryVisible} onClick={() => showOrHide("library")}>
+            Biblioteka
+          </button>
+          <button type="button" ref={chatToggle} aria-controls="chat-panel" aria-expanded={chatVisible} onClick={() => showOrHide("chat")}>
+            Czat
+          </button>
+        </div>
+      </header>
+      <div
+        className="workspace"
+        data-compact={compact}
+        data-library-open={libraryVisible}
+        data-chat-open={chatVisible}
+        style={panelStyles}
+        onKeyDown={(event) => {
+          if (focusInPanel.current) handlePanelEscape(event, focusInPanel.current);
+        }}
+      >
+        <aside
+          ref={libraryPanel}
+          id="library-panel"
+          className="side-panel library-panel"
+          aria-labelledby="library-title"
+          hidden={!libraryVisible}
+        >
+          <header className="panel-heading">
+            <h2 id="library-title" ref={libraryTitle} tabIndex={-1}>Biblioteka</h2>
+            <button type="button" className="close-button" aria-label="Ukryj bibliotekę" onClick={() => showOrHide("library")}>×</button>
+          </header>
+          <div className="panel-content">
+            <LibraryList library={library} selectedId={active?.id} onSelect={selectItem} />
+          </div>
+        </aside>
+        {libraryVisible && (
+          <PanelSeparator
+            panelId="library-panel"
+            label="Szerokość biblioteki"
+            side="left"
+            width={getPanelWidth("library")}
+            minimum={sidePanel.library.minimum}
+            maximum={getPanelMaximum("library")}
+            onResize={(width) => resizePanel("library", width)}
+          />
+        )}
+        <main className="document-panel" aria-labelledby="document-title">
+          <div className="document-sheet">
+            {active && <p className="document-kind">{active.kind === "note" ? "Notatka" : "Dokument PDF"}</p>}
+            <h2 id="document-title" ref={documentTitle} tabIndex={-1}>{active?.title ?? "Obszar roboczy"}</h2>
+            <p>{active ? "Podgląd dokumentu jest niedostępny." : "Wybierz pozycję z biblioteki."}</p>
+            {desktopTools}
+          </div>
+        </main>
+        {chatVisible && (
+          <PanelSeparator
+            panelId="chat-panel"
+            label="Szerokość czatu"
+            side="right"
+            width={getPanelWidth("chat")}
+            minimum={sidePanel.chat.minimum}
+            maximum={getPanelMaximum("chat")}
+            onResize={(width) => resizePanel("chat", width)}
+          />
+        )}
+        <aside
+          ref={chatPanel}
+          id="chat-panel"
+          className="side-panel chat-panel"
+          aria-labelledby="chat-title"
+          hidden={!chatVisible}
+        >
+          <header className="panel-heading">
+            <h2 id="chat-title">Czat</h2>
+            <button type="button" className="close-button" aria-label="Ukryj czat" onClick={() => showOrHide("chat")}>×</button>
+          </header>
+          <div className="panel-content chat-content">
+            <p>Wysyłanie wiadomości jest niedostępne.</p>
+            <div className="draft-field">
+              <label htmlFor="chat-draft">Szkic wiadomości</label>
+              <textarea id="chat-draft" ref={chatDraft} />
+            </div>
+          </div>
+        </aside>
+      </div>
+      <footer className="app-footer">
+        {nativeAvailable ? "Biblioteka w aplikacji desktopowej" : "Tryb przeglądarkowy · Funkcje systemowe niedostępne"}
+      </footer>
+    </div>
+  );
+}

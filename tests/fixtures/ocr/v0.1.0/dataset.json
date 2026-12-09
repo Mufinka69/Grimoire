@@ -1,0 +1,908 @@
+{
+  "version": "0.1.0",
+  "kind": "generated-handwriting-style-controls",
+  "pdf": {
+    "path": "pages.pdf",
+    "sha256": "0a33099f4f09dacbe0d774272f217235495e6a4221ed5def0948423726b83798"
+  },
+  "samples": [
+    {
+      "id": "pl-01",
+      "sourcePage": 1,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "granica",
+        "czysty"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Żółtym kolorem podkreślę granicę."
+        },
+        {
+          "kind": "math",
+          "content": "\\lim_{n\\to\\infty}\\frac{2}{n}=0",
+          "typographicAlternatives": [
+            "\\lim_{n\\to\\infty}\\dfrac{2}{n}=0"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-01.png",
+      "sha256": "930608ed92ddbdca57f3fce84b398189f7ef770de22af5351fbfa4aa1a1761ef",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-02",
+      "sourcePage": 2,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "macierz",
+        "cień"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Później sprawdzę kolejność wierszy."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{pmatrix}2&-1\\\\0&3\\end{pmatrix}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-02.png",
+      "sha256": "cbe17a8731c1926b2315485210e3184c0ffaff5c7d2164520a15de34e8d11a1f",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-03",
+      "sourcePage": 3,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "wiersze",
+        "obrót"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "W dowodzie użyję dwóch równości."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{aligned}a_{2}+1&=3\\\\a_{2}&=2\\end{aligned}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-03.png",
+      "sha256": "3a43d9b31a877c2d6e923a254e067b7746269e367a4261bac2dba5725124f7c7",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-04",
+      "sourcePage": 4,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "ułamek",
+        "rozmycie"
+      ],
+      "criticalAuthorError": true,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Zapiszę ułamek i błędną równość."
+        },
+        {
+          "kind": "math",
+          "content": "\\frac{1}{\\frac{1}{2}}=3",
+          "typographicAlternatives": [
+            "\\dfrac{1}{\\dfrac{1}{2}}=3"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-04.png",
+      "sha256": "04c6da5f5d7d73338807961144a1c9918f9a146870c29c32aad4d2bf7ab8c92a",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-05",
+      "sourcePage": 5,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "skreślenie",
+        "kadr"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Pomyłkę skreślam, treść zostaje."
+        },
+        {
+          "kind": "math",
+          "content": "\\cancel{a_2=3}\\quad a_2=2",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-05.png",
+      "sha256": "b06298896adbe5517c34763275254b0f5a5b64f2f5ce359fd08054e1d6aed7f4",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-06",
+      "sourcePage": 6,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "indeksy",
+        "czysty"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Określę wyraz ciągu po kolei."
+        },
+        {
+          "kind": "math",
+          "content": "a_{2}=2^2",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-06.png",
+      "sha256": "ea6a676efc5a5b4d3ab614da43834b981540e41925c6d6110db3fdfcb491abea",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-07",
+      "sourcePage": 7,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "granica",
+        "cień"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Żółtym kolorem podkreślę granicę."
+        },
+        {
+          "kind": "math",
+          "content": "\\lim_{n\\to\\infty}\\frac{3}{n}=0",
+          "typographicAlternatives": [
+            "\\lim_{n\\to\\infty}\\dfrac{3}{n}=0"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-07.png",
+      "sha256": "5d99121183b852426e4de89dc5225ddc56db54b5cddbd96aad6fd919e594110a",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-08",
+      "sourcePage": 8,
+      "split": "development",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "macierz",
+        "obrót"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Później sprawdzę kolejność wierszy."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{pmatrix}3&-1\\\\0&4\\end{pmatrix}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Łatwy fragment."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-08.png",
+      "sha256": "2eb36474a2b3d80684603a258828a1a561ca12bd4e465eed8998ddf97a8529a0",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-09",
+      "sourcePage": 9,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": true,
+      "labels": [
+        "wiersze",
+        "rozmycie"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "W dowodzie użyję dwóch równości."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{aligned}a_{3}+1&=4\\\\a_{3}&=3\\end{aligned}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-09.png",
+      "sha256": "e103c8cc7538fb1d6229b7b26c47ceadfd35a80c49e251734bc36946f8405bf2",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-10",
+      "sourcePage": 10,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": true,
+      "labels": [
+        "ułamek",
+        "kadr"
+      ],
+      "criticalAuthorError": true,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Zapiszę ułamek i błędną równość."
+        },
+        {
+          "kind": "math",
+          "content": "\\frac{1}{\\frac{1}{3}}=4",
+          "typographicAlternatives": [
+            "\\dfrac{1}{\\dfrac{1}{3}}=4"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-10.png",
+      "sha256": "fa84dbc6fddba25ca08bdfa58f8be73e8b4b629acc436142de63ced6ef047acc",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-11",
+      "sourcePage": 11,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": true,
+      "labels": [
+        "skreślenie",
+        "czysty"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Pomyłkę skreślam, treść zostaje."
+        },
+        {
+          "kind": "math",
+          "content": "\\cancel{a_3=4}\\quad a_3=3",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-11.png",
+      "sha256": "9d1b52b62a56996eb3224b3b05fde001979442f5730b42afcadb495f6001f8b6",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-12",
+      "sourcePage": 12,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": true,
+      "labels": [
+        "indeksy",
+        "cień"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Określę wyraz ciągu po kolei."
+        },
+        {
+          "kind": "math",
+          "content": "a_{3}=3^2",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-12.png",
+      "sha256": "e5353e2b9fe008f58cfddae7adf940ec35a984c331aeaf8b6b1be1940961cc24",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-13",
+      "sourcePage": 13,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "granica",
+        "obrót"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Żółtym kolorem podkreślę granicę."
+        },
+        {
+          "kind": "math",
+          "content": "\\lim_{n\\to\\infty}\\frac{4}{n}=0",
+          "typographicAlternatives": [
+            "\\lim_{n\\to\\infty}\\dfrac{4}{n}=0"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-13.png",
+      "sha256": "4f342b74c38680e67b2be8bd54f6a88691614564a04607ec64860e7205fb59cf",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-14",
+      "sourcePage": 14,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "macierz",
+        "rozmycie"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Później sprawdzę kolejność wierszy."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{pmatrix}4&-1\\\\0&5\\end{pmatrix}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-14.png",
+      "sha256": "bfeac94142ac4d915b07fa14736f2ecb048c229572dc50f41b812e867b5f5bff",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-15",
+      "sourcePage": 15,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "wiersze",
+        "kadr"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "W dowodzie użyję dwóch równości."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{aligned}a_{4}+1&=5\\\\a_{4}&=4\\end{aligned}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-15.png",
+      "sha256": "ae3b416b37eebba5799770a442ae5d16d918c79b6133d39b6a69c32fd522546f",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-16",
+      "sourcePage": 16,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "ułamek",
+        "czysty"
+      ],
+      "criticalAuthorError": true,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Zapiszę ułamek i błędną równość."
+        },
+        {
+          "kind": "math",
+          "content": "\\frac{1}{\\frac{1}{4}}=5",
+          "typographicAlternatives": [
+            "\\dfrac{1}{\\dfrac{1}{4}}=5"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Źródło: zapis z ćwiczeń."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-16.png",
+      "sha256": "cb30dfe78f02a0a86e625663a2f88a239119d8ae292f104c19c2697e95d4df5c",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-17",
+      "sourcePage": 17,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "skreślenie",
+        "cień"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Pomyłkę skreślam, treść zostaje."
+        },
+        {
+          "kind": "math",
+          "content": "\\cancel{a_4=5}\\quad a_4=4",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-17.png",
+      "sha256": "b07b4855d43554a8aa9ff03f571fc60b374f720cc5ee773b61e7cb57910a477e",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-18",
+      "sourcePage": 18,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "indeksy",
+        "obrót"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Określę wyraz ciągu po kolei."
+        },
+        {
+          "kind": "math",
+          "content": "a_{4}=4^2",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-18.png",
+      "sha256": "38f7f3713986b3763ed3658c2367c8e0bceac5f513c8f71eeecf92c562949a5f",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-19",
+      "sourcePage": 19,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "granica",
+        "rozmycie"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Żółtym kolorem podkreślę granicę."
+        },
+        {
+          "kind": "math",
+          "content": "\\lim_{n\\to\\infty}\\frac{5}{n}=0",
+          "typographicAlternatives": [
+            "\\lim_{n\\to\\infty}\\dfrac{5}{n}=0"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-19.png",
+      "sha256": "25291465c697661fd0d65ea0843834083e4226913edbb441d1752ab9734847de",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-20",
+      "sourcePage": 20,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "macierz",
+        "kadr"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Później sprawdzę kolejność wierszy."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{pmatrix}5&-1\\\\0&6\\end{pmatrix}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-20.png",
+      "sha256": "f684b3576df4fae29cc2ad65e8e89605f525a039416eb7d6b8f5e035d8c46f65",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-21",
+      "sourcePage": 21,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "wiersze",
+        "czysty"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "W dowodzie użyję dwóch równości."
+        },
+        {
+          "kind": "math",
+          "content": "\\begin{aligned}a_{5}+1&=6\\\\a_{5}&=5\\end{aligned}",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-21.png",
+      "sha256": "99158f9aa07c90ac5d451768e61157170a9ebb3fcb06f68130c0863a21f933a2",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-22",
+      "sourcePage": 22,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "ułamek",
+        "cień"
+      ],
+      "criticalAuthorError": true,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Zapiszę ułamek i błędną równość."
+        },
+        {
+          "kind": "math",
+          "content": "\\frac{1}{\\frac{1}{5}}=6",
+          "typographicAlternatives": [
+            "\\dfrac{1}{\\dfrac{1}{5}}=6"
+          ]
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-22.png",
+      "sha256": "97e1893e58764c3210965cd70fbcf136cf7fa375db6ed8ee390fc296627679aa",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-23",
+      "sourcePage": 23,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "skreślenie",
+        "obrót"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Pomyłkę skreślam, treść zostaje."
+        },
+        {
+          "kind": "math",
+          "content": "\\cancel{a_5=6}\\quad a_5=5",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [],
+      "image": "images/pl-23.png",
+      "sha256": "9bc0e964bc488ae285b156e5802ca81d839d4e9653a5439ac4848a79ce59af41",
+      "width": 960,
+      "height": 720
+    },
+    {
+      "id": "pl-24",
+      "sourcePage": 24,
+      "split": "heldout",
+      "repeatAndCorrectionTiming": false,
+      "labels": [
+        "indeksy",
+        "rozmycie"
+      ],
+      "criticalAuthorError": false,
+      "blocks": [
+        {
+          "kind": "text",
+          "content": "Określę wyraz ciągu po kolei."
+        },
+        {
+          "kind": "math",
+          "content": "a_{5}=5^2",
+          "typographicAlternatives": []
+        },
+        {
+          "kind": "text",
+          "content": "Pośpiech szkodzi jakości."
+        }
+      ],
+      "uncertainties": [
+        {
+          "rect": {
+            "x": 655,
+            "y": 249,
+            "width": 62,
+            "height": 49
+          },
+          "label": "nieczytelny znak na marginesie"
+        }
+      ],
+      "image": "images/pl-24.png",
+      "sha256": "7660593552db307149b89664a2f4dd535cdcc4ae05fd5469a8d7c0f7bf7a1ed2",
+      "width": 960,
+      "height": 720
+    }
+  ],
+  "questions": [
+    {
+      "id": "q1",
+      "question": "W którym fragmencie ze źródeł pl-02 i pl-03 występuje macierz?",
+      "sources": [
+        2,
+        3
+      ],
+      "answer": "Macierz występuje na stronie 2.",
+      "pages": [
+        2
+      ]
+    },
+    {
+      "id": "q2",
+      "question": "Co zapisano po prawej stronie równości z piętrowym ułamkiem na stronie 4?",
+      "sources": [
+        4,
+        5
+      ],
+      "answer": "3",
+      "pages": [
+        4
+      ]
+    },
+    {
+      "id": "q3",
+      "question": "Jak na stronie 10 oznaczono pierwiastek?",
+      "sources": [
+        10,
+        11
+      ],
+      "answer": null,
+      "pages": []
+    },
+    {
+      "id": "q4",
+      "question": "Na której z zaznaczonych stron 2 i 3 zapisano, że granica wynosi 0?",
+      "sources": [
+        2,
+        3
+      ],
+      "answer": null,
+      "pages": []
+    },
+    {
+      "id": "q5",
+      "question": "Jaki jest drugi wiersz układu równości na stronie 9?",
+      "sources": [
+        8,
+        9
+      ],
+      "answer": "a_{3}=3",
+      "pages": [
+        9
+      ]
+    }
+  ]
+}

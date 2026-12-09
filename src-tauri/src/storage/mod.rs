@@ -1,0 +1,199 @@
+use std::{
+    fmt::{self, Write},
+    fs::{self, DirBuilder, File, OpenOptions},
+    io,
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
+
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+mod backup;
+
+const SCHEMA_VERSION: i64 = 1;
+const INITIAL_MIGRATION: &str = include_str!("../../migrations/0001_profile.sql");
+const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+pub(crate) enum ProfileError {
+    NewerSchema,
+    InvalidSchema,
+    Locked,
+    UnsafePath,
+    Io(io::Error),
+    Sqlite(rusqlite::Error),
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NewerSchema => f.write_str("newer profile schema"),
+            Self::InvalidSchema => f.write_str("invalid profile schema"),
+            Self::Locked => f.write_str("profile locked"),
+            Self::UnsafePath => f.write_str("unsafe profile directory or file"),
+            Self::Io(error) => write!(f, "profile I/O error: {error}"),
+            Self::Sqlite(error) => write!(f, "SQLite error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProfileError {}
+
+impl From<io::Error> for ProfileError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<rusqlite::Error> for ProfileError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+pub(crate) struct Profile {
+    // Drop the database before releasing the process-wide profile lock.
+    _writer: Mutex<Connection>,
+    _lock: File,
+}
+
+impl Profile {
+    pub(crate) fn open(root: &Path) -> Result<Self, ProfileError> {
+        create_private_dir(root)?;
+        let lock = open_profile_lock(root)?;
+        let path = root.join("profile.sqlite3");
+        let existed = regular_file_exists(&path)?;
+        if existed {
+            // Refuse a newer schema before opening a writable connection or changing its settings.
+            schema_version(&open_readonly(&path)?)?;
+        }
+
+        let mut connection = Connection::open(&path)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let version = schema_version(&connection)?;
+        if version < SCHEMA_VERSION {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let version = schema_version(&tx)?;
+            if existed {
+                backup::save(root, &path, &tx, version)?;
+            }
+            tx.execute_batch(INITIAL_MIGRATION)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![SCHEMA_VERSION, migration_checksum()],
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        validate_history(&connection)?;
+        let mode: String =
+            connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(ProfileError::InvalidSchema);
+        }
+        Ok(Self {
+            _writer: Mutex::new(connection),
+            _lock: lock,
+        })
+    }
+}
+
+fn open_readonly(path: &Path) -> Result<Connection, ProfileError> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(connection)
+}
+
+fn schema_version(connection: &Connection) -> Result<i64, ProfileError> {
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(ProfileError::NewerSchema);
+    }
+    if version < 0 {
+        return Err(ProfileError::InvalidSchema);
+    }
+    Ok(version)
+}
+
+fn migration_checksum() -> String {
+    hex_digest(&Sha256::digest(INITIAL_MIGRATION))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").expect("writing to a String is infallible");
+    }
+    hex
+}
+
+fn validate_history(connection: &Connection) -> Result<(), ProfileError> {
+    let applies: bool = connection.query_row(
+        "SELECT count(*) = 1 AND max(version = ?1 AND checksum = ?2) = 1 FROM schema_migrations",
+        params![SCHEMA_VERSION, migration_checksum()],
+        |row| row.get(0),
+    )?;
+    if !applies {
+        return Err(ProfileError::InvalidSchema);
+    }
+    Ok(())
+}
+
+pub(super) fn create_private_dir(path: &Path) -> Result<(), ProfileError> {
+    if path.try_exists()? {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(ProfileError::UnsafePath);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(ProfileError::UnsafePath);
+            }
+        }
+        return Ok(());
+    }
+
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    Ok(())
+}
+
+fn regular_file_exists(path: &Path) -> Result<bool, ProfileError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(ProfileError::UnsafePath),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn open_profile_lock(root: &Path) -> Result<File, ProfileError> {
+    let path = root.join("writer.lock");
+    regular_file_exists(&path)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ProfileError::Locked),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

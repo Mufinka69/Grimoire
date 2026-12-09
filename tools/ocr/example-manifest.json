@@ -1,0 +1,18 @@
+{
+  "execution": "scripted-local",
+  "attemptId": "ocr-control-001",
+  "task": "transcribe",
+  "recipient": "local-test-fixture",
+  "modelId": "scripted-reference-v1",
+  "corpusVersion": "0.1.0",
+  "systemPolicyVersion": "ocr-pl-math-v1",
+  "responseSchemaVersion": "ordered-blocks-pixel-rect-v1",
+  "image": {
+    "sampleId": "pl-01",
+    "width": 960,
+    "height": 720,
+    "sha256": "930608ed92ddbdca57f3fce84b398189f7ef770de22af5351fbfa4aa1a1761ef"
+  },
+  "outputTokenCap": 2000,
+  "estimatedCostUsd": 0
+}

@@ -1,0 +1,39 @@
+# Praca w repozytorium MathNotes
+
+P0 jest zamknięty. Właściciel zatwierdził dokumentację po drugiej recenzji i rozpoczęcie P1 w zakresie [rejestru decyzji](docs/DECISIONS.md). Rozpoczęcie P2 wymaga osobnego polecenia właściciela.
+
+## Od wyboru zadania do odbioru
+
+1. Sprawdź stan Git, najbliższe instrukcje i istniejącą konfigurację. Szanuj cudze zmiany. Przeczytaj [wymagania](docs/REQUIREMENTS.md), [architekturę](docs/ARCHITECTURE.md) i decyzje dotyczące zadania.
+2. Koordynator wybiera odblokowane zadanie z [listy zadań](docs/TASKS.md), podaje oczekiwany rezultat, właściciela plików i próbę odbiorową. Równoległe prace dziel według odpowiedzialności. Zmiany wspólnych DTO uzgadniaj przed edycją obu stron.
+3. Pracuj w zakresie zadania. Nową zależność uzasadnij konkretną potrzebą, uwzględniając wpływ na rozmiar, bezpieczeństwo i tryb offline. Manifest i właściwy lockfile aktualizuj razem.
+4. Sprawdź normalny przepływ użytkownika i opisany przypadek awarii. Przekaż recenzentowi identyfikator zadania, zmiany, wyniki i ograniczenia prób. Po odbiorze odnotuj dowód w [postępie](docs/PROGRESS.md). Zmianę zaakceptowanego założenia przedstaw właścicielowi w rejestrze decyzji.
+
+## Odpowiedzialność ról
+
+| Rola | Zakres | Przekazanie do odbioru |
+|---|---|---|
+| frontend | React, dostępność, porty TS, edycja, PDF.js i stany operacji | Scenariusz UI na adapterze pamięciowym, wynik w oknie desktopowym |
+| backend | Rust, komendy, kolejki, pliki, migracje, kompilator i magazyn sekretów | Test przypadku użycia, trwałości lub izolacji wraz z kontraktem IPC |
+| ai-engineer | Transkrypcja, możliwości dostawców, budowa kontekstu, budżety, cytowania i RAG | Manifest przykładowego żądania na fikcyjnych danych i wynik ewaluacji |
+| reviewer | Niezależny przegląd wymagań, zmian i testów | Ustalenia według wagi, lokalizacja, skutek i sposób sprawdzenia |
+
+Każda rola ma własny plik w [.codex/agents](.codex/agents/). Pliki ról pozostawiają wybór modelu i nakładu rozumowania sesji lub wywołaniu. Uprawnienia pochodzą z sesji. Reviewer przekazuje uwagi bez edytowania ocenianej zmiany. Konfiguracje stosują projektowy format samodzielnych plików TOML. [Dokumentacja subagentów Codex](https://developers.openai.com/codex/subagents/)
+
+### Wybór modeli Codex
+
+Do rutynowej implementacji, małych testów i poprawek wybieraj GPT-6.2 Sol. Do złożonej diagnozy oraz niezależnej recenzji używaj GPT-6.2 Astra, jeśli klient i plan udostępniają model. Uruchamiaj reviewera z krótką listą zmian, plików i ryzyk. Jeśli model nie jest dostępny, jawnie podaj model faktycznie wybrany. [Dobór modelu w Codex](https://learn.chatgpt.com/docs/model-selection)
+
+Użycie subagentów zależy od kontekstu, modelu, rozumowania i narzędzi. Ogranicz liczbę równoległych zadań do faktycznie rozłącznych zakresów. Przekazuj odnośniki do istniejących ustaleń, by uniknąć powielania analizy. Korzystaj z trybu Standard i bieżącego podglądu użycia klienta. Limity i dostępność zależą od planu i ustawień przestrzeni roboczej. W plikach TOML pozostają sprawdzone pola opisujące role. Wybór Astra do recenzji jest indywidualny, dzięki czemu zwykłe prace mogą korzystać z Sol bez zmiany repozytorium. [Limity i rozliczenia Codex](https://learn.chatgpt.com/docs/pricing)
+
+## Granice w kodzie i danych
+
+- Widoki zależą od portów aplikacji. Importy API Tauri skupiaj w adapterze desktopowym. Rust odpowiada za uprawnienia, zapis i komunikację z usługami AI.
+- Przekazuj przez IPC identyfikatory, ograniczone zakresy i błędy typowane. Pracę długotrwałą wykonuj poza wątkiem interfejsu. Obsługuj anulowanie, ponowienie i wyniki spóźnione względem rewizji.
+- Używaj syntetycznych zdjęć, PDF i kluczy w testach. Dane importowane, tekst modelu i log kompilatora traktuj jako treść niezaufaną. Testy domyślnie działają bez wysyłania danych i bez opłat.
+- Klucze należą do systemowego magazynu sekretów. Kompilację niezaufanego LaTeX uruchamiaj wyłącznie w zweryfikowanej izolacji systemowej. Stosuj te same zasady do LaTeX utworzonego przez model.
+- Zachowuj oryginalną notację, błędy autora i polskie znaki. Odróżniaj tekst źródłowy, wynik rozpoznania i zatwierdzoną redakcję.
+
+## Polecenia repozytorium
+
+Frontend używa pnpm i pliku `pnpm-lock.yaml`. `pnpm dev` uruchamia Vite, `pnpm build` sprawdza TypeScript i tworzy pakiet, a `pnpm tauri dev` uruchamia okno desktopowe po przygotowaniu środowiska Tauri. Rust ma manifest i lockfile w `src-tauri/`. Po wprowadzeniu kodu Rust stosuj `cargo test --locked --manifest-path src-tauri/Cargo.toml`. Próby przeglądarkowe i wydaniowe P1 opisano w [raporcie odbioru](docs/P1_REVIEW.md#powtórzenie-scenariuszy-ui).
