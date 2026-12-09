@@ -40,9 +40,15 @@ pdfinfo tests/fixtures/ocr/v0.1.0/pages.pdf
 
 Skrypt punktacji używa biblioteki standardowej Pythona. Regeneracja to osobny krok z Pillow 13.0.0 i lokalnymi fontami Z003 i Noto Sans Math. Do odtworzenia w tym samym środowisku można użyć `python tools/ocr/make_controls.py --out <katalog>`. Apple, Windows i różne wersje Pillow, fontów, FreeType oraz bibliotek kodowania mogą dać inne bajty. Zapisane pliki i ich sumy identyfikują zestaw testowy.
 
-### Progi do zatwierdzenia przed zamrożeniem
+### Zebranie odręcznych fotografii i odbiór lokalny
 
-| Metryka | Proponowany próg na 16 próbkach ślepych |
+Uczestnicy mają 24 karty do ręcznego przepisania, a operator ma ustalony przydział 8/16, sposób fotografowania, procedurę dwóch niezależnych adnotacji i walidator integralności działający offline. Wyniki na odręcznych fotografiach wymagają lokalnego przekazania zdjęć i zamrożenia danych zgodnie z instrukcją. [Instrukcja uczestnika i operatora](OCR_CAPTURE.md) · [Karty](OCR_CARDS.md)
+
+T10 wykorzystuje oddzielne przykłady PL i matematyki do lokalnego podglądu, w tym indeksy, piętrowe ułamki, błędną równość autora, nieznane makro i przekroczenie limitu wzoru. [Zestaw T10](../tests/fixtures/ocr/t10-preview.json)
+
+### Progi wyjściowe przed zamrożeniem
+
+| Metryka | Próg wyjściowy na 16 próbkach ślepych |
 |---|---:|
 | Kompletność i poprawny format | ≥ 15/16 |
 | Błąd znaków tekstu po NFC | ≤ 5% łącznie, brak odpowiedzi liczy się jako usunięcie znaków |
@@ -85,4 +91,4 @@ Wersja robocza instrukcji `ocr-pl-math-v1` wymaga zapisania widocznej treści w 
 
 Przykładowy lokalny manifest wskazuje jedną kontrolę i jej rzeczywisty hash, odbiorcę testowego, wersje instrukcji i schematu oraz pułap odpowiedzi. [Manifest próbny](../tools/ocr/example-manifest.json)
 
-Planować do 45 s na jedno żądanie; 56 sekwencyjnych żądań oznacza maksymalnie około 42 min samego oczekiwania przy takim limicie. Zapisać osobno czas lokalnego przygotowania, czas całej odpowiedzi, status zakończenia i rzeczywiste jednostki użycia. Ręczna korekta zachodzi po pomiarze odpowiedzi, na czterech zawczasu ustalonych stronach i ze skrytymi nazwami kandydatów. Proponowany zakres O03 i progi wymagają zatwierdzenia. Porównanie pozostaje otwarte do czasu przygotowania i zamrożenia zbioru odręcznego.
+Planować do 45 s na jedno żądanie. Przy 56 sekwencyjnych żądaniach daje to maksymalnie około 42 min samego oczekiwania. Zapisać osobno czas lokalnego przygotowania, czas całej odpowiedzi, status zakończenia i rzeczywiste jednostki użycia. Ręczna korekta zachodzi po pomiarze odpowiedzi, na czterech zawczasu ustalonych stronach i ze skrytymi nazwami kandydatów. Właściciel przyjął progi jako punkt wyjścia i odroczył porównanie do zebrania i zamrożenia odręcznych próbek oraz osobnego zatwierdzenia zakresu i budżetu O03. Obecny limit wywołań i transferu do dostawców wynosi zero.

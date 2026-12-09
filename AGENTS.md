@@ -1,6 +1,6 @@
 # Praca w repozytorium MathNotes
 
-P0 jest zamknięty. Właściciel zatwierdził dokumentację po drugiej recenzji i rozpoczęcie P1 w zakresie [rejestru decyzji](docs/DECISIONS.md). Rozpoczęcie P2 wymaga osobnego polecenia właściciela.
+Właściciel odebrał P1 T01–T05 i warunkowo zatwierdził P2 w zakresie spełnionych zależności. T14 wymaga odbioru T06. P3 wymaga osobnego polecenia właściciela. [Rejestr decyzji](docs/DECISIONS.md)
 
 ## Od wyboru zadania do odbioru
 

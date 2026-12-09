@@ -1,0 +1,42 @@
+{
+  "version": "1.0.0",
+  "cases": [
+    {
+      "id": "pl-indeksy",
+      "source": "Żółć, źdźbło i gęślą zapisuję przed wzorem $u_{i,j}^{(n+1)}=u_{i+1,j}^{(n)}-u_{i,j-1}^{(n)}$.",
+      "expected": "rendered",
+      "expectedKatexBlocks": 1
+    },
+    {
+      "id": "granica-ulamek-pietrowy",
+      "source": "Z prawej strony otrzymuję\n\\[\\lim_{t\\to0^+}\\frac{\\frac{1}{1+t}-1}{t}=-1\\]",
+      "expected": "rendered",
+      "expectedKatexBlocks": 1
+    },
+    {
+      "id": "macierz-i-przedzialy",
+      "source": "$$M=\\begin{pmatrix}0&1\\\\1&0\\end{pmatrix}$$\nFunkcja odcinkowa\n$$f(x)=\\begin{cases}-x&x<0\\\\ x^2&x\\ge0\\end{cases}$$",
+      "expected": "rendered",
+      "expectedKatexBlocks": 2
+    },
+    {
+      "id": "wielowiersz-przekreslenie-blad-autora",
+      "source": "Zapis autora\n\\begin{align*}q_1&=\\cancel{5}+4\\\\ 9-4&=6\\end{align*}",
+      "expected": "rendered",
+      "expectedKatexBlocks": 1
+    },
+    {
+      "id": "makro-w-drugim-bloku",
+      "source": "Pierwszy wzór $a_0=1$, drugi $\\nieznaneMakro{a}$, trzeci $b_1=2$.",
+      "expected": "unsupportedMacro",
+      "expectedKatexBlocks": 2
+    },
+    {
+      "id": "pojedynczy-wzor-ponad-limit",
+      "source": "x+",
+      "repeat": 2049,
+      "expected": "limit",
+      "expectedKatexBlocks": 0
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Rejestr decyzji
 
-**9 grudnia 2026 r. · P1.** Właściciel zatwierdził dokumentację po drugiej recenzji, zamknął P0 i dopuścił P1. O01–O04 pozostają do rozstrzygnięcia.
+**9 grudnia 2026 r.** Właściciel odebrał T01–T05 i zezwolił na P2 zgodnie z zależnościami. P3 wymaga nowej decyzji.
 
 ## Podstawa projektu
 
@@ -21,7 +21,7 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 | D11 | P4 dostarcza ręczny wybór oraz lokalne FTS5/BM25 po wybranych źródłach w ramach wspólnego manifestu. P6 mierzy i optymalizuje zaawansowany RAG, a porównanie uzasadnia ewentualne embeddingi. | Wyszukiwanie słownikowe może gubić parafrazy i równoważne zapisy wzorów. Transfer danych dla zewnętrznych embeddingów wymaga osobnej decyzji oraz zgody użytkownika. |
 | D12 | Lokalne testy kontraktów i odbiór pakietu offline. W P1 próba OCR z wersjonowanym korpusem i zerem samowolnych poprawek na próbkach krytycznych. Dla bazowego RAG proponowane minimum to właściwa strona w top 5 dla 80% pytań mających odpowiedź oraz zero źródeł spoza wyboru. | Pozostałe progi OCR i porównania jakości zamrażamy przed próbą. Cele wydajności i zakres pakietu wymagają pomiaru na sprzęcie referencyjnym. |
 
-## Szczegóły do decyzji właściciela
+## Wnioski przedstawione właścicielowi (P1)
 
 | ID | Propozycja | Moment rozstrzygnięcia |
 |---|---|---|
@@ -43,3 +43,14 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 | O02 | Przyjąć zgodę wyłącznie w bieżącym uruchomieniu, limity na turę i łącznie oraz ręczne potwierdzenie każdego kadru i OCR. Zmiana modelu lub wybranego zbioru wymaga ponownego potwierdzenia zgodnie z D09. | T02 i T05 sprawdzają wąskie IPC oraz przerwanie pracy lokalnej. Wyścig cofnięcia zgody z rezerwacją kosztu pozostaje próbą T40. |
 | O03 | Po zatwierdzeniu progów i zamrożeniu odręcznego zbioru porównać GPT-6.1 Terra i Claude Sonnet 5.5. Proponowane maksimum to 56 wywołań i 2 USD. Szacunek dla przyjętych pul tokenów wynosi 1,176 USD. Progi obejmują ≥15/16 poprawnych odpowiedzi, CER ≤5%, ≥90% wiernych wzorów, zero samowolnych poprawek i ≥80% precyzji i czułości nieczytelnych obszarów. | Lokalna próba punktacji przeszła na stylizowanych kontrolach. Dostępność modeli na koncie, jakość na odręcznych zdjęciach, czas i koszty rzeczywistych żądań pozostają do sprawdzenia. [Pełna propozycja i cenniki](OCR_EVALUATION.md#o03--propozycja-zakresu-dostawców-i-budżetu) |
 | O04 | Przyjąć 280 plików bundla v33 z Tectonic 0.17.0 jako kandydata do próby odbiorowej. Sprawdzić `.deb` zbudowany na Ubuntu 24.04 LTS jako pierwszy format wydania. | Wypakowany pakiet próbny zadziałał offline na Arch. Do rozstrzygnięcia pozostają próba instalacyjna Ubuntu, audyt licencji i instrukcja dostarczenia profilu izolacji. [Wyniki T06](LATEX_P1.md) |
+
+
+## Decyzje właściciela po odbiorze P1
+
+| ID | Decyzja | Skutek |
+|---|---|---|
+| O01 | Zapis po 750 ms bezczynności i najpóźniej co 5 s ciągłej edycji. Punkt historii co 10 min pracy ze zmianami. Plik → Zapisz i Ctrl+S wymuszają trwały zapis. | Jeden mechanizm trwałości dla obu trybów, kontrola generacji i pomijanie duplikatów historii. |
+| O02 | Zatwierdzono D09, zgodę na rozmowę w bieżącym uruchomieniu, limity, cofnięcie i ręczną zgodę na każdy obraz i OCR. | Obowiązuje w zadaniach AI po P2. |
+| O03 | Zatwierdzono proponowane progi wyjściowe. Rzeczywista ocena odroczona do zebrania pisma i osobnej zgody budżetowej. | Budżet bieżącej pracy wynosi zero. T07 i T42 pozostają otwarte. Produkcyjny OCR wymaga pełnego odbioru D12 i decyzji o modelu. |
+| O04 | Tectonic 0.17.0, 280 zasobów i format .deb przyjęto jako kandydatów. | Dopuszczenie profilu wymaga sprawdzenia instalacji i izolacji na Ubuntu 24.04 oraz warunków redystrybucji. T14 wymaga T06, a T15 wymaga T14. |
+| P2 | Zatwierdzono T08–T15 w zakresie spełnionych zależności technicznych i bezpieczeństwa. | Do T10 wystarcza wersjonowany lokalny korpus matematyczny. Rozpoczęcie P3 wymaga polecenia właściciela. |

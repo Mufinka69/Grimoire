@@ -1,6 +1,6 @@
 # Zadania i kryteria odbioru
 
-P1 rozpoczęto po zatwierdzeniu przez właściciela. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
+Właściciel odebrał T01–T05 i warunkowo zatwierdził P2. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
 
 ## P1 · Fundament i próby ryzyka
 
@@ -15,13 +15,15 @@ P1 rozpoczęto po zatwierdzeniu przez właściciela. Numery w kolumnie „Po” 
 | T07 | P0 | ai-engineer | Przygotować wersjonowany zestaw syntetycznych zdjęć, stron, transkrypcji i pytań z kluczem odpowiedzi. | Druga osoba sprawdza oznaczenia, zamraża zbiory i zapisuje uzgodnione progi D12 zgodnie z protokołem OCR. N4,A3,A6 |
 | T42 | T07 | ai-engineer | Wykonać ograniczoną próbę wykonalności OCR według zamrożonego protokołu, zewnętrzna część po O03. | Raport z porównaniem modeli, niepewności, błędów krytycznych, czasu i szacunków kosztu. Status niezweryfikowany przy braku możliwości wykonania. N4,D12 |
 
+T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odręcznych zdjęć, adnotacji i osobnej zgody na koszt porównania. Warunki odbioru T32 i T35 obowiązują w całości.
+
 ## P2 · Notatki
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
 | T08 | T04 | backend | Dodać foldery, notatki i trwały zapis roboczy z kontrolą generacji i punkty historii O01. | Stara generacja powoduje konflikt. Restart po potwierdzeniu odzyskuje ostatnią treść bez mnożenia rewizji. Ponowienie ostatniej operacji jest idempotentne. Próba cyklu folderów jest odrzucana. N1,N3 |
-| T09 | T01,T08 | frontend | Podłączyć CodeMirror, autosave i sygnalizację stanu szkicu. | Przy szybkim przejściu między notatkami i po błędzie zapisu użytkownik zachowuje ostatni wpisany tekst i widzi stan. N3 |
-| T10 | T07,T09 | frontend | Dodać aktualizację podglądu zmienionych bloków w KaTeX. | Zestaw PL/matematyka działa bez sieci, błąd makra wskazuje konkretny blok, długi wzór podlega limitowi. N2,Q1 |
+| T09 | T01,T08 | frontend | Podłączyć CodeMirror, autosave, Plik → Zapisz, Ctrl+S i sygnalizację stanu szkicu do wspólnego zapisu. | Przy szybkim przejściu między notatkami i po błędzie zapisu użytkownik zachowuje ostatni wpisany tekst i widzi stan. N3 |
+| T10 | T09, [lokalny korpus PL i wzorów](../tests/fixtures/ocr/t10-preview.json) | frontend | Dodać aktualizację podglądu zmienionych bloków w KaTeX. | Zestaw PL/matematyka działa bez sieci, błąd makra wskazuje konkretny blok, długi wzór podlega limitowi. N2,Q1 |
 | T11 | T08,T09 | frontend | Udostępnić listę wersji, porównanie przy konflikcie i przywracanie. | Przywrócenie atomowo utrwala stan sprzed zmiany i przywróconą treść. Oba warianty konfliktu można odczytać przed wyborem. N3 |
 | T12 | T08 | backend | Wprowadzić lokalny indeks tytułów i treści oraz wyszukiwanie notatek przez port biblioteki. | Po zmianie tytułu, treści i folderu wyszukiwany jest aktualna kopia robocza z poprawnym tekstem źródłowym. N1 |
 | T13 | T03,T09,T12 | frontend | Podłączyć tworzenie, przenoszenie i otwieranie wyniku w bibliotece. | Po restarcie użytkownik odnajduje notatkę po polskiej frazie i otwiera ją z nowego folderu. N1 |
