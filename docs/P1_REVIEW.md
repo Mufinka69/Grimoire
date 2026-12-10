@@ -48,3 +48,13 @@ python3 -m http.server 19424 --bind 127.0.0.1 --directory "$desktop_test/http"
 ```
 
 Gdy serwer działa, wykonaj kontrolny `curl -f http://127.0.0.1:19424/probe.svg`. Uruchom `$desktop_test/unpacked/usr/bin/mathnotes` w sesji graficznej z nowym `XDG_DATA_HOME`. Oczekiwane są `PASS P1` w oknie i jedno żądanie GET na serwerze. Zakończ kontrolny serwer po próbie. W Xvfb potrzebne są Xvfb i `xauth`. [Kod próby](../tests/desktop/probe.js)
+
+W automatycznej powtórce użyj świeżej sesji Xvfb i D-Bus. Sterownik sam uruchamia lokalny serwer kontrolny i odczytuje widoczny wynik z AT-SPI. Wykonaj próbę po wypakowaniu pakietu ze stroną IPC i przy wolnym porcie 19424.
+
+```bash
+xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash -c '
+  export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GDK_BACKEND=x11
+  dbus-update-activation-environment ATSPI_DBUS_IMPLEMENTATION
+  python3 -B tests/desktop/run-probe.py "$1"
+' -- "$desktop_test/unpacked/usr/bin/mathnotes"
+```

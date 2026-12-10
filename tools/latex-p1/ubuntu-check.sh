@@ -12,6 +12,8 @@ uname -srmo
 cat /etc/os-release
 dpkg-query -W mathnotes bubblewrap systemd strace libwebkit2gtk-4.1-0
 sysctl kernel.apparmor_restrict_unprivileged_userns
+[[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" == 1 ]]
+[[ "$(cat /sys/module/apparmor/parameters/enabled)" == Y ]]
 systemctl --user show-environment >/dev/null
 profile=/usr/lib/mathnotes/latex-profile
 dpkg-query -L mathnotes | grep -Fx "$profile/tectonic"

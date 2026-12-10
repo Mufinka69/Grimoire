@@ -2,6 +2,7 @@
 """Run the P1 isolation and offline typesetting tests on fixed fixtures."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -10,6 +11,8 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
+import uuid
 
 
 HERE = Path(__file__).resolve().parent
@@ -23,10 +26,12 @@ def sha256(path):
 
 def verify_profile(profile):
     manifest = json.loads((HERE / "profile.json").read_text())
-    if not profile.is_dir() or sha256(profile / "tectonic") != manifest["engineSha256"]:
+    engine = profile / "tectonic"
+    if engine.is_symlink() or not engine.is_file() or sha256(engine) != manifest["engineSha256"]:
         raise ValueError("Niepoprawne binarium Tectonic.")
     bundle = profile / "bundle"
-    if {path.name for path in bundle.iterdir()} != set(manifest["files"]):
+    if (bundle.is_symlink() or not bundle.is_dir()
+            or {path.name for path in bundle.iterdir()} != set(manifest["files"])):
         raise ValueError("Niekompletny lub nadmiarowy zestaw plików profilu.")
     for name, digest in manifest["files"].items():
         resource = bundle / name
@@ -34,7 +39,7 @@ def verify_profile(profile):
             raise ValueError(f"Niezgodna suma pliku {name}.")
 
 
-def run(helper, mode, *args, mounts=(), seconds=30, trace=None):
+def run(helper, mode, *args, mounts=(), seconds=30, trace=None, unit=None):
     env = {**os.environ, "LC_ALL": "C"}
     sandbox = [
         "bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
@@ -50,13 +55,16 @@ def run(helper, mode, *args, mounts=(), seconds=30, trace=None):
         sandbox = ["strace", "-f", "-qq", "-s", "300", "-e", "trace=network,%file",
                    "-o", str(trace), *sandbox]
 
-    return subprocess.run([
+    service = [
         "systemd-run", "--user", "--wait", "--pipe", "--collect",
         "-p", "MemoryMax=512M", "-p", "MemorySwapMax=0", "-p", "TasksMax=32",
         "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={seconds}s",
         "-p", "TimeoutStopSec=1s", "-p", "KillMode=control-group",
-        *sandbox,
-    ], check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds + 10, env=env)
+    ]
+    if unit:
+        service.extend(("--unit", unit))
+    return subprocess.run([*service, *sandbox], check=False, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=seconds + 10, env=env)
 
 
 def expect(result, predicate, label):
@@ -78,6 +86,63 @@ def test_isolation(helper, directory):
         expect(result, result.returncode != 0 and failure in result.stderr
                and f"T06 {mode} probe started".encode() in result.stderr,
                f"Limit cgroup ({mode}): OK")
+
+
+def observe_cancellation_group(unit):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            ["systemctl", "--user", "show", unit, "--property=ControlGroup", "--value"],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        path = result.stdout.strip()
+        if result.returncode == 0 and path.startswith("/") and Path(path).name == unit:
+            group = Path("/sys/fs/cgroup") / path.lstrip("/")
+            try:
+                for pid in (group / "cgroup.procs").read_text().split():
+                    try:
+                        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+                    except FileNotFoundError:
+                        continue
+                    if command == b"/bin/p1-probe\0timeout\0":
+                        return group, int(pid)
+            except FileNotFoundError:
+                pass
+        time.sleep(0.05)
+    raise RuntimeError(f"Nie zaobserwowano procesu próby w cgroup {unit}.")
+
+
+def test_cancellation(helper, report):
+    unit = f"mathnotes-t06-{uuid.uuid4()}.service"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(run, helper, "timeout", unit=unit)
+        try:
+            group, pid = observe_cancellation_group(unit)
+            limits = {"memory.max": "536870912", "memory.swap.max": "0", "pids.max": "32"}
+            observed = {name: (group / name).read_text().strip() for name in limits}
+            for name, value in limits.items():
+                if observed[name] != value:
+                    raise RuntimeError(f"Niezgodny limit {name} jednostki {unit}.")
+            observed["cpu.max"] = (group / "cpu.max").read_text().strip()
+            quota, period = observed["cpu.max"].split()
+            if quota != period:
+                raise RuntimeError(f"Niezgodny limit CPU jednostki {unit}.")
+        finally:
+            stopped = subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True,
+                                     text=True, timeout=8, check=False)
+        result = future.result()
+    try:
+        events = dict(line.split() for line in (group / "cgroup.events").read_text().splitlines())
+    except FileNotFoundError:
+        events = None
+    empty = events is None or events.get("populated") == "0"
+    (report / "cancellation.json").write_text(json.dumps({
+        "unit": unit, "cgroup": str(group), "observedPid": pid, "limits": observed,
+        "stopExitCode": stopped.returncode, "cgroupEventsAfterStop": events,
+        "systemdRunStderr": result.stderr.decode(errors="replace"),
+    }, indent=2) + "\n")
+    expect(result, stopped.returncode == 0 and empty and b"result: timeout" not in result.stderr,
+           f"Anulowanie i pusta cgroup ({unit}): OK")
 
 
 def compile_fixture(helper, profile, source, trace, bundle=None):
@@ -109,6 +174,7 @@ def main():
         subprocess.run(["cc", "-static", "-O2", "-Wall", "-Wextra", str(HERE / "probe.c"),
                         "-o", str(helper)], check=True)
         test_isolation(helper, directory)
+        test_cancellation(helper, report)
 
         for source in sorted(CORPUS.glob("*.tex")):
             result = compile_fixture(helper, profile, source, report / f"{source.stem}.strace")
