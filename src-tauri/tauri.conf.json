@@ -13,15 +13,16 @@
     "windows": [
       {
         "title": "mathnotes",
-        "width": 800,
-        "height": 600
+        "width": 1220,
+        "height": 800
       }
     ],
     "security": {
+      "dangerousDisableAssetCspModification": ["style-src"],
       "csp": {
         "default-src": "'none'",
         "script-src": "'self'",
-        "style-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self'",
         "font-src": "'self'",
         "connect-src": "ipc: http://ipc.localhost",

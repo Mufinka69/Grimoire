@@ -12,9 +12,9 @@ fn creates_and_reopens_a_private_sqlite_profile_with_fk_fts5_and_wal() {
     let root = temp.path().join("profile");
     {
         let profile = Profile::open(&root).unwrap();
-        let db = profile._writer.lock().unwrap();
+        let db = profile.writer.lock().unwrap();
         assert_eq!(schema(&db), SCHEMA_VERSION);
-        assert!(validate_history(&db).is_ok());
+        assert!(validate_history(&db, SCHEMA_VERSION).is_ok());
         assert!(!root.join("migration-backups").exists());
 
         let wal: String = db
@@ -90,7 +90,7 @@ fn migration_preserves_existing_wal_data_and_checksums_its_backup() {
     assert!(root.join("profile.sqlite3-wal").metadata().unwrap().len() > 0);
 
     let profile = Profile::open(&root).unwrap();
-    let db = profile._writer.lock().unwrap();
+    let db = profile.writer.lock().unwrap();
     assert_eq!(schema(&db), SCHEMA_VERSION);
     let backups = root.join("migration-backups");
     let backup_dir = fs::read_dir(backups)
@@ -136,7 +136,7 @@ fn blocked_backup_leaves_legacy_schema_and_allows_retry() {
     assert_eq!(schema(&source), 0);
     fs::remove_file(blocked).unwrap();
     let profile = Profile::open(&root).unwrap();
-    assert_eq!(schema(&profile._writer.lock().unwrap()), SCHEMA_VERSION);
+    assert_eq!(schema(&profile.writer.lock().unwrap()), SCHEMA_VERSION);
 }
 
 #[test]
@@ -155,5 +155,37 @@ fn failed_migration_does_not_promote_the_schema_and_can_be_retried() {
         .execute("ALTER TABLE schema_migrations RENAME TO legacy", [])
         .unwrap();
     let profile = Profile::open(&root).unwrap();
-    assert_eq!(schema(&profile._writer.lock().unwrap()), SCHEMA_VERSION);
+    assert_eq!(schema(&profile.writer.lock().unwrap()), SCHEMA_VERSION);
+}
+
+#[test]
+fn upgrades_schema_one_and_preserves_a_schema_one_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    create_private_dir(&root).unwrap();
+    let source = Connection::open(root.join("profile.sqlite3")).unwrap();
+    source.execute_batch(MIGRATIONS[0]).unwrap();
+    source
+        .execute(
+            "INSERT INTO schema_migrations (version, checksum) VALUES (1, ?1)",
+            [migration_checksum(MIGRATIONS[0])],
+        )
+        .unwrap();
+    source.pragma_update(None, "user_version", 1).unwrap();
+    drop(source);
+
+    let profile = Profile::open(&root).unwrap();
+    let db = profile.writer.lock().unwrap();
+    assert_eq!(schema(&db), SCHEMA_VERSION);
+    assert_eq!(crate::library::list(&db, None).unwrap().len(), 1);
+
+    let backup_dir = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let snapshot = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&snapshot), 1);
+    validate_history(&snapshot, 1).unwrap();
 }

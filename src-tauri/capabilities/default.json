@@ -5,6 +5,18 @@
   "windows": ["main"],
   "permissions": [
     "allow-library-list",
+    "allow-library-list-folders",
+    "allow-library-create-folder",
+    "allow-library-move-folder",
+    "allow-library-create-note",
+    "allow-library-open-note",
+    "allow-library-save-note",
+    "allow-library-list-revisions",
+    "allow-library-restore-note",
+    "allow-library-search",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-destroy",
     "allow-job-start-demo",
     "allow-job-attach",
     "allow-job-cancel"

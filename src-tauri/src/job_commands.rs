@@ -14,7 +14,11 @@ impl From<JobError> for CommandError {
             JobError::Busy => ("jobBusy", "Przykładowe zadanie jest już uruchomione."),
             JobError::Unavailable => ("jobUnavailable", "Nie można odczytać stanu zadania."),
         };
-        Self { code, message }
+        Self {
+            code,
+            message,
+            current: None,
+        }
     }
 }
 

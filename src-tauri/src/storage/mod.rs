@@ -12,8 +12,11 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const SCHEMA_VERSION: i64 = 1;
-const INITIAL_MIGRATION: &str = include_str!("../../migrations/0001_profile.sql");
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../migrations/0001_profile.sql"),
+    include_str!("../../migrations/0002_notes.sql"),
+];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
@@ -55,7 +58,7 @@ impl From<rusqlite::Error> for ProfileError {
 
 pub(crate) struct Profile {
     // Drop the database before releasing the process-wide profile lock.
-    _writer: Mutex<Connection>,
+    pub(crate) writer: Mutex<Connection>,
     _lock: File,
 }
 
@@ -79,25 +82,29 @@ impl Profile {
         if version < SCHEMA_VERSION {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let version = schema_version(&tx)?;
+            validate_history(&tx, version)?;
             if existed {
                 backup::save(root, &path, &tx, version)?;
             }
-            tx.execute_batch(INITIAL_MIGRATION)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
-                params![SCHEMA_VERSION, migration_checksum()],
-            )?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            for next in version + 1..=SCHEMA_VERSION {
+                let migration = MIGRATIONS[(next - 1) as usize];
+                tx.execute_batch(migration)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                    params![next, migration_checksum(migration)],
+                )?;
+                tx.pragma_update(None, "user_version", next)?;
+            }
             tx.commit()?;
         }
-        validate_history(&connection)?;
+        validate_history(&connection, SCHEMA_VERSION)?;
         let mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(ProfileError::InvalidSchema);
         }
         Ok(Self {
-            _writer: Mutex::new(connection),
+            writer: Mutex::new(connection),
             _lock: lock,
         })
     }
@@ -120,8 +127,8 @@ fn schema_version(connection: &Connection) -> Result<i64, ProfileError> {
     Ok(version)
 }
 
-fn migration_checksum() -> String {
-    hex_digest(&Sha256::digest(INITIAL_MIGRATION))
+fn migration_checksum(migration: &str) -> String {
+    hex_digest(&Sha256::digest(migration))
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -132,13 +139,24 @@ fn hex_digest(bytes: &[u8]) -> String {
     hex
 }
 
-fn validate_history(connection: &Connection) -> Result<(), ProfileError> {
-    let applies: bool = connection.query_row(
-        "SELECT count(*) = 1 AND max(version = ?1 AND checksum = ?2) = 1 FROM schema_migrations",
-        params![SCHEMA_VERSION, migration_checksum()],
-        |row| row.get(0),
-    )?;
-    if !applies {
+fn validate_history(connection: &Connection, version: i64) -> Result<(), ProfileError> {
+    if version == 0 {
+        return Ok(());
+    }
+
+    let mut statement =
+        connection.prepare("SELECT version, checksum FROM schema_migrations ORDER BY version")?;
+    let mut entries = statement.query([])?;
+    for expected in 1..=version {
+        let migration = MIGRATIONS[(expected - 1) as usize];
+        let row = entries.next()?.ok_or(ProfileError::InvalidSchema)?;
+        if row.get::<_, i64>(0)? != expected
+            || row.get::<_, String>(1)? != migration_checksum(migration)
+        {
+            return Err(ProfileError::InvalidSchema);
+        }
+    }
+    if entries.next()?.is_some() {
         return Err(ProfileError::InvalidSchema);
     }
     Ok(())
