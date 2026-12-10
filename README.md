@@ -1,6 +1,6 @@
 # MathNotes
 
-Lokalna aplikacja desktopowa do pracy z notatkami i materiałami matematycznymi. Fundament P1 udostępnia przykładową bibliotekę, obszar dokumentu i szkic czatu, prywatny profil SQLite oraz lokalną próbę uruchamiania i anulowania zadań. [Stan projektu](docs/PROGRESS.md)
+Lokalny edytor notatek matematycznych z podglądem KaTeX, folderami, wyszukiwaniem i historią zmian. Aplikacja zapisuje notatki w prywatnym profilu SQLite i pracuje bez sieci. Pełny skład LaTeX wymaga odbioru profilu izolacji na Ubuntu i rozstrzygnięcia warunków dystrybucji. [Stan projektu](docs/PROGRESS.md)
 
 ## Uruchomienie na Arch Linux x86_64
 
@@ -13,7 +13,11 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Otwórz **Bibliotekę** i wybierz **Granice ciągów**. **Czat** otwiera pole szkicu. Aby zmienić szerokość panelu, przejdź klawiszem `Tab` na separator i użyj strzałek. Szufladę zamkniesz klawiszem `Escape`. W części środkowej **Uruchom zadanie próbne** pozwala sprawdzić postęp, wstrzymanie i wznowienie podglądu oraz anulowanie.
+Wybierz **Nowa notatka** albo otwórz istniejącą w **Bibliotece**. Wpisz np. `Suma: $s_n=\sum_{k=1}^n k$.` Oddziel dłuższy wzór przez `\[ … \]`. Widok **Źródło i podgląd** pokazuje oba panele obok siebie. Zmień tytuł lub przenieś pozycję przez **Tytuł i folder**. Pole wyszukiwania przeszukuje tytuły i aktualnie zapisaną treść.
+
+Zmiany zapisują się po 750 ms bezczynności, najpóźniej co 5 sekund podczas ciągłego pisania. **Plik → Zapisz** i **Ctrl+S** wymuszają trwały zapis i zachowują wersję, jeśli treść różni się od ostatniej w historii. Punkt okresowy powstaje po 10 minutach pracy ze zmianami. W **Historii** można porównać tekst, przywrócić wersję i wrócić do stanu sprzed przywrócenia. Przy konflikcie wybierz zapis swojego szkicu albo wczytanie wersji z dysku po porównaniu obu treści.
+
+Zmień szerokość panelu strzałkami po przejściu klawiszem `Tab` na separator. W małym oknie `Escape` zamyka szufladę i przenosi fokus na przycisk jej otwierania.
 
 Na Linuksie prywatny profil znajduje się w `${XDG_DATA_HOME:-$HOME/.local/share}/com.mathnotes.app/profile/`. Pierwszy odczyt biblioteki otwiera bazę. Wariant przeglądarkowy uruchomisz przez `pnpm dev` pod adresem `http://localhost:1420`. Korzysta on z przykładowych danych w pamięci.
 
@@ -29,4 +33,4 @@ python3 tools/ocr/rehearse.py --validate-only
 python3 tools/ocr/rehearse.py
 ```
 
-Pakiet próbny `.deb` znajduje się w `src-tauri/target/release/bundle/deb/`. Na Arch można sprawdzić plik wykonywalny wypakowany przez `bsdtar`; system referencyjny wydania to Ubuntu 24.04 LTS. [Scenariusze odbiorowe i środowisko](docs/P1_REVIEW.md) · [Próba składu LaTeX](docs/LATEX_P1.md)
+Pakiet próbny `.deb` znajduje się w `src-tauri/target/release/bundle/deb/`. Na Arch można sprawdzić plik wykonywalny wypakowany przez `bsdtar`; system referencyjny wydania to Ubuntu 24.04 LTS. [Scenariusze i wyniki testów](docs/P2_TESTS.md) · [Odbiór P1](docs/P1_REVIEW.md) · [Próba składu LaTeX](docs/LATEX_P1.md)

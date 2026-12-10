@@ -1,6 +1,6 @@
 # Stan projektu
 
-**9 grudnia 2026 r. · P1 w toku.** Właściciel odebrał dokumentację po drugiej recenzji i zatwierdził rozpoczęcie P1. [Rejestr decyzji](DECISIONS.md)
+**10 grudnia 2026 r.** Właściciel odebrał T01–T05 i zezwolił na P2 zgodnie z zależnościami. [Rejestr decyzji](DECISIONS.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -8,7 +8,7 @@
 | Analizy specjalistyczne | Zakończone | Porównano desktop/UI/WWW, pracę z matematyką i AI oraz bezpieczeństwo/dane/wydajność. Uzgodniono granice portów, pochodzenie cytatu i model izolacji. [Synteza](ARCHITECTURE.md) |
 | Wymagania i plan | Przygotowane | 22 wymagania z próbami odbiorowymi, etapy P0–P7 oraz 42 zadania z właścicielami, zależnościami i dowodami odbioru. [Wymagania](REQUIREMENTS.md) · [Etapy](ROADMAP.md) · [Zadania](TASKS.md) |
 | Zespół | Skonfigurowany w repozytorium | Instrukcje współpracy i definicje frontend, backend, ai-engineer, reviewer. [Instrukcje](../AGENTS.md) · [Definicje ról](../.codex/agents/) |
-| P2–P7 | Planowane | Wejście w P2 wymaga zatwierdzenia właściciela. |
+| P2 | Część edytorska | Foldery, edycja, zapis, podgląd i historia. T14 i T15 czekają na T06. |
 
 ## Wpływ zatwierdzonych korekt
 
@@ -36,12 +36,28 @@ Reviewer (GPT-6.2 Astra) wskazał cztery rozbieżności. Backlog wymaga teraz de
 | T03 | Odebrane | W Firefoksie przy 800 × 600 oraz 1280 × 800 sprawdzono dwa separatory, otwieranie, zamykanie, powrót fokusu oraz zachowanie wymiarów i szkicu. Aktywny tytuł pozostaje widoczny po otwarciu szuflady. [Scenariusz](../tests/browser/workspace.mjs) |
 | T04 | Odebrane | Pięć testów na tymczasowych profilach SQLite, w tym inicjalizacja z FK, FTS5 i WAL, odmowa nowszego schematu, blokada drugiego writera, kopia oraz zachowanie danych po błędzie migracji. Reviewer odtworzył zestaw na Arch. [Magazyn](../src-tauri/src/storage/) |
 | T05 | Odebrane | Trzy testy Rust objęły równoczesne zakończenie i anulowanie. W wydaniowym webview potwierdzono ponowne podłączenie z aktualną migawką, kolejne zdarzenia i jeden stan końcowy mimo ponowienia anulowania. [Rejestr](../src-tauri/src/jobs/) · [Próba wydaniowa](../tests/desktop/) |
-| T06 | Arch sprawdzony · odbiór częściowy | Z pustym cache i zasobami wypakowanej paczki próbnej powstały oba PDF. Próby braku zasobu i nieznanego makra dały diagnostykę bez PDF. Kontrole pliku, sieci, czasu, pamięci i tmpfs przeszły. Ubuntu 24.04 LTS i audyt dystrybucji pozostają otwarte. [Raport](LATEX_P1.md) |
-| T07 | Częściowo | Kontrole v0.1.0 obejmują 24 PNG, odpowiadające strony PDF, podział 8/16 i pięć pytań z kluczem. Reviewer odtworzył walidację i sprawdził przykłady. Odbiór wymaga zdjęć pisma co najmniej trzech osób, dwóch niezależnych adnotacji i zatwierdzenia progów. [Korpus i protokół](OCR_EVALUATION.md#t07--zestaw-kontrolny-v010) |
-| T42 | Część lokalna wykonana | Fikcyjna próba na 16 kontrolach odtworzyła 0/903 błędów znaków dla wzorca i 117/903 dla wariantu z awariami. Zmierzono punktację i obsługę błędów. Zero wywołań, transferu i wydatków. Jakość modeli, ręczna korekta i czas odpowiedzi wymagają właściwego zbioru i decyzji O03. [Wyniki i propozycja budżetu](OCR_EVALUATION.md#t42--próba-lokalna-i-stan-porównania) |
+| T06 | Arch sprawdzony · odbiór częściowy | Z pustym cache i zasobami wypakowanej paczki próbnej powstały oba PDF. Próby braku zasobu i nieznanego makra dały diagnostykę bez PDF. Kontrole pliku, sieci, czasu, pamięci i tmpfs przeszły. Na Ubuntu 24.04.5 AppArmor zatrzymał bubblewrap przed próbą składu. Audyt 280 plików i silnika wykazał braki do uzupełnienia przed redystrybucją. [Arch](LATEX_P1.md) · [Ubuntu](UBUNTU_2404.md) · [Audyt](LATEX_LICENSES.md) |
+| T07 | Częściowo, reszta odroczona | Kontrole v0.1.0 obejmują 24 PNG, odpowiadające strony PDF, podział 8/16 i pięć pytań z kluczem. Reviewer odtworzył walidację i sprawdził przykłady. Odbiór wymaga zdjęć pisma co najmniej trzech osób, dwóch niezależnych adnotacji i zamrożenia zbioru według zatwierdzonych progów wyjściowych. [Instrukcja zdjęć](OCR_CAPTURE.md) · [Karty do przepisania](OCR_KARTY.html) [Korpus i protokół](OCR_EVALUATION.md#t07--zestaw-kontrolny-v010) |
+| T42 | Część lokalna wykonana, reszta odroczona | Fikcyjna próba na 16 kontrolach odtworzyła 0/903 błędów znaków dla wzorca i 117/903 dla wariantu z awariami. Zmierzono punktację i obsługę błędów. Zero wywołań, transferu i wydatków. Jakość modeli, ręczna korekta i czas odpowiedzi wymagają właściwego zbioru i decyzji O03. [Wyniki i propozycja budżetu](OCR_EVALUATION.md#t42--próba-lokalna-i-stan-porównania) |
 
 Reviewer (GPT-6.2 Astra) powtórzył testy Rust, Firefoksa i składu na Arch oraz sprawdził wyniki z wydaniowego webview. [Raport niezależny](P1_REVIEW.md) · [Propozycje O01–O04](DECISIONS.md#propozycje-po-próbach-p1)
 
+
+## Próby P2 · 10 grudnia 2026 r.
+
+| ID | Stan | Wynik |
+|---|---|---|
+| T08 | Zaliczone próby | Trwała kopia robocza, migracja z kopią, kontrola generacji, ponowienie zapisu oraz odmowa cyklu folderów. Po wymuszonym restarcie odczytano potwierdzony tekst. |
+| T09 | Zaliczone próby | CodeMirror, autosave 750 ms i limit 5 s, wspólny zapis z Plik → Zapisz i Ctrl+S, zapis przed przełączeniem i zamknięciem. Po błędzie szkic pozostaje dostępny. |
+| T10 | Zaliczone próby | Korpus PL oraz wzory wyrenderowane offline w KaTeX. Limit i błąd makra sprawdzono na konkretnych blokach. |
+| T11 | Zaliczone próby | Porównanie konfliktu, punkt historii po 10 min pracy ze zmianami i atomowe przywrócenie ze stanem sprzed zmiany. |
+| T12 | Zaliczone próby | Indeks FTS5 zwraca bieżącą zapisaną notatkę po tytule i treści. |
+| T13 | Zaliczone próby | Notatka przeniesiona do folderu została znaleziona przez polską frazę i otwarta po restarcie. |
+| T14 | Blokada T06 | Domyślny AppArmor Ubuntu zatrzymał profil izolacji. Otwarty pozostaje też odbiór dystrybucyjny Tectonic i zasobów. |
+| T15 | Blokada T14 | Aplikacja informuje o niedostępności pełnego składu PDF. |
+
+[Raport testów](P2_TESTS.md) · [Niezależna recenzja](P2_REVIEW.md) · [Wydaniowe okno edytora](screenshots/edytor.png)
+
 ## Aktualizacja po odbiorze
 
-Wpis zadania powinien zawierać datę, ID, stan, odnośnik do zmiany i wynik próby wraz ze środowiskiem. Przy błędzie podaj kryterium, które pozostaje niespełnione. Decyzję zmieniającą zakres zapisz równolegle w rejestrze decyzji. Przed rozpoczęciem właściwych prób odnotuj rozstrzygnięcia O01–O04 w terminach przypisanych w rejestrze decyzji.
+Wpis zadania powinien zawierać datę, ID, stan, odnośnik do zmiany i wynik próby wraz ze środowiskiem. Przy błędzie podaj kryterium, które pozostaje niespełnione. Decyzję zmieniającą zakres zapisz równolegle w rejestrze decyzji. Decyzje O01–O04 zapisano po odbiorze P1.
