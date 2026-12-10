@@ -108,6 +108,10 @@ pub(crate) enum Error {
     GenerationConflict(Box<Note>),
     OperationReused,
     StorageFull,
+    InvalidPdf,
+    PdfTooLarge,
+    Cancelled,
+    Busy,
     StorageUnavailable,
 }
 
@@ -120,7 +124,7 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-fn id(value: &str) -> Result<(), Error> {
+pub(crate) fn id(value: &str) -> Result<(), Error> {
     let parsed = Uuid::try_parse(value).map_err(|_| Error::InvalidInput)?;
     if parsed.is_nil() || parsed.to_string() != value {
         return Err(Error::InvalidInput);
@@ -144,13 +148,18 @@ fn page(offset: Option<u32>) -> Result<u32, Error> {
     Ok(value)
 }
 
-fn item(row: &Row<'_>) -> rusqlite::Result<Item> {
+fn item(row: &Row<'_>, kind: &'static str) -> rusqlite::Result<Item> {
     Ok(Item {
         id: row.get(0)?,
         title: row.get(1)?,
-        kind: "note",
+        kind,
         folder_id: row.get(2)?,
     })
+}
+
+fn listed_item(row: &Row<'_>) -> rusqlite::Result<Item> {
+    let is_pdf: bool = row.get(3)?;
+    item(row, if is_pdf { "pdf" } else { "note" })
 }
 
 fn folder(row: &Row<'_>) -> rusqlite::Result<Folder> {
@@ -161,7 +170,7 @@ fn folder(row: &Row<'_>) -> rusqlite::Result<Folder> {
     })
 }
 
-fn available_folder(db: &Connection, folder_id: Option<&str>) -> Result<(), Error> {
+pub(crate) fn available_folder(db: &Connection, folder_id: Option<&str>) -> Result<(), Error> {
     if let Some(folder_id) = folder_id {
         id(folder_id)?;
         if !db.query_row(
@@ -177,8 +186,13 @@ fn available_folder(db: &Connection, folder_id: Option<&str>) -> Result<(), Erro
 
 pub(crate) fn list(db: &Connection, offset: Option<u32>) -> Result<Vec<Item>, Error> {
     Ok(db
-        .prepare("SELECT id, title, folder_id FROM notes ORDER BY title, id LIMIT ?1 OFFSET ?2")?
-        .query_map(params![PAGE, page(offset)?], item)?
+        .prepare(
+            "SELECT id, title, folder_id, 0 AS is_pdf FROM notes
+             UNION ALL
+             SELECT id, title, folder_id, 1 FROM documents
+             ORDER BY title, id LIMIT ?1 OFFSET ?2",
+        )?
+        .query_map(params![PAGE, page(offset)?], listed_item)?
         .collect::<Result<Vec<_>, _>>()?)
 }
 
@@ -263,7 +277,7 @@ pub(crate) fn open_note(db: &Connection, note_id: &str) -> Result<Note, Error> {
         [note_id],
         |r| {
             Ok(Note {
-                item: item(r)?,
+                item: item(r, "note")?,
                 source: r.get(3)?,
                 generation: r.get(4)?,
                 template_version: r.get(5)?,
@@ -527,12 +541,16 @@ pub(crate) fn search(
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
     Ok(db
         .prepare(
-            "SELECT notes.id, notes.title, folder_id
-                   FROM note_search JOIN notes ON note_search.rowid = notes.rowid
-                   WHERE note_search MATCH ?1
-                   ORDER BY rank, notes.title, notes.id LIMIT ?2 OFFSET ?3",
+            "SELECT notes.id AS id, notes.title AS title, folder_id, 0 AS is_pdf, rank AS score
+             FROM note_search JOIN notes ON note_search.rowid = notes.rowid
+             WHERE note_search MATCH ?1
+             UNION ALL
+             SELECT documents.id, documents.title, folder_id, 1, rank
+             FROM document_search JOIN documents ON document_search.rowid = documents.rowid
+             WHERE document_search MATCH ?1
+             ORDER BY is_pdf, score, title, id LIMIT ?2 OFFSET ?3",
         )?
-        .query_map(params![phrase, PAGE, offset], item)?
+        .query_map(params![phrase, PAGE, offset], listed_item)?
         .collect::<Result<Vec<_>, _>>()?)
 }
 

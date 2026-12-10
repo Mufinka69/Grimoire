@@ -29,6 +29,10 @@ impl From<library::Error> for CommandError {
                 "Identyfikator operacji był już użyty.",
                 None,
             ),
+            InvalidPdf => ("invalidPdf", "Wybierz zwykły plik PDF.", None),
+            PdfTooLarge => ("pdfTooLarge", "Plik PDF przekracza limit 512 MiB.", None),
+            Cancelled => ("cancelled", "Import PDF został anulowany.", None),
+            Busy => ("busy", "Import PDF jest już uruchomiony.", None),
             StorageFull => ("storageFull", "Za mało miejsca na dysku.", None),
             StorageUnavailable => (
                 "storageUnavailable",
@@ -44,16 +48,11 @@ impl From<library::Error> for CommandError {
     }
 }
 
-async fn with_profile<T, F>(
-    app: AppHandle,
-    state: State<'_, ProfileState>,
-    work: F,
-) -> Result<T, CommandError>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut Connection) -> Result<T, library::Error> + Send + 'static,
-{
-    let profile = state
+pub(crate) async fn get_profile(
+    app: &AppHandle,
+    state: &State<'_, ProfileState>,
+) -> Result<Arc<storage::Profile>, CommandError> {
+    Ok(state
         .get_or_try_init(|| async {
             let path = app
                 .path()
@@ -68,7 +67,19 @@ where
             .map_err(CommandError::from)
         })
         .await?
-        .clone();
+        .clone())
+}
+
+pub(crate) async fn with_profile<T, F>(
+    app: AppHandle,
+    state: State<'_, ProfileState>,
+    work: F,
+) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Connection) -> Result<T, library::Error> + Send + 'static,
+{
+    let profile = get_profile(&app, &state).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut writer = profile
             .writer

@@ -1,12 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { pdfProbeAssets } from "./tests/desktop/pdf-assets.ts";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  plugins: mode === "pdf-probe" ? [react(), pdfProbeAssets()] : [react()],
+  build: mode === "pdf-probe"
+    ? { rolldownOptions: { input: "tests/desktop/pdf-probe.html" } }
+    : undefined,
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

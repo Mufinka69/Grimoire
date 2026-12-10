@@ -1824,6 +1824,7 @@ dependencies = [
 name = "mathnotes"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "rusqlite",
  "rustix",
  "serde",

@@ -12,9 +12,13 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
+    concat!(
+        include_str!("../../migrations/0003_pdf.sql"),
+        include_str!("../../migrations/0003_pdf_index.sql"),
+    ),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -59,6 +63,7 @@ impl From<rusqlite::Error> for ProfileError {
 pub(crate) struct Profile {
     // Drop the database before releasing the process-wide profile lock.
     pub(crate) writer: Mutex<Connection>,
+    pub(crate) pdf: crate::pdf::PdfStore,
     _lock: File,
 }
 
@@ -103,8 +108,11 @@ impl Profile {
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(ProfileError::InvalidSchema);
         }
+        let pdf = crate::pdf::PdfStore::open(root, &connection)?;
+        crate::pdf_index::interrupt_runs(&connection)?;
         Ok(Self {
             writer: Mutex::new(connection),
+            pdf,
             _lock: lock,
         })
     }
@@ -131,7 +139,7 @@ fn migration_checksum(migration: &str) -> String {
     hex_digest(&Sha256::digest(migration))
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(hex, "{byte:02x}").expect("writing to a String is infallible");
@@ -162,7 +170,7 @@ fn validate_history(connection: &Connection, version: i64) -> Result<(), Profile
     Ok(())
 }
 
-pub(super) fn create_private_dir(path: &Path) -> Result<(), ProfileError> {
+pub(crate) fn create_private_dir(path: &Path) -> Result<(), ProfileError> {
     if path.try_exists()? {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_dir() {
@@ -211,6 +219,16 @@ fn open_profile_lock(root: &Path) -> Result<File, ProfileError> {
         Err(std::fs::TryLockError::WouldBlock) => Err(ProfileError::Locked),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_directory(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

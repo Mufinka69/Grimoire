@@ -11,7 +11,7 @@ use rusqlite::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::{ProfileError, create_private_dir, hex_digest, open_readonly};
+use super::{ProfileError, create_private_dir, hex_digest, open_readonly, sync_directory};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,15 +107,5 @@ fn check_space(target: &Path, source: &Connection) -> Result<(), ProfileError> {
 
 #[cfg(not(unix))]
 fn check_space(_: &Path, _: &Connection) -> Result<(), ProfileError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_: &Path) -> io::Result<()> {
     Ok(())
 }

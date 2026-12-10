@@ -189,3 +189,48 @@ fn upgrades_schema_one_and_preserves_a_schema_one_backup() {
     assert_eq!(schema(&snapshot), 1);
     validate_history(&snapshot, 1).unwrap();
 }
+
+#[test]
+fn pdf_migration_keeps_a_version_two_working_copy_and_a_readable_backup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    create_private_dir(&root).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..2].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let note_id = "11111111-1111-4111-8111-111111111111";
+    before
+        .execute(
+            "UPDATE note_working_copies SET latex = ?1, generation = 7 WHERE note_id = ?2",
+            params![r"Łódź $\int_0^1 x\,dx$", note_id],
+        )
+        .unwrap();
+    drop(before);
+
+    let profile = Profile::open(&root).unwrap();
+    let current = profile.writer.lock().unwrap();
+    assert_eq!(schema(&current), 3);
+    let backup_dir = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&backup), 2);
+    validate_history(&backup, 2).unwrap();
+    for db in [&*current, &backup] {
+        let note = crate::library::open_note(db, note_id).unwrap();
+        assert_eq!(note.generation, 7);
+        assert_eq!(note.source, r"Łódź $\int_0^1 x\,dx$");
+    }
+}

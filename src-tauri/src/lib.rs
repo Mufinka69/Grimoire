@@ -2,6 +2,10 @@ mod job_commands;
 mod jobs;
 mod library;
 mod library_commands;
+mod pdf;
+mod pdf_commands;
+mod pdf_index;
+mod pdf_index_commands;
 mod storage;
 
 use library_commands::ProfileState;
@@ -51,6 +55,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ProfileState::new())
         .manage(jobs::Jobs::default())
+        .manage(pdf_commands::PdfImports::default())
         .invoke_handler(tauri::generate_handler![
             library_commands::library_list,
             library_commands::library_list_folders,
@@ -62,6 +67,15 @@ pub fn run() {
             library_commands::library_list_revisions,
             library_commands::library_restore_note,
             library_commands::library_search,
+            pdf_commands::pdf_import,
+            pdf_commands::pdf_cancel_import,
+            pdf_commands::pdf_open,
+            pdf_commands::pdf_read_range,
+            pdf_index_commands::pdf_index_begin,
+            pdf_index_commands::pdf_index_append,
+            pdf_index_commands::pdf_index_cancel,
+            pdf_index_commands::pdf_index_status,
+            pdf_index_commands::pdf_search,
             ipc_probe_denied,
             job_commands::job_start_demo,
             job_commands::job_attach,
