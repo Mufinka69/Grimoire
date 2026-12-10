@@ -1,6 +1,6 @@
 # Stan projektu
 
-**10 grudnia 2026 r.** Właściciel odebrał T01–T05 i zezwolił na P2 zgodnie z zależnościami. [Rejestr decyzji](DECISIONS.md)
+**10 grudnia 2026 r.** Właściciel odebrał T01–T05 oraz T08–T13. Otwarte pozostają T06, T14 i T15 oraz odroczony odbiór OCR. [Rejestr decyzji](DECISIONS.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -8,7 +8,7 @@
 | Analizy specjalistyczne | Zakończone | Porównano desktop/UI/WWW, pracę z matematyką i AI oraz bezpieczeństwo/dane/wydajność. Uzgodniono granice portów, pochodzenie cytatu i model izolacji. [Synteza](ARCHITECTURE.md) |
 | Wymagania i plan | Przygotowane | 22 wymagania z próbami odbiorowymi, etapy P0–P7 oraz 42 zadania z właścicielami, zależnościami i dowodami odbioru. [Wymagania](REQUIREMENTS.md) · [Etapy](ROADMAP.md) · [Zadania](TASKS.md) |
 | Zespół | Skonfigurowany w repozytorium | Instrukcje współpracy i definicje frontend, backend, ai-engineer, reviewer. [Instrukcje](../AGENTS.md) · [Definicje ról](../.codex/agents/) |
-| P2 | Część edytorska | Foldery, edycja, zapis, podgląd i historia. T14 i T15 czekają na T06. |
+| P2 | Część edytorska odebrana | Foldery, edycja, zapis, podgląd i historia. T14 i T15 wymagają zaliczenia T06. |
 
 ## Wpływ zatwierdzonych korekt
 
@@ -43,20 +43,22 @@ Reviewer (GPT-6.2 Astra) wskazał cztery rozbieżności. Backlog wymaga teraz de
 Reviewer (GPT-6.2 Astra) powtórzył testy Rust, Firefoksa i składu na Arch oraz sprawdził wyniki z wydaniowego webview. [Raport niezależny](P1_REVIEW.md) · [Propozycje O01–O04](DECISIONS.md#propozycje-po-próbach-p1)
 
 
-## Próby P2 · 10 grudnia 2026 r.
+## Odbiór T08–T13 · 10 grudnia 2026 r.
 
 | ID | Stan | Wynik |
 |---|---|---|
-| T08 | Zaliczone próby | Trwała kopia robocza, migracja z kopią, kontrola generacji, ponowienie zapisu oraz odmowa cyklu folderów. Po wymuszonym restarcie odczytano potwierdzony tekst. |
-| T09 | Zaliczone próby | CodeMirror, autosave 750 ms i limit 5 s, wspólny zapis z Plik → Zapisz i Ctrl+S, zapis przed przełączeniem i zamknięciem. Po błędzie szkic pozostaje dostępny. |
-| T10 | Zaliczone próby | Korpus PL oraz wzory wyrenderowane offline w KaTeX. Limit i błąd makra sprawdzono na konkretnych blokach. |
-| T11 | Zaliczone próby | Porównanie konfliktu, punkt historii po 10 min pracy ze zmianami i atomowe przywrócenie ze stanem sprzed zmiany. |
-| T12 | Zaliczone próby | Indeks FTS5 zwraca bieżącą zapisaną notatkę po tytule i treści. |
-| T13 | Zaliczone próby | Notatka przeniesiona do folderu została znaleziona przez polską frazę i otwarta po restarcie. |
-| T14 | Blokada T06 | Domyślny AppArmor Ubuntu zatrzymał profil izolacji. Otwarty pozostaje też odbiór dystrybucyjny Tectonic i zasobów. |
+| T08 | Odebrane przez właściciela | Trwała kopia robocza, migracja z kopią, kontrola generacji, ponowienie zapisu oraz odmowa cyklu folderów. Po wymuszonym restarcie odczytano potwierdzony tekst. |
+| T09 | Odebrane przez właściciela | CodeMirror, autosave 750 ms i limit 5 s, wspólny zapis z Plik → Zapisz i Ctrl+S, zapis przed przełączeniem i zamknięciem. Po błędzie szkic pozostaje dostępny. |
+| T10 | Odebrane przez właściciela | Korpus PL oraz wzory wyrenderowane offline w KaTeX. Limit i błąd makra sprawdzono na konkretnych blokach. |
+| T11 | Odebrane przez właściciela | Porównanie konfliktu, punkt historii po 10 min pracy ze zmianami i atomowe przywrócenie ze stanem sprzed zmiany. |
+| T12 | Odebrane przez właściciela | Indeks FTS5 zwraca bieżącą zapisaną notatkę po tytule i treści. |
+| T13 | Odebrane przez właściciela | Notatka przeniesiona do folderu została znaleziona przez polską frazę i otwarta po restarcie. |
+| T14 | Blokada T06 | Ubuntu potwierdziło działanie złożonej etykiety workera i wykazało problem z wyłącznością etykiety przygotowawczej. Otwarty pozostaje również odbiór licencji Tectonic i zasobów. |
 | T15 | Blokada T14 | Aplikacja informuje o niedostępności pełnego składu PDF. |
 
 [Raport testów](P2_TESTS.md) · [Niezależna recenzja](P2_REVIEW.md) · [Wydaniowe okno edytora](screenshots/edytor.png)
+
+[Regresja i stan odbioru P2](P2_ACCEPTANCE.md) · [Recenzja T06](T06_REVIEW.md)
 
 ## Aktualizacja po odbiorze
 

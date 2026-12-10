@@ -54,3 +54,8 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 | O03 | Zatwierdzono proponowane progi wyjściowe. Rzeczywista ocena odroczona do zebrania pisma i osobnej zgody budżetowej. | Budżet bieżącej pracy wynosi zero. T07 i T42 pozostają otwarte. Produkcyjny OCR wymaga pełnego odbioru D12 i decyzji o modelu. |
 | O04 | Tectonic 0.17.0, 280 zasobów i format .deb przyjęto jako kandydatów. | Dopuszczenie profilu wymaga sprawdzenia instalacji i izolacji na Ubuntu 24.04 oraz warunków redystrybucji. T14 wymaga T06, a T15 wymaga T14. |
 | P2 | Zatwierdzono T08–T15 w zakresie spełnionych zależności technicznych i bezpieczeństwa. | Do T10 wystarcza wersjonowany lokalny korpus matematyczny. Rozpoczęcie P3 wymaga polecenia właściciela. |
+
+
+## Odbiór edytora i dalsza kolejność P2
+
+**10 grudnia 2026 r.** Właściciel odebrał T08–T13 na podstawie raportów testów i niezależnej recenzji. Zlecił domknięcie T06 na Arch oraz Ubuntu 24.04 LTS. Profil izolacji ma zachować domyślne zabezpieczenia systemu, a aplikacja i skład działają z uprawnieniami zwykłego użytkownika. Odbiór obejmuje również odpowiadające źródła, licencje i noty dystrybucyjne silnika oraz 280 zasobów. Dopiero po odbiorze T06 można wykonać T14, a po T14 można wykonać T15. Zmiana zakresu O04 wymaga osobnego zatwierdzenia. [Testy edytora](P2_TESTS.md) · [Niezależna recenzja](P2_REVIEW.md)

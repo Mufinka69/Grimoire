@@ -15,6 +15,21 @@ T06 pozostaje otwarte na Ubuntu. Na wznowionej maszynie QEMU z Ubuntu 24.04.5 LT
 
 Do odbioru potrzebny jest profil izolacji zgodny z domyślną polityką Ubuntu. Po jego przygotowaniu trzeba przejść pełną próbę instalacyjną pakietu offline, wykonać kontrole izolacji i składu oraz uruchomić zainstalowaną aplikację w sesji graficznej.
 
+## Próba dedykowanego profilu · 10 grudnia 2026 r.
+
+Na świeżym obrazie Ubuntu 24.04.5 amd64 ponownie potwierdzono odmowę systemowego bubblewrap przed uruchomieniem Tectonic. Gość QEMU miał jądro `6.8.0-147-generic`, AppArmor `4.0.1really4.0.1-0ubuntu0.24.04.9`, bubblewrap `0.9.0-1ubuntu0.3` i systemd `255.4-1ubuntu8.18`. Nadzorca porównał sumy silnika i 280 plików. Powtórka zakończyła się błędem `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. [Obrazy Ubuntu Noble](https://cloud-images.ubuntu.com/noble/current/)
+
+W tej samej jednorazowej VM zainstalowano osobny diagnostyczny pakiet `mathnotes-t06a-test 0.1.1` i załadowano jego politykę. Sonda używała statycznego launchera z zamkniętym zestawem argumentów bubblewrap z przypiętych źródeł i poprawek Ubuntu. Działała jako zwykły użytkownik wewnątrz usługi systemd z limitami. Administrator wykonał instalację i załadował politykę. Przed próbą i po niej AppArmor był aktywny, `kernel.apparmor_restrict_unprivileged_userns=1`, a globalne `user.max_user_namespaces=9717`. W laboratoryjnym wariancie z `--disable-userns` launcher zatrzymał się na odmowie otwarcia lokalnego atrybutu procfs. W odrębnym wariancie diagnostycznym reguła workera jawnie zabraniała utworzenia dalszej przestrzeni użytkownika. Próba dotyczyła wyłącznie statycznego programu kontrolnego. [Model nakładania profili AppArmor](https://manpages.ubuntu.com/manpages/resolute/man2/aa_stack_profile.2.html)
+
+| Próba diagnostyczna | Wynik |
+|---|---|
+| Launcher zainstalowany pod ścieżką administratora | Kod 0. Worker odczytał etykietę `mathnotes-t06-setup//&mathnotes-t06-worker (enforce)`. `/etc/passwd` było niedostępne. Dziennik jądra potwierdził odmowę `userns_create` i odmowę gniazd IPv4 UDP i TCP. |
+| Kopia launchera poza ścieżką z polityki lub dodatkowy argument | Kod 125 przed uruchomieniem workera. |
+| Jawny wybór etykiety przygotowawczej dla innego programu dynamicznego | Program nie zakończył rozruchu, ponieważ profil odmówił odczytu libc. |
+| Jawny wybór etykiety przygotowawczej dla innego, nieszkodliwego programu statycznego | **Próba bezpieczeństwa niezaliczona.** Program spoza pakietu wykonał zaplanowany komunikat i zakończył się kodem 0. Reguła ścieżki na launcherze nie zapewnia wyłączności użycia etykiety. |
+
+Ostatni wynik dyskwalifikuje politykę sondy. Usunięto ją z VM przed wyłączeniem gościa. T06a nadal wymaga potwierdzonego ograniczenia wejścia do etykiety przygotowawczej, instalacji właściwego pakietu i pełnej próby korpusu na Ubuntu. [Projekt i warianty](UBUNTU_2404_ISOLATION_PROPOSAL.md) · [Niezależna recenzja](T06_REVIEW.md)
+
 ## Procedura pełnego odbioru
 
 Zbuduj pakiet na referencyjnej wersji Ubuntu i sprawdź jego instalację przy odłączonej sieci ze świeżej instalacji albo czystej migawki tej samej wersji i architektury. Zachowaj domyślne ustawienia AppArmor i przestrzeni użytkownika. Próby prowadź jako zwykły użytkownik w jego sesji graficznej z działającym `systemd --user`. Administracja pakietami wymaga uprawnień administratora. [Ograniczenia przestrzeni nazw Ubuntu](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)

@@ -40,3 +40,8 @@ pdffonts "$latex_test/results/matematyka.pdf"
 ## O04 · Propozycja pakietu
 
 Profil PL i format `.deb` pozostają kandydatami do wydania. Próba rozpakowanego profilu na Ubuntu 24.04.5 LTS zatrzymała się na odmowie AppArmor dla bubblewrap przed uruchomieniem kompilatora. Do odbioru wymagane są działająca izolacja na Ubuntu, pełna próba pakietu zbudowanego na platformie referencyjnej i rozstrzygnięcie warunków redystrybucji. [Wynik i procedura Ubuntu](UBUNTU_2404.md) · [Audyt licencji](LATEX_LICENSES.md)
+
+
+## Powtórka T06
+
+Regresja na Arch zaliczyła korpus, brak zasobu, błąd makra, granicę tmpfs, czas, pamięć i anulowanie. Po zatrzymaniu usługi zniknęła obserwowana cgroup. Ubuntu potwierdziło działanie złożonej etykiety workera, a próba z obcym statycznym programem wykazała, że etykieta przygotowawcza wymaga mocniejszej granicy wejścia. Pełny odbiór T06 pozostaje otwarty. [Wynik Ubuntu](UBUNTU_2404.md) · [Raport odbioru P2](P2_ACCEPTANCE.md)
