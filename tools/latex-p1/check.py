@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -145,6 +146,12 @@ def test_cancellation(helper, report):
            f"Anulowanie i pusta cgroup ({unit}): OK")
 
 
+def process_opened(calls, path, pid=None):
+    process = re.escape(pid) if pid is not None else r"\d+"
+    pattern = rf'^\s*{process}\s+(?:open\(|openat2?\([^,]+, )"{re.escape(path)}",.*\)\s+=\s+\d+'
+    return bool(re.search(pattern, calls, re.MULTILINE))
+
+
 def compile_fixture(helper, profile, source, trace, bundle=None):
     result = run(helper, "compile", mounts=(
         (profile / "tectonic", "/resources/tectonic"),
@@ -153,7 +160,8 @@ def compile_fixture(helper, profile, source, trace, bundle=None):
     ), trace=trace)
     # Bubblewrap uses AF_NETLINK and AF_UNIX for sandbox setup. Neither is IP/DNS egress.
     calls = trace.read_text()
-    if 'execve("/resources/tectonic"' not in calls or 'open("/input/document.tex"' not in calls:
+    engine = re.search(r'^\s*(\d+)\s+execve\("/resources/tectonic",.*\)\s+=\s+0$', calls, re.MULTILINE)
+    if not engine or not process_opened(calls[engine.start():], "/input/document.tex", engine[1]):
         raise RuntimeError(f"{source.name}: niekompletny ślad uruchomienia Tectonic")
     if "AF_INET" in calls:
         raise RuntimeError(f"{source.name}: wykryto wywołanie sieci IP")

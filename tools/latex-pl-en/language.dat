@@ -1,0 +1,7 @@
+% MathNotes PL+EN. English retains Knuth's original language zero.
+english hyphen.tex
+=usenglish
+=USenglish
+=american
+nohyphenation mathnotes-nohyphenation.tex
+polish loadhyph-pl.tex

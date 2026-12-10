@@ -1,0 +1,28 @@
+\documentclass{article}
+\usepackage[polish]{babel}
+\usepackage{fontspec}
+\setmainfont[
+  BoldFont=lmroman10-bold.otf,
+  ItalicFont=lmroman10-italic.otf
+]{lmroman10-regular.otf}
+\makeatletter
+\newcommand{\testhyphenation}[1]{%
+  \setbox0=\vbox{%
+    \hsize=43pt \pretolerance=-1 \tolerance=10000
+    \hbadness=10000 \hfuzz=\maxdimen
+    \noindent\hskip0pt #1\par
+    \ifnum\prevgraf<2 \errmessage{Expected a line break within #1}\fi}}
+\begin{document}
+\ifnum\l@english=0\else\errmessage{English must be language zero}\fi
+\ifnum\language=\l@polish\else\errmessage{Polish must be active}\fi
+\ifnum\l@polish=0\errmessage{Polish must have its own patterns}\fi
+\typeout{T06 Polish patterns}
+\testhyphenation{prawdopodobieństwo}
+\typeout{T06 English patterns}
+\begingroup
+  \language=\l@english
+  \lefthyphenmin=2 \righthyphenmin=3
+  \testhyphenation{mathematics}
+\endgroup
+\textbf{Matematyka}. \textit{Prawdopodobieństwo}. Mathematics.
+\end{document}

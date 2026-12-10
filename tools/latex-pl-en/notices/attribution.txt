@@ -1,0 +1,20 @@
+Latin Modern Family of Fonts 2.005 (lmroman10-regular.otf,
+lmroman10-bold.otf, lmroman10-italic.otf and ts1lmr.fd)
+Copyright 2003–2021 by B. Jackowski and J.M. Nowacki
+(on behalf of TeX Users Groups).
+GUST Font License, based on the LaTeX Project Public License 1.3c or later.
+See GUST-FONT-LICENSE.txt and LPPL-1.3c.txt.
+
+Adobe Glyph List 2.0 (glyphlist.txt)
+Copyright 2002, 2010, 2015 Adobe Systems Incorporated.
+Licensed under the Apache License, Version 2.0. See Apache-2.0.txt.
+
+AMS Type 1 fonts (cmex10.pfb, cmmi10.pfb, cmmi7.pfb, cmr10.pfb,
+cmr7.pfb, cmsy10.pfb and msbm10.pfb)
+Copyright (c) 1997, 2009, American Mathematical Society.
+See AMS-OFL-1.1.txt for the license and Reserved Font Names.
+
+Unicode Character Database 14.0.0 (CaseFolding.txt, SpecialCasing.txt
+and UnicodeData.txt)
+Copyright © 1991–2021 Unicode, Inc.
+See Unicode-DFS-2016.txt and the UCD 14.0.0 ReadMe.
