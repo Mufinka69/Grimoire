@@ -1,0 +1,120 @@
+crate	wersja	sha256_crate	licencja_w_Cargo.toml	license_file_w_Cargo.toml	pliki_not_w_archiwum	dowod
+aho-corasick	1.1.4	ddd31a130427c27518df266943a5308ed92d4b226cc639f5a8f1002816174301	Unlicense OR MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+anstream	1.0.0	824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+anstyle	1.0.14	940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+anyhow	1.0.103	2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+async-priority-channel	0.2.0	acde96f444d31031f760c5c43dc786b97d3e1cb2ee49dd06898383fe9a999758	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+atomic-waker	1.1.2	1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT,LICENSE-THIRD-PARTY	ścieżka crates.io w ELF
+aws-lc-rs	1.17.1	4342d8937fc7e5dd9b1c60292261c0670c882a2cd1719cfc11b1af41731e32ad	ISC AND (Apache-2.0 OR ISC)		LICENSE	ścieżka crates.io w ELF
+aws-lc-sys	0.42.0	6d9ceb1da931507a12f4fccea479dccd00da1943e1b4ae72d8e502d707361444	ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)		LICENSE,aws-lc/LICENSE,aws-lc/third_party/fiat/LICENSE	symbole AWS-LC w ELF i wersja aws-lc-sys z Cargo.lock
+base64	0.22.1	72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+bstr	1.12.3	5cee35f73844aa3014bb606320a6c1f010249dbdf43342fe54b5a4f6a8ed4b79	MIT OR Apache-2.0		COPYING,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+byte-unit	5.2.5	4a813de7f2bbedb7dce265b64f1cf5908ebe4d56281ece8d847e98113788b9b0	MIT		LICENSE	ścieżka crates.io w ELF
+bytes	1.12.1	fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04	MIT		LICENSE	ścieżka crates.io w ELF
+chrono	0.4.45	1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327	MIT OR Apache-2.0		LICENSE.txt	ścieżka crates.io w ELF
+chrono-tz	0.9.0	93698b29de5e97ad0ae26447b344c482a7284c737d9ddc5f9e52b74a336671bb	MIT OR Apache-2.0		LICENSE,tz/LICENSE	ścieżka crates.io w ELF
+clap_builder	4.6.0	714a53001bf66416adb0e2ef5ac857140e7dc3a0c48fb28b2f10762fc4b5069f	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+clap_complete	4.6.7	db8b397918185f0161ff3d6fcaa9e4bfc09b8367caf6e1d4a2848e5477ed027b	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+clap_lex	1.1.0	c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+encoding_rs	0.8.35	75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3	(Apache-2.0 OR MIT) AND BSD-3-Clause		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT,LICENSE-WHATWG	ścieżka crates.io w ELF
+enrede	0.2.0	42685d561e9e3f84c7cf5c9ec917e6112052b82b741ffe5f9dd373bfc19504cd	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+event-listener	4.0.3	67b215c49b2b248c855fb73579eb1f4f26c38ffdc12973e20e07b91d78d5646e	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+flate2	1.1.9	843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+form_urlencoded	1.2.2	cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+futures-channel	0.3.32	07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+futures-core	0.3.32	7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+futures-util	0.3.32	389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+globset	0.4.18	52dfc19153a48bde0cbd630453615c8151bce3a5adfac7a0aebfbf0a1e1f57e3	Unlicense OR MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+globwalk	0.9.1	0bf760ebf69878d9fd8f110c89703d90ce35095324d1f1edcb595c63945ee757	MIT		LICENSE	ścieżka crates.io w ELF
+h2	0.4.15	6cb093c84e8bd9b188d4c4a8cb6579fc016968d14c99882163cd3ff402a4f155	MIT		LICENSE	ścieżka crates.io w ELF
+hashbrown	0.17.1	ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+html-escape	0.2.14	46c1ff2d1cbf39efe5af0900ced8a069b5e61557a17544eb0c4a50239937389e	MIT		LICENSE	ścieżka crates.io w ELF
+http	1.4.2	6970f50e31d6fc17d3fa27329444bfa74e196cf62e95052a3f6fee181dba6425	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+http-body-util	0.1.3	b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a	MIT		LICENSE	ścieżka crates.io w ELF
+httparse	1.10.1	6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+humansize	2.1.3	6cb51c9a029ddc91b07a787f1d86b53ccfa49b0e86688c946ebe8d3555685dd7	MIT/Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+hyper	1.10.1	55281c53a1894c864990125767da440a4e630446785086f52523b20033b74498	MIT		LICENSE	ścieżka crates.io w ELF
+hyper-rustls	0.27.9	33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f	Apache-2.0 OR ISC OR MIT		LICENSE-APACHE,LICENSE-ISC,LICENSE-MIT	ścieżka crates.io w ELF
+hyper-util	0.1.20	96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0	MIT		LICENSE	ścieżka crates.io w ELF
+iana-time-zone	0.1.65	e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+icu_collections	2.2.0	2984d1cd16c883d7935b9e07e44071dca8d917fd52ecc02c04d5fa0b5a3f191c	Unicode-3.0		LICENSE	ścieżka crates.io w ELF
+icu_normalizer	2.2.0	c56e5ee99d6e3d33bd91c5d85458b6005a22140021cc324cea84dd0e72cff3b4	Unicode-3.0		LICENSE	ścieżka crates.io w ELF
+idna	1.1.0	3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+ignore	0.4.28	2adf14691c72bcfc1058740436a35bdd3ae9c07d1a941ef00b749e9ea16aefa7	Unlicense OR MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+ignore-files	3.0.5	a3b0030836e50229b1c47a6604ea95268b164492d6104d79989179a02255254f	Apache-2.0			ścieżka crates.io w ELF
+indexmap	2.14.0	d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+inotify	0.11.4	153be1941a183ec9ccd095ddbe17a8b8d435ef6c76e9e02451b933c3999af2c8	ISC		LICENSE	ścieżka crates.io w ELF
+ipnet	2.12.0	d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+itoa	1.0.18	8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+lazy_static	1.5.0	bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+matchers	0.2.0	d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9	MIT		LICENSE	ścieżka crates.io w ELF
+memchr	2.8.3	cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98	Unlicense OR MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+mime	0.3.17	6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+mio	1.2.1	02bd0af71c67b473010cbbc60715ee815645a4dc942899111f494b4b737d6fda	MIT		LICENSE	ścieżka crates.io w ELF
+nibble_vec	0.1.0	77a5d83df9f36fe23f0c3648c6bbb8b0298bb5f1939c8f2704431371f4b84d43	MIT		LICENSE	ścieżka crates.io w ELF
+nix	0.31.3	cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d	MIT		LICENSE	ścieżka crates.io w ELF
+normalize-path	0.2.1	f5438dd2b2ff4c6df6e1ce22d825ed2fa93ee2922235cc45186991717f0a892d	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+notify	8.2.0	4d3d07927151ff8575b7087f245456e549fea62edf0ec4e565a5ee50c8402bc3	CC0-1.0		LICENSE-CC0	ścieżka crates.io w ELF
+nu-ansi-term	0.50.3	7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5	MIT		LICENSE	ścieżka crates.io w ELF
+once_cell	1.21.4	9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+open	5.3.6	cd8d3b65c44123a56e0133d2cd06ce4361bd3ca99d41198b2f25e3c3db9b8b4a	MIT		LICENSE.md	ścieżka crates.io w ELF
+parking	2.2.1	f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba	Apache-2.0 OR MIT		LICENSE-APACHE,LICENSE-MIT,LICENSE-THIRD-PARTY	ścieżka crates.io w ELF
+percent-encoding	2.3.2	9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+pest	2.8.7	47627dd7305c6a2d6c8c6bcd24c5a4c17dbbf425f4f9c5313e724b38fc9782e9	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+pinot	0.1.5	6ba3013ff85036c414a4a3cf826135db204de2bd80d684728550e7130421809a	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+ppv-lite86	0.2.21	85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+process-wrap	9.1.0	2e842efad9119158434d193c6682e2ebee4b44d6ad801d7b349623b3f57cdf55	Apache-2.0 OR MIT		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+quick-xml	0.39.4	cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e	MIT		LICENSE-MIT.md	ścieżka crates.io w ELF
+radix_trie	0.3.0	3b4431027dcd37fc2a73ef740b5f233aa805897935b8bce0195e41bbf9a3289a	MIT		LICENSE	ścieżka crates.io w ELF
+rand	0.8.7	22f6172bdec972074665ed81ed53b71da00bfc44b65a753cfde883ec4c702a1a	MIT OR Apache-2.0		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+rand_chacha	0.3.1	e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88	MIT OR Apache-2.0		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+rand_core	0.6.4	ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c	MIT OR Apache-2.0		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+regex	1.13.0	2a0e75113e14dc5acb068cd0786884f214f1312650a3d36d269f5c4f3cdee8a2	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+regex-automata	0.4.15	1f388202e4b80542a0921078cc23b6333bcf1409c1e3f86404cae4766a6131db	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+regex-syntax	0.8.11	d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT,src/unicode_tables/LICENSE-UNICODE	ścieżka crates.io w ELF
+reqwest	0.13.4	219c5811de6525e5416c7d5d53bb656d3afdbc6c5af816e0802bcfa42dbdc1c3	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+rust_decimal	1.42.1	be2a24f50780bc85f09cc6ac299bdf1424302742d77221106859c9d8b102126a	MIT		LICENSE	ścieżka crates.io w ELF
+rustls	0.23.41	6b92b125634d9b795e7beca796cc790df15a7fb38323bf3196fda83292d06b1f	Apache-2.0 OR ISC OR MIT		LICENSE-APACHE,LICENSE-ISC,LICENSE-MIT	ścieżka crates.io w ELF
+rustls-pki-types	1.15.0	764899a24af3980067ee14bc143654f297b22eaebfe3c7b6b211920a5a59b046	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+rustls-platform-verifier	0.7.0	26d1e2536ce4f35f4846aa13bff16bd0ff40157cdb14cc056c7b14ba41233ba0	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+rustls-webpki	0.103.13	61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e	ISC		LICENSE	ścieżka crates.io w ELF
+same-file	1.0.6	93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502	Unlicense/MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+serde_core	1.0.228	41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+serde_json	1.0.150	e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+serde_spanned	1.1.1	6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+sharded-slab	0.1.7	f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6	MIT		LICENSE	ścieżka crates.io w ELF
+signal-hook-registry	1.4.8	c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+slab	0.4.12	0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5	MIT		LICENSE	ścieżka crates.io w ELF
+smallvec	1.15.2	8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+socket2	0.6.4	52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+strsim	0.11.1	7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f	MIT		LICENSE	ścieżka crates.io w ELF
+tar	0.4.46	3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+tera	1.20.1	e8004bca281f2d32df3bacd59bc67b312cb4c70cea46cbd79dbe8ac5ed206722	MIT		LICENSE	ścieżka crates.io w ELF
+termcolor	1.4.1	06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755	Unlicense OR MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+thread_local	1.1.10	1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+tokio	1.52.3	8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe	MIT		LICENSE	ścieżka crates.io w ELF
+tokio-rustls	0.26.4	1729aa945f29d91ba541258c8df89027d5792d85a8841fb65e8bf0f4ede4ef61	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+tokio-util	0.7.18	9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098	MIT		LICENSE	ścieżka crates.io w ELF
+toml	1.1.2+spec-1.1.0	81f3d15e84cbcd896376e6730314d59fb5a87f31e4b038454184435cd57defee	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+toml_datetime	1.1.1+spec-1.1.0	3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+toml_parser	1.1.2+spec-1.1.0	a2abe9b86193656635d2411dc43050282ca48aa31c2451210f4202550afb7526	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+toml_writer	1.1.1+spec-1.1.0	756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+tower	0.5.3	ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4	MIT		LICENSE	ścieżka crates.io w ELF
+tower-http	0.6.11	4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840	MIT		LICENSE	ścieżka crates.io w ELF
+tracing-core	0.1.36	db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a	MIT		LICENSE,src/spin/LICENSE	ścieżka crates.io w ELF
+tracing-log	0.2.0	ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3	MIT		LICENSE	ścieżka crates.io w ELF
+tracing-subscriber	0.3.23	cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319	MIT		LICENSE	ścieżka crates.io w ELF
+unicode-segmentation	1.13.3	c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8	MIT OR Apache-2.0		COPYRIGHT,LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+untrusted	0.9.0	8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1	ISC		LICENSE.txt	ścieżka crates.io w ELF
+url	2.5.8	ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed	MIT OR Apache-2.0		LICENSE-APACHE,LICENSE-MIT	ścieżka crates.io w ELF
+walkdir	2.5.0	29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b	Unlicense/MIT		COPYING,LICENSE-MIT	ścieżka crates.io w ELF
+want	0.3.1	bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e	MIT		LICENSE	ścieżka crates.io w ELF
+watchexec	8.2.0	3de3c4a47a75176b13fc7b3f421a80a55b13cab5b3200547774f9b25d43a79a0	Apache-2.0			ścieżka crates.io w ELF
+watchexec-events	6.1.0	ad87c046fa1050d22100e7d234db2cbf6ffd020b0ae2deff4bef6faa8f71ac44	Apache-2.0 OR MIT			ścieżka crates.io w ELF
+watchexec-filterer-globset	8.0.0	f258297db8519b9dd4c200aa0e7e261cb438c55571cbc6a22cb7b19a5b867080	Apache-2.0			ścieżka crates.io w ELF
+watchexec-filterer-ignore	7.0.0	923b0345fd40893ec39caf41ef2f4ce999b1bf25338001d211719f48ee7d7da4	Apache-2.0			ścieżka crates.io w ELF
+watchexec-supervisor	5.2.0	a710aaac2dfcfb8a2e117c2f5e926bf10c533345f468f2017160c5f0e9ee0c53	Apache-2.0 OR MIT			ścieżka crates.io w ELF
+which	8.0.4	48d7cd18d4acb58fb3cdfe9ea54e6cd96a4e7d4cc45c56338b236e82dad47248	MIT		LICENSE.txt	ścieżka crates.io w ELF
+winnow	1.0.3	0592e1c9d151f854e6fd382574c3a0855250e1d9b2f99d9281c6e6391af352f1	MIT		LICENSE-MIT	ścieżka crates.io w ELF
+zip	8.6.0	2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b	MIT		LICENSE	ścieżka crates.io w ELF
+zlib-rs	0.6.6	b142a20ec14a91d5bc708c1dc21b080c550113d8aa77afa29635673a65dd02c5	Zlib		LICENSE	ścieżka crates.io w ELF

@@ -30,3 +30,5 @@ Przepisz treść przydzielonych kart na osobne kartki. Przepisuj obie linie teks
 | s16 | Zamykam dowód za pomocą granicy. | `\lim_{n\to\infty}\left(1+\frac{\theta}{n}\right)^n=e^\theta` | Wykładnik wewnętrzny i zewnętrzny mają różne znaczenie. |
 
 Przy `r08`, `s07`, `s13` i `s16` połóż mały nieprzezroczysty skrawek papieru na końcowej kropce ostatniego zdania i ostatnich dwóch literach wyrazu przed nią. Resztę zapisu zostaw widoczną. Przy `s11` przesuń kadr tak, by brakowało wyłącznie końcówki ostatniego zdania i jego kropki. Po fotografowaniu odłóż kartę i materiał źródłowy. Adnotatorzy pracują samodzielnie na podstawie gotowych kadrów.
+
+[Otwórz gotowe karty do wydruku z wyświetlonymi wzorami i podpisami do zdjęć](OCR_KARTY.html). Plik HTML działa lokalnie w przeglądarce z obsługą MathML. Po zmianie treści odtwórz go poleceniem `node tools/ocr/print_cards.mjs > docs/OCR_KARTY.html`.
