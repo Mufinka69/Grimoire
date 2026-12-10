@@ -1,14 +1,20 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { LibraryList } from "../features/library/LibraryList";
 import { PanelSeparator } from "../features/workspace/PanelSeparator";
 import { useWorkspaceWidth } from "../features/workspace/useWorkspaceWidth";
-import type { LibraryItem, LibraryPort } from "../platform/contracts/library";
+import { BookOpen, FilePlus2, FileText, MessageSquare, Save } from "lucide-react";
+import { libraryMessage, useNoteDraft } from "../features/editor/useNoteDraft";
+import { folderPath } from "../features/library/folderPath";
+import type { DesktopLifecyclePort, Folder, LibraryItem, LibraryPort, Note } from "../platform/contracts/library";
 import "../App.css";
+
+const NoteWorkspace = lazy(() => import("../features/editor/NoteWorkspace").then((module) => ({ default: module.NoteWorkspace })));
 
 interface AppProps {
   library: LibraryPort;
   nativeAvailable: boolean;
-  desktopTools?: ReactNode;
+  desktopLifecycle?: DesktopLifecyclePort;
 }
 
 type Panel = "library" | "chat";
@@ -19,9 +25,79 @@ const sidePanel = {
   chat: { minimum: 224, maximum: 384 },
 };
 
-export default function App({ library, nativeAvailable, desktopTools }: AppProps) {
+export default function App({ library, nativeAvailable, desktopLifecycle }: AppProps) {
   const [active, setActive] = useState<LibraryItem>();
-  const [widePanels, setWidePanels] = useState({ library: true, chat: true });
+  const [folders, setFolders] = useState<readonly Folder[]>([]);
+  const [createRequest, setCreateRequest] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [operationError, setOperationError] = useState("");
+  const transition = useRef(false);
+  const fileMenu = useRef<HTMLDetailsElement>(null);
+  const note = useNoteDraft(library, (saved) => {
+    setActive(saved);
+    setRefresh((previous) => previous + 1);
+  });
+  const commands = useRef({ flush: note.flush, blocksClose: note.blocksClose, manualSave });
+  useLayoutEffect(() => {
+    commands.current = { flush: note.flush, blocksClose: note.blocksClose, manualSave };
+  });
+
+  useEffect(() => {
+    function keyboardSave(event: globalThis.KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (!event.repeat) void commands.current.manualSave();
+      }
+    }
+    function beforeUnload(event: BeforeUnloadEvent) {
+      if (!transition.current && !commands.current.blocksClose()) return;
+      event.preventDefault();
+    }
+    window.addEventListener("keydown", keyboardSave);
+    if (!desktopLifecycle) window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      window.removeEventListener("keydown", keyboardSave);
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  }, [desktopLifecycle]);
+
+  useEffect(() => {
+    if (!desktopLifecycle) return;
+    let activeListener = true;
+    let remove: (() => void) | undefined;
+    desktopLifecycle.onCloseRequested(async () => {
+      if (transition.current) return false;
+      transition.current = true;
+      flushSync(() => setBusy(true));
+      if (await commands.current.flush()) return true;
+      transition.current = false;
+      setBusy(false);
+      return false;
+    }, (error) => {
+      if (!activeListener) return;
+      transition.current = false;
+      setBusy(false);
+      setOperationError(libraryMessage(error, "Nie udało się zamknąć okna."));
+    }).then((cleanup) => {
+      if (activeListener) remove = cleanup;
+      else cleanup();
+    }, (error: unknown) => {
+      if (activeListener) setOperationError(libraryMessage(error, "Nie udało się podłączyć obsługi zamykania okna."));
+    });
+    return () => { activeListener = false; remove?.(); };
+  }, [desktopLifecycle]);
+
+  async function manualSave() {
+    if (fileMenu.current?.open) {
+      fileMenu.current.open = false;
+      fileMenu.current.querySelector("summary")?.focus();
+    }
+    if (transition.current || !note.draft) return;
+    await note.save(true, undefined, true);
+  }
+
+  const [widePanels, setWidePanels] = useState({ library: true, chat: false });
   const [drawer, setDrawer] = useState<Panel>();
   const [widths, setWidths] = useState({ library: 244, chat: 308 });
   const [focusTarget, setFocusTarget] = useState<FocusTarget>();
@@ -57,6 +133,12 @@ export default function App({ library, nativeAvailable, desktopTools }: AppProps
     }
   }, [focusTarget, libraryVisible, chatVisible]);
 
+  function showNewNote() {
+    if (compact) setDrawer("library");
+    else setWidePanels((previous) => ({ ...previous, library: true }));
+    setCreateRequest((previous) => previous + 1);
+  }
+
   function showOrHide(panel: Panel) {
     const alreadyVisible = panel === "library" ? libraryVisible : chatVisible;
     if (compact) {
@@ -73,10 +155,58 @@ export default function App({ library, nativeAvailable, desktopTools }: AppProps
     showOrHide(panel);
   }
 
-  function selectItem(item: LibraryItem) {
+  async function runTransition<T>(operation: () => Promise<T>) {
+    if (transition.current) return;
+    transition.current = true;
+    setBusy(true);
+    setOperationError("");
+    try {
+      return await operation();
+    } finally {
+      transition.current = false;
+      setBusy(false);
+    }
+  }
+
+  function display(item: LibraryItem, opened?: Note) {
+    note.open(opened);
     setActive(item);
     if (compact) setDrawer(undefined);
     setFocusTarget("document");
+  }
+
+  async function selectItem(item: LibraryItem) {
+    if (active?.id === item.id) {
+      if (compact) setDrawer(undefined);
+      setFocusTarget("document");
+      return;
+    }
+    await runTransition(async () => {
+      if (!await note.flush()) {
+        if (compact) setDrawer(undefined);
+        setFocusTarget("document");
+        return;
+      }
+      try {
+        const opened = item.kind === "note" ? await library.openNote(item.id) : undefined;
+        display(opened ?? item, opened);
+      } catch (error) {
+        setOperationError(libraryMessage(error, "Nie udało się otworzyć notatki."));
+      }
+    });
+  }
+
+  function createNote(title: string, folderId: string | null) {
+    return runTransition(async () => {
+      if (!await note.flush()) {
+        if (compact) setDrawer(undefined);
+        setFocusTarget("document");
+        return;
+      }
+      const created = await library.createNote({ title, folderId });
+      display(created, created);
+      return created;
+    });
   }
 
   function getPanelMaximum(panel: Panel) {
@@ -106,11 +236,25 @@ export default function App({ library, nativeAvailable, desktopTools }: AppProps
       <header className="app-header">
         <h1><span className="brand-mark" aria-hidden="true">∑</span>MathNotes</h1>
         <div className="toolbar">
+          <details className="file-menu" ref={fileMenu} onKeyDown={(event) => {
+            if (event.key === "Escape" && fileMenu.current?.open) {
+              fileMenu.current.open = false;
+              fileMenu.current.querySelector("summary")?.focus();
+              event.preventDefault();
+            }
+          }}>
+            <summary>Plik</summary>
+            <div className="file-menu-content">
+              <button type="button" disabled={!note.draft || busy} onClick={() => void manualSave()}>
+                <Save size={16} aria-hidden="true" /> Zapisz <kbd>Ctrl+S</kbd>
+              </button>
+            </div>
+          </details>
           <button type="button" ref={libraryToggle} aria-controls="library-panel" aria-expanded={libraryVisible} onClick={() => showOrHide("library")}>
-            Biblioteka
+            <BookOpen size={16} aria-hidden="true" /> Biblioteka
           </button>
           <button type="button" ref={chatToggle} aria-controls="chat-panel" aria-expanded={chatVisible} onClick={() => showOrHide("chat")}>
-            Czat
+            <MessageSquare size={16} aria-hidden="true" /> Czat
           </button>
         </div>
       </header>
@@ -136,7 +280,7 @@ export default function App({ library, nativeAvailable, desktopTools }: AppProps
             <button type="button" className="close-button" aria-label="Ukryj bibliotekę" onClick={() => showOrHide("library")}>×</button>
           </header>
           <div className="panel-content">
-            <LibraryList library={library} selectedId={active?.id} onSelect={selectItem} />
+            <LibraryList library={library} selectedId={active?.id} refresh={refresh} createRequest={createRequest} locked={busy} onSelect={(item) => void selectItem(item)} onCreate={createNote} onFolders={setFolders} />
           </div>
         </aside>
         {libraryVisible && (
@@ -151,11 +295,29 @@ export default function App({ library, nativeAvailable, desktopTools }: AppProps
           />
         )}
         <main className="document-panel" aria-labelledby="document-title">
-          <div className="document-sheet">
-            {active && <p className="document-kind">{active.kind === "note" ? "Notatka" : "Dokument PDF"}</p>}
+          <div className={note.draft ? "document-sheet note-sheet" : "document-sheet"}>
+            {!active && <span className="empty-note-icon" aria-hidden="true"><FileText size={28} strokeWidth={1.5} /></span>}
+            {active && <p className="document-kind">{active.kind === "note" ? folderPath(active.folderId, folders) : "Dokument PDF"}</p>}
             <h2 id="document-title" ref={documentTitle} tabIndex={-1}>{active?.title ?? "Obszar roboczy"}</h2>
-            <p>{active ? "Podgląd dokumentu jest niedostępny." : "Wybierz pozycję z biblioteki."}</p>
-            {desktopTools}
+            {operationError && <p className="operation-error" role="alert">{operationError}</p>}
+            {note.draft ? (
+              <Suspense fallback={<p role="status">Wczytywanie edytora…</p>}>
+              <NoteWorkspace
+                key={note.draft.saved.id}
+                controller={note}
+                folders={folders}
+                library={library}
+                locked={busy}
+                onRestore={async (revisionId) => Boolean(await runTransition(() => note.restore(revisionId)))}
+                onMetadata={async (title, folderId) => Boolean(await runTransition(() => note.save(false, { title, folderId })))}
+              />
+              </Suspense>
+            ) : (
+              <>
+                <p>{active ? "Podgląd dokumentu jest niedostępny." : "Otwórz notatkę z biblioteki lub utwórz nową."}</p>
+                {!active && <div><button type="button" className="first-note-button" onClick={showNewNote}><FilePlus2 size={17} aria-hidden="true" /> Nowa notatka</button></div>}
+              </>
+            )}
           </div>
         </main>
         {chatVisible && (

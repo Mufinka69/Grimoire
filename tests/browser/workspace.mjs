@@ -1,6 +1,7 @@
 // Run Vite on port 1420 and Firefox with --remote-debugging-port 9222.
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { checkEditor } from "../editor/flow.mjs";
 
 const appUrl = process.env.MATHNOTES_TEST_URL ?? "http://127.0.0.1:1420";
 const remote = process.env.MATHNOTES_FIREFOX_BIDI ?? "ws://127.0.0.1:9222/session";
@@ -39,13 +40,14 @@ function send(method, params = {}) {
 
 let context;
 async function evaluate(expression) {
-  const result = await send("script.evaluate", { expression, target: { context }, awaitPromise: false });
+  const result = await send("script.evaluate", { expression, target: { context }, awaitPromise: true });
   if (result.type !== "success") throw new Error(result.exceptionDetails.text);
   return result.result.value;
 }
 
-async function waitFor(expression) {
-  for (let attempt = 0; attempt < 30; attempt++) {
+async function waitFor(expression, timeout = 3000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
     if (await evaluate(expression)) return;
     await delay(50);
   }
@@ -67,8 +69,8 @@ function focus(selector) {
 async function keys(...values) {
   const actions = values.flatMap((value) =>
     Array.isArray(value)
-      ? [{ type: "keyDown", value: Shift }, { type: "keyDown", value: value[0] },
-        { type: "keyUp", value: value[0] }, { type: "keyUp", value: Shift }]
+      ? [{ type: "keyDown", value: value[1] ?? Shift }, { type: "keyDown", value: value[0] },
+        { type: "keyUp", value: value[0] }, { type: "keyUp", value: value[1] ?? Shift }]
       : [{ type: "keyDown", value }, { type: "keyUp", value }],
   );
   await send("input.performActions", { context, actions: [{ type: "key", id: "keyboard", actions }] });
@@ -110,12 +112,14 @@ async function checkWorkspace(width, height, compact) {
   await assertFocus("#library-title");
   await waitFor('Boolean(document.querySelector(".library-list button"))');
   assert.equal(await evaluate('document.querySelector(".library-list strong").textContent'), "Granice ciągów");
-  await keys(Tab, Tab, Tab);
+  await focus(".library-list button");
+  await keys(Tab);
   await assertFocus(".separator-left");
   const originalLibraryWidth = await readWidth("left");
   await keys(Right);
   assert.equal(await readWidth("left"), originalLibraryWidth + 16);
   await keys([Tab], Enter);
+  await waitFor('document.querySelector("#document-title").textContent === "Granice ciągów"');
   await assertFocus("#document-title");
   assert.equal(await evaluate('document.querySelector("#document-title").textContent'), "Granice ciągów");
   if (compact) assert.equal(await evaluate('document.querySelector("#library-panel").hidden'), true);
@@ -131,7 +135,6 @@ async function checkWorkspace(width, height, compact) {
   }
 
   await focus(chatToggle);
-  if (!compact) await keys(Enter);
   await keys(Enter);
   await assertFocus("#chat-draft");
   await keys(..."Szkic 123");
@@ -171,14 +174,32 @@ async function checkRetry(code, message) {
   assert.equal(await evaluate('document.querySelector(".library-list strong").textContent'), "Granice ciągów");
   assert.equal(await evaluate('document.querySelector("[role=alert]") === null'), true);
   await assertFocus('[role="group"][aria-label="Pozycje biblioteki"]');
-  await keys(Tab, Enter);
+  await focus(".library-list button");
+  await keys(Enter);
+  await waitFor('document.querySelector("#document-title").textContent === "Granice ciągów"');
   await assertFocus("#document-title");
   console.log(`T01 library error and keyboard recovery: ${code}`);
 }
 
-try {
-  await send("session.new", { capabilities: {} });
-  ({ context } = await send("browsingContext.create", { type: "tab" }));
+async function checkFolderRetry() {
+  await openPage("/tests/browser/library-failure.html?code=folders", 1280, 800);
+  await waitFor('Boolean(document.querySelector(".library-list button"))');
+  assert.equal(await evaluate('document.querySelector("[role=alert]").textContent'), "Syntetyczny błąd odczytu folderów");
+  await evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Ponów wczytywanie folderów").focus()');
+  await keys(Enter);
+  await waitFor('document.querySelector(".folder-entry")?.textContent.trim() === "Folder próbny"');
+  assert.equal(await evaluate('document.querySelector("[role=alert]") === null'), true);
+  await assertFocus('[role="group"][aria-label="Pozycje biblioteki"]');
+  await focus(".folder-entry");
+  await keys(Enter);
+  await waitFor('document.querySelector(".library-list strong")?.textContent === "Notatka w folderze"');
+  await focus(".library-list button");
+  await keys(Enter);
+  await waitFor('document.querySelector("#document-title")?.textContent === "Notatka w folderze"');
+  console.log("T13 folder list error and keyboard recovery");
+}
+
+async function checkWorkspaceAndFailures() {
   await checkWorkspace(800, 600, true);
   await checkWorkspace(1280, 800, false);
   await checkRetry("temporary", "Nie udało się wczytać biblioteki.");
@@ -188,6 +209,17 @@ try {
   assert.match(await evaluate('document.querySelector("[role=alert]").textContent'), /Zaktualizuj aplikację/);
   assert.equal(await evaluate('Boolean(document.querySelector("#library-panel .panel-content button"))'), false);
   console.log("T01 newer profile shows the required update");
+  await checkFolderRetry();
+}
+
+try {
+  await send("session.new", { capabilities: {} });
+  ({ context } = await send("browsingContext.create", { type: "tab" }));
+  if (process.argv.includes("--editor")) {
+    await checkEditor({ evaluate, focus, keys, openPage, waitFor });
+  } else {
+    await checkWorkspaceAndFailures();
+  }
 } finally {
   if (context) await send("browsingContext.close", { context });
   await send("session.end");
