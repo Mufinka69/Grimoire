@@ -101,7 +101,7 @@ hyph-lt.tex	6162b566620367abb827ba1457567e7a79680596919886a7138e48b346e983d1	hyp
 hyph-lv.tex	209e0a5b09aaf68517724a2cecc7b7bbd278355ffdd918051ce23110687e3d3c	hyphen-latvian@58652	hyphen-latvian	LGPL 2.1 / GPL 2+	nagłówek 16–26
 hyph-mk.tex	3cd8cf3ad015adec006523ba0c087069ee262f06625275ad4a332d3051f655fd	hyphen-macedonian@58652	hyphen-macedonian	GPL (bez wersji)	nagłówek 5–6
 hyph-ml.tex	b37b1446d79587003d85887731df822aa01afea2f6d8cc5728d55e00a92edb8d	hyphen-indic@58652	hyphen-indic	MIT / LGPL 3+ / GPL 3+	nagłówek 14–49
-hyph-mn-cyrl-x-lmc.tex	fd41a62b83e0229b188756eb0afe27555bf425f94354a8adeadc23406676c238	hyphen-mongolian@58652	hyphen-mongolian	Brak udokumentowanej zgody (NONE)	nagłówek 15–16
+hyph-mn-cyrl-x-lmc.tex	fd41a62b83e0229b188756eb0afe27555bf425f94354a8adeadc23406676c238	hyphen-mongolian@58652	hyphen-mongolian	Brak udokumentowanej zgody (NONE)	nagłówek 16–17; CTAN deklaruje GPL dla MonTeX, zakres dla mnhyph.tex i pochodnej do ustalenia
 hyph-mn-cyrl.tex	22903e12e25e5348d7c2285f8d3173215540296e1b47f38515936618993988fa	hyphen-mongolian@58652	hyphen-mongolian	LPPL 1.3+ / MIT	nagłówek 14–41
 hyph-mr.tex	dd033b789f381081fbf05a976e34790b566f40ddcd276790f581b15b62eca844	hyphen-indic@58652	hyphen-indic	MIT / LGPL 3+ / GPL 3+	nagłówek 14–49
 hyph-mul-ethi.tex	df702eec647db16b37056d7850b066fb7e006a0c9753006e2cd761f19f642bff	hyphen-ethiopic@58652	hyphen-ethiopic	MIT	nagłówek 12–33
@@ -126,7 +126,7 @@ hyph-quote-pms.tex	bbdf4a6a82ffcb11fd4e155c132250bad1815bdd1958f65b0ce8a8b16faeb
 hyph-quote-rm.tex	3af69b37f4b4b0f524d92fbe51262b9983fb4b3ecd62bdabdc4ea70c85167f76	hyphen-romansh@58652	hyphen-romansh	Dziedziczenie warunków wzorca wymaga potwierdzenia	plik bez samodzielnej noty, porównać generator i odpowiadający mu wzorzec
 hyph-quote-uk.tex	e41dcb8e394702c3958128cbfe5a9e50ffd22a4a3de72809720fba5b6f8fe73e	hyphen-ukrainian@58652	hyphen-ukrainian	Dziedziczenie warunków wzorca wymaga potwierdzenia	plik bez samodzielnej noty, porównać generator i odpowiadający mu wzorzec
 hyph-rm.tex	c413cce7a61040348c271775786c63005050a716b69b11d2483a379d1cf44726	hyphen-romansh@58652	hyphen-romansh	MIT / LPPL 1.3+	nagłówek 13–44
-hyph-ro.tex	6f09c53cc65cb6fcf4435396371c49bf50aaa88e40af7931a9e6bccc405f1fab	hyphen-romanian@58652	hyphen-romanian	Brak udokumentowanej zgody ([None])	nagłówek 13–14
+hyph-ro.tex	6f09c53cc65cb6fcf4435396371c49bf50aaa88e40af7931a9e6bccc405f1fab	hyphen-romanian@58652	hyphen-romanian	Brak udokumentowanej zgody ([None])	nagłówek 13–14; CTAN deklaruje LPPL dla RomanianTeX, zakres dla rohyphen.tex i pochodnej do ustalenia
 hyph-ru.tex	ce988fcc66e5e29d7474df5ab5b489d3f52a50ebccf570997f992d84221b922a	hyphen-russian@58609	hyphen-russian	LPPL 1.2+	nagłówek 14–18
 hyph-sa.tex	7f895b18be9ef598dfbc490ed19a24200712652eb0c5068f5c6fd88c363759c8	hyphen-sanskrit@58652	hyphen-sanskrit	Zgoda na użycie, kopiowanie, modyfikację i redystrybucję	nagłówek 14–15
 hyph-sh-cyrl.tex	9b0f8f489868d3f98d4dec8a5d71f465ad5a70afde6857c6c2d79ec0344618fc	hyphen-serbian@58609	hyphen-serbian	LPPL 1+	nagłówek 13–17
@@ -261,7 +261,7 @@ size10.clo	dee88bc30609ea53e4004f8baf91a2951050a635751fecf1c9b1eb7cf471302e	late
 t1cmr.fd	90dce135f4859c6e3276b9a19a08b8af76457881dbf9523d2313fa23d973af7c	latex@65161,latex-base-dev@66516		LPPL 1.3c+ i wymóg kopii LaTeX base	nagłówek zawiera warunek kopii zestawu bazowego
 t1enc.def	537d0535c1eb3d4ff06f28398b4e3ec3c2a7b66d0ad046441e6856bddd6c8871	latex@65161,latex-base-dev@66516		LPPL 1.3c+ i wymóg kopii LaTeX base	nagłówek zawiera warunek kopii zestawu bazowego
 tectonic-format-latex.tex	86d8d12cfdfbe74a81b9df7c5b38a766303a772d57e7cb0d228e1e7b9294cf34			MIT, pochodzenie do powiązania z v33	jedna dyrektywa, odpowiednik w drzewie Tectonic
-tex-text.tec	511836c4d363daffa1c789956bdb44b89ac526ef3e4215a846c313b717447d40	xetex@62387	xetex	Do sprawdzenia warunki źródłowej mapy XeTeX	binarny wynik TECkit, potrzebna mapa tex-text.map
+tex-text.tec	511836c4d363daffa1c789956bdb44b89ac526ef3e4215a846c313b717447d40	xetex@62387	xetex	Do sprawdzenia warunki źródłowej mapy XeTeX	identyczne .tec i sąsiednia tex-text.map z xetex@62387, odtworzenie i warunki mapy otwarte
 texglyphlist.txt	4b11bf2dcd65b004ee2023c5392339aaf89429bef0d3ace13b7b098d108cd991	glyphlist@54074	glyphlist	Do sprawdzenia warunki lcdf-typetools oraz danych wejściowych	nagłówek 1–7, lcdf-typetools 2.95
 texsys.cfg	a0986d94c81fd7ce2251695a1affc58060055ccc9430483e64a73f4aa5e53306	latex@65161,latex-base-dev@66516	latex	LaTeX base, sprawdzić wyjątek konfiguracji	pochodzenie ltdirchk.dtx, porównanie w pakiecie
 ts1cmr.fd	c919034d96da20aecccb01a4401a6a52a487aba86db9a354afc4d82b99a8c2b4	latex@65161,latex-base-dev@66516		LPPL 1.3c+ i wymóg kopii LaTeX base	nagłówek zawiera warunek kopii zestawu bazowego
