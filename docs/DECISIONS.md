@@ -59,3 +59,11 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 ## Odbiór edytora i dalsza kolejność P2
 
 **10 grudnia 2026 r.** Właściciel odebrał T08–T13 na podstawie raportów testów i niezależnej recenzji. Zlecił domknięcie T06 na Arch oraz Ubuntu 24.04 LTS. Profil izolacji ma zachować domyślne zabezpieczenia systemu, a aplikacja i skład działają z uprawnieniami zwykłego użytkownika. Odbiór obejmuje również odpowiadające źródła, licencje i noty dystrybucyjne silnika oraz 280 zasobów. Dopiero po odbiorze T06 można wykonać T14, a po T14 można wykonać T15. Zmiana zakresu O04 wymaga osobnego zatwierdzenia. [Testy edytora](P2_TESTS.md) · [Niezależna recenzja](P2_REVIEW.md)
+
+## Decyzje właściciela po raporcie v5
+
+| ID | Decyzja | Skutek |
+|---|---|---|
+| O04 | Domyślny profil obejmuje polski i angielski oraz wymagane pakiety matematyczne, z możliwością rozszerzenia w przyszłości. Własna odtwarzalna budowa Tectonic 0.17.0 z przypiętych źródeł jest dopuszczona, gdy pochodzenie składników oficjalnego binarium pozostaje niewystarczająco udokumentowane. | Kryteria izolacji i redystrybucji obowiązują na obu systemach. Kandydat PL+EN ma 104 pliki. Dwie zgodne budowy na Arch są dowodem technicznym. [Profil](LATEX_PL_EN.md) · [Budowa](TECTONIC_ARCH_BUILD.md) |
+| T06a | Zmianę granicy zaufania należy przedstawić wraz z niezależną recenzją przed wdrożeniem. | Projekt nadzorcy z gniazdem systemowym przedstawiono do decyzji właściciela. Próby referencyjne na Ubuntu zależą od zatwierdzenia i wykonania bezpiecznego rozwiązania. [Projekt](LATEX_SUPERVISOR_PROPOSAL.md) · [Recenzja](V6_REVIEW.md) |
+| P2/P3 | Właściciel potwierdził wyniki regresji T01–T05 i T08–T13. T06 i P2 pozostają otwarte. Dopuszczono T16, T17 i T20 oraz T18, T19 i T21 po spełnieniu zależności. | Wyniki T16/T17/T20 przekazano do odbioru. T14 wymaga T06, T15 wymaga T14, a T18 wymaga T15. Budżet AI i zewnętrznego OCR pozostaje zerowy. P4 wymaga osobnej zgody. [Raport v6](V6_REPORT.md) |

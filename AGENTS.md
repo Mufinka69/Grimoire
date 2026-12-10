@@ -1,6 +1,6 @@
 # Praca w repozytorium MathNotes
 
-Właściciel odebrał T01–T05 oraz T08–T13. Priorytetem jest odbiór T06 na Arch i Ubuntu 24.04 z domyślnymi zabezpieczeniami i sprawdzonymi warunkami redystrybucji. T14 wymaga odbioru T06. P3 wymaga osobnego polecenia właściciela. [Rejestr decyzji](docs/DECISIONS.md)
+Właściciel odebrał T01–T05 oraz T08–T13. Priorytetem jest odbiór T06 na Arch i Ubuntu 24.04 z domyślnymi zabezpieczeniami i sprawdzonymi warunkami redystrybucji. T14 wymaga odbioru T06. W P3 właściciel dopuścił T16, T17 i T20 oraz kontynuację T18, T19 i T21 po spełnieniu zależności. P4 wymaga osobnej zgody. [Rejestr decyzji](docs/DECISIONS.md)
 
 ## Od wyboru zadania do odbioru
 

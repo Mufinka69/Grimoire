@@ -2,6 +2,8 @@
 
 Właściciel odebrał T08–T13 10 grudnia 2026 r. Edytor, trwały zapis, historia, wyszukiwanie i szybki podgląd są dostępne. Pełny skład i podgląd PDF czekają na odbiór T06. [Decyzja właściciela](DECISIONS.md) · [Testy funkcji edytora](P2_TESTS.md) · [Recenzja edytora](P2_REVIEW.md)
 
+Wyniki poniżej pochodzą z przekazania v5. Aktualne dowody i otwarte kryteria opisuje [raport v6](V6_REPORT.md).
+
 ## Regresja P1 i P2
 
 | Przebieg | Wynik |

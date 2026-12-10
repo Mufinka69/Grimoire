@@ -1,6 +1,6 @@
 # Zadania i kryteria odbioru
 
-Właściciel odebrał T01–T05 i warunkowo zatwierdził P2. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
+Właściciel odebrał T01–T05 oraz T08–T13. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
 
 ## P1 · Fundament i próby ryzyka
 
@@ -14,6 +14,8 @@ Właściciel odebrał T01–T05 i warunkowo zatwierdził P2. Numery w kolumnie �
 | T06 | P0 | backend | Zweryfikować sandbox, przypięty bundle, fonty i komplet wymaganych pakietów na Arch i referencyjnym Ubuntu. | Od czystej instalacji i pustego cache w trybie offline cały korpus LaTeX składa się z zasobów instalatora. Lista zależności, brak prób pobrania i test brakującego zasobu są udokumentowane. Próby kontrolne dostępu poza zadanie, do sieci oraz przekroczenia czasu/pamięci kończą się bezpiecznie. Brak profilu blokuje pełny skład. Q1,Q4 |
 | T07 | P0 | ai-engineer | Przygotować wersjonowany zestaw syntetycznych zdjęć, stron, transkrypcji i pytań z kluczem odpowiedzi. | Druga osoba sprawdza oznaczenia, zamraża zbiory i zapisuje uzgodnione progi D12 zgodnie z protokołem OCR. N4,A3,A6 |
 | T42 | T07 | ai-engineer | Wykonać ograniczoną próbę wykonalności OCR według zamrożonego protokołu, zewnętrzna część po O03. | Raport z porównaniem modeli, niepewności, błędów krytycznych, czasu i szacunków kosztu. Status niezweryfikowany przy braku możliwości wykonania. N4,D12 |
+
+T06 pozostaje otwarte. T06a ma dowód izolacji na Arch i recenzowany projekt granicy zaufania dla Ubuntu 24.04. Na Ubuntu pozostają wdrożenie po decyzji właściciela i pełne próby. T06b ma profil PL+EN i dwie zgodne budowy Tectonic na Arch. Do sprawdzenia pozostają źródła i warunki redystrybucji oraz kandydat wydaniowy Ubuntu. [Raport v6](V6_REPORT.md)
 
 T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odręcznych zdjęć, adnotacji i osobnej zgody na koszt porównania. Warunki odbioru T32 i T35 obowiązują w całości.
 
@@ -30,7 +32,11 @@ T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odr�
 | T14 | T05,T06,T08 | backend | Podłączyć izolowany skład migawki wskazanej generacji z profilem składu i zwrócić ograniczony artefakt oraz diagnostykę. | Wynik spóźnionej kompilacji zachowuje ID wejścia, anulowanie kończy drzewo, zasoby robocze są zwalniane. N2,Q3,Q4 |
 | T15 | T10,T14 | frontend | Udostępnić polecenie składu, błąd, anulowanie i minimalny lokalny widok PDF.js dla ograniczonego rozmiarem wyniku. | Edytować podczas kompilacji, przejść do błędu źródła i rozpoznać wynik starszej generacji. N2 |
 
+T08–T13 są odebrane. T14 czeka na T06, a T15 na T14. Pełny odbiór P2 pozostaje otwarty.
+
 ## P3 · Biblioteka PDF
+
+T16, T17 i T20 zaimplementowano i sprawdzono na Arch. Czekają na odbiór właściciela. T18 czeka na T15, a T19 i T21 na T18. [Dowody T16/T17/T20](PDF_P3_TESTS.md) · [Recenzja v6](V6_REVIEW.md)
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
@@ -42,6 +48,8 @@ T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odr�
 | T21 | T18,T20 | frontend | Podłączyć ekstrakcję PDF.js i wyniki wyszukiwania z nawigacją do strony. | Szukać w trakcie indeksacji i po jej ukończeniu, odróżnić brak tekstu od braku trafień. L4 |
 
 ## P4 · Czat i kontrola przesyłanych danych
+
+Rozpoczęcie etapu wymaga osobnej zgody właściciela.
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|

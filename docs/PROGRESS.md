@@ -1,6 +1,6 @@
 # Stan projektu
 
-**10 grudnia 2026 r.** Właściciel odebrał T01–T05 oraz T08–T13. Otwarte pozostają T06, T14 i T15 oraz odroczony odbiór OCR. [Rejestr decyzji](DECISIONS.md)
+**Aktualizacja v6.** Właściciel odebrał T01–T05 oraz T08–T13. T06, T14 i T15 pozostają otwarte. T16, T17 i T20 mają implementację, próby i niezależną recenzję, a ich odbiór przez właściciela jest otwarty. Odbiór OCR pozostaje odroczony. [Rejestr decyzji](DECISIONS.md) · [Raport v6](V6_REPORT.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -9,6 +9,7 @@
 | Wymagania i plan | Przygotowane | 22 wymagania z próbami odbiorowymi, etapy P0–P7 oraz 42 zadania z właścicielami, zależnościami i dowodami odbioru. [Wymagania](REQUIREMENTS.md) · [Etapy](ROADMAP.md) · [Zadania](TASKS.md) |
 | Zespół | Skonfigurowany w repozytorium | Instrukcje współpracy i definicje frontend, backend, ai-engineer, reviewer. [Instrukcje](../AGENTS.md) · [Definicje ról](../.codex/agents/) |
 | P2 | Część edytorska odebrana | Foldery, edycja, zapis, podgląd i historia. T14 i T15 wymagają zaliczenia T06. |
+| P3 | Część techniczna gotowa do odbioru | Import, odczyt binarny i wznawialny indeks PDF. Docelowy czytnik czeka na T15. |
 
 ## Wpływ zatwierdzonych korekt
 
@@ -59,6 +60,19 @@ Reviewer (GPT-6.2 Astra) powtórzył testy Rust, Firefoksa i składu na Arch ora
 [Raport testów](P2_TESTS.md) · [Niezależna recenzja](P2_REVIEW.md) · [Wydaniowe okno edytora](screenshots/edytor.png)
 
 [Regresja i stan odbioru P2](P2_ACCEPTANCE.md) · [Recenzja T06](T06_REVIEW.md)
+
+## Przekazanie v6
+
+| ID | Stan | Wynik |
+|---|---|---|
+| T06a | W toku | Pełna próba izolacji z kandydatem PL+EN przeszła na Arch. Projekt nadzorcy dla Ubuntu przeszedł recenzję i czeka na decyzję o zmianie granicy zaufania. Domyślne zabezpieczenia systemu obowiązują. [Projekt](LATEX_SUPERVISOR_PROPOSAL.md) |
+| T06b | W toku | Profil PL+EN ograniczono do 104 plików. Dwie czyste budowy Tectonic na Arch dały identyczny ELF. Otwarty pozostaje komplet odpowiadających źródeł i not oraz kandydat wydaniowy i próba instalacyjna Ubuntu. [Profil](LATEX_PL_EN.md) · [Budowa](TECTONIC_ARCH_BUILD.md) |
+| T16 | Implementacja i próby gotowe do odbioru | Natywny wybór PDF, publikacja atomowa i odzyskanie po przerwanym zapisie oraz zatwierdzeniu bazy. |
+| T17 | Implementacja i próby gotowe do odbioru | Pierwsza strona z ok. 105 MB w siedmiu odczytach obejmujących 410 754 B. Wydaniowy webview potwierdził render i typowane błędy. |
+| T20 | Implementacja i próby gotowe do odbioru | Wydaniowy webview potwierdził anulowanie i wznowienie. Testy Rust objęły restart, własność próby i atomowość partii. |
+| T14, T15, T18, T19, T21 | Zablokowane zależnościami | T06 → T14 → T15 → T18 → T19 i T21. |
+
+[Próby PDF](PDF_P3_TESTS.md) · [Recenzja v6](V6_REVIEW.md) · [Wyniki i blokady](V6_REPORT.md)
 
 ## Aktualizacja po odbiorze
 
