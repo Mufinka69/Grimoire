@@ -1,6 +1,6 @@
 # T06a · Projekt przygotowania izolacji przez usługę systemową
 
-**Status projektu.** Niezależna recenzja v6 wskazała poprawki, które ujęto poniżej. Projekt czeka na decyzję właściciela w zakresie D06/O04. Próba v5 wykazała, że zwykły użytkownik mógł wykonać obcy program statyczny w etykiecie AppArmor etapu setup. Walidacja po starcie launchera pozostawia tę ścieżkę otwartą. Sonda potwierdziła skuteczność polityki procesu roboczego po jej nałożeniu. [Wynik na Ubuntu](UBUNTU_2404.md) · [Recenzja v6](V6_REVIEW.md)
+**Status projektu.** Właściciel zatwierdził rozwój po recenzji v6. Kod uprzywilejowany, granica zaufania i instalacja wymagają niezależnej recenzji oraz pełnych prób przed użyciem. Próba v5 wykazała, że zwykły użytkownik mógł wykonać obcy program statyczny w etykiecie AppArmor etapu setup. Walidacja po starcie launchera pozostawia tę ścieżkę otwartą. Sonda potwierdziła skuteczność polityki procesu roboczego po jej nałożeniu. [Wynik na Ubuntu](UBUNTU_2404.md) · [Recenzja v6](V6_REVIEW.md)
 
 ## Użytkownik i usługa
 

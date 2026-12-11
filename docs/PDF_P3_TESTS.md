@@ -1,5 +1,7 @@
 # T16, T17 i T20 · import, zakresy i indeks PDF
 
+Poniższy raport dokumentuje wydzieloną próbę v6. Właściciel odebrał ten zakres na Arch. Zmiany wspólnej warstwy i integrację czytnika z bieżącą aplikacją opisuje raport v7. [Decyzje](DECISIONS.md#decyzje-właściciela-po-raporcie-v6) · [Raport v7](V7_REPORT.md)
+
 Wdrożenie obejmuje operacje biblioteki i odtwarzalny scenariusz techniczny w lokalnym webview. Docelowy czytnik, nawigacja do trafień, pozycja w książce i zaznaczenia pozostają zadaniami T18, T19 i T21. T18 zależy od T15. [Backlog](TASKS.md) · [Niezależna recenzja](V6_REVIEW.md)
 
 ## Wyniki

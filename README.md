@@ -1,6 +1,6 @@
 # MathNotes
 
-Lokalny edytor notatek matematycznych z podglądem KaTeX, folderami, wyszukiwaniem i historią zmian. Aplikacja zapisuje notatki w prywatnym profilu SQLite i pracuje bez sieci. Pełny skład LaTeX wymaga odbioru profilu izolacji na Ubuntu i rozstrzygnięcia warunków dystrybucji. [Stan projektu](docs/PROGRESS.md)
+Lokalny edytor notatek matematycznych i czytnik książek PDF. Aplikacja zapisuje notatki, pozycje i zaznaczenia w prywatnym profilu SQLite i pracuje bez sieci. Pełny skład LaTeX jest dostępny z przypiętym profilem deweloperskim Arch. Wydanie kompilatora wymaga osobnego odbioru izolacji i redystrybucji. [Stan projektu](docs/PROGRESS.md) · [Skład lokalny](docs/LATEX_ARCH_LOCAL.md)
 
 ## Uruchomienie na Arch Linux x86_64
 
@@ -18,6 +18,10 @@ Wybierz **Nowa notatka** albo otwórz istniejącą w **Bibliotece**. Wpisz np. `
 Zmiany zapisują się po 750 ms bezczynności, najpóźniej co 5 sekund podczas ciągłego pisania. **Plik → Zapisz** i **Ctrl+S** wymuszają trwały zapis i zachowują wersję, jeśli treść różni się od ostatniej w historii. Punkt okresowy powstaje po 10 minutach pracy ze zmianami. W **Historii** można porównać tekst, przywrócić wersję i wrócić do stanu sprzed przywrócenia. Przy konflikcie wybierz zapis swojego szkicu albo wczytanie wersji z dysku po porównaniu obu treści.
 
 Zmień szerokość panelu strzałkami po przejściu klawiszem `Tab` na separator. W małym oknie `Escape` zamyka szufladę i przenosi fokus na przycisk jej otwierania.
+
+W desktopowej **Bibliotece** przycisk **Importuj PDF** dodaje książkę do otwartego folderu. Czytnik zachowuje numer strony, skalę i obrót. Zaznacz tekst i wybierz **Zapisz zaznaczenie**, żeby zachować wyróżnienie po restarcie. **Szukaj** pozwala uruchomić lub wznowić lokalną indeksację, a wynik otwiera właściwą stronę. Skan bez tekstu ma osobny stan.
+
+**Plik → Eksportuj do .tex** zapisuje bieżący szkic jako samodzielny dokument LaTeX dla XeTeX. Pełne źródło dokumentu zachowuje jego preambułę, a fragment używa preambuły MathNotes. Wybór pliku i potwierdzenie nadpisania odbywają się w dialogu systemowym. **Zdjęcie notatki** obsługuje podgląd zdjęcia i ręczną transkrypcję. Dołączona próbka pozwala przejść lokalny przepływ z deterministycznym wynikiem z korpusu. [Prototyp](docs/OCR_LOCAL_PROTOTYPE.md)
 
 Na Linuksie prywatny profil znajduje się w `${XDG_DATA_HOME:-$HOME/.local/share}/com.mathnotes.app/profile/`. Pierwszy odczyt biblioteki otwiera bazę. Wariant przeglądarkowy uruchomisz przez `pnpm dev` pod adresem `http://localhost:1420`. Korzysta on z przykładowych danych w pamięci.
 

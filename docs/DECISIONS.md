@@ -67,3 +67,13 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 | O04 | Domyślny profil obejmuje polski i angielski oraz wymagane pakiety matematyczne, z możliwością rozszerzenia w przyszłości. Własna odtwarzalna budowa Tectonic 0.17.0 z przypiętych źródeł jest dopuszczona, gdy pochodzenie składników oficjalnego binarium pozostaje niewystarczająco udokumentowane. | Kryteria izolacji i redystrybucji obowiązują na obu systemach. Kandydat PL+EN ma 104 pliki. Dwie zgodne budowy na Arch są dowodem technicznym. [Profil](LATEX_PL_EN.md) · [Budowa](TECTONIC_ARCH_BUILD.md) |
 | T06a | Zmianę granicy zaufania należy przedstawić wraz z niezależną recenzją przed wdrożeniem. | Projekt nadzorcy z gniazdem systemowym przedstawiono do decyzji właściciela. Próby referencyjne na Ubuntu zależą od zatwierdzenia i wykonania bezpiecznego rozwiązania. [Projekt](LATEX_SUPERVISOR_PROPOSAL.md) · [Recenzja](V6_REVIEW.md) |
 | P2/P3 | Właściciel potwierdził wyniki regresji T01–T05 i T08–T13. T06 i P2 pozostają otwarte. Dopuszczono T16, T17 i T20 oraz T18, T19 i T21 po spełnieniu zależności. | Wyniki T16/T17/T20 przekazano do odbioru. T14 wymaga T06, T15 wymaga T14, a T18 wymaga T15. Budżet AI i zewnętrznego OCR pozostaje zerowy. P4 wymaga osobnej zgody. [Raport v6](V6_REPORT.md) |
+
+## Decyzje właściciela po raporcie v6
+
+| Zakres | Decyzja | Skutek |
+|---|---|---|
+| O04 i T06 | Arch jest platformą główną, a Ubuntu 24.04 referencyjną. Odbiory składu są rozdzielone według platformy i wariantu. | Po próbach bezpieczeństwa i technicznych wariant lokalny Arch może przejść do T14/T15. Wydanie dla każdej platformy wymaga własnego dowodu izolacji, instalacji, offline, licencji i źródeł. |
+| T06a · Ubuntu | Rozwój projektowanego nadzorcy został zatwierdzony. | Dopuszczenie kodu uprzywilejowanego, nowej granicy zaufania i instalacji wymaga niezależnej recenzji i pełnych prób. [Projekt](LATEX_SUPERVISOR_PROPOSAL.md) |
+| P3 | Właściciel odebrał T16, T17 i T20 w zakresie przedstawionych wyników na Arch. T18 korzysta ze wspólnej warstwy PDF.js rozwijanej niezależnie od T15. | T18 odblokowuje T19 i T21. Próby produkcyjnego czytnika pozostają oddzielne od próby technicznej v6. |
+| Eksport i OCR | Wcześniejszy ręczny eksport samodzielnych plików `.tex` oraz lokalny prototyp pracy na zdjęciu z deterministycznym adapterem. | Ręczny i zapisany tekst użytkownika pozostają niezależne od dostawców. Budżet wynosi zero. Wymagania wierności OCR, zgody na zdjęcia i odbioru wydania obowiązują przed wdrożeniem produkcyjnym. |
+| Windows i P4 | Operacje specyficzne dla systemu są wydzielone i objęte przeglądem przenośności. | Wydanie Windows ma osobne próby. Pełna integracja P4 wymaga osobnej zgody. |

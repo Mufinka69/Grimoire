@@ -1,6 +1,6 @@
 # Zadania i kryteria odbioru
 
-Właściciel odebrał T01–T05 oraz T08–T13. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
+Właściciel odebrał T01–T05 oraz T08–T13, a także T16, T17 i T20 w zakresie prób na Arch. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
 
 ## P1 · Fundament i próby ryzyka
 
@@ -15,7 +15,7 @@ Właściciel odebrał T01–T05 oraz T08–T13. Numery w kolumnie „Po” oznac
 | T07 | P0 | ai-engineer | Przygotować wersjonowany zestaw syntetycznych zdjęć, stron, transkrypcji i pytań z kluczem odpowiedzi. | Druga osoba sprawdza oznaczenia, zamraża zbiory i zapisuje uzgodnione progi D12 zgodnie z protokołem OCR. N4,A3,A6 |
 | T42 | T07 | ai-engineer | Wykonać ograniczoną próbę wykonalności OCR według zamrożonego protokołu, zewnętrzna część po O03. | Raport z porównaniem modeli, niepewności, błędów krytycznych, czasu i szacunków kosztu. Status niezweryfikowany przy braku możliwości wykonania. N4,D12 |
 
-T06 pozostaje otwarte. T06a ma dowód izolacji na Arch i recenzowany projekt granicy zaufania dla Ubuntu 24.04. Na Ubuntu pozostają wdrożenie po decyzji właściciela i pełne próby. T06b ma profil PL+EN i dwie zgodne budowy Tectonic na Arch. Do sprawdzenia pozostają źródła i warunki redystrybucji oraz kandydat wydaniowy Ubuntu. [Raport v6](V6_REPORT.md)
+W T06 wariant lokalny Arch wymaga udowodnionej izolacji i prób technicznych z przypiętym profilem dostarczonym lokalnie przez dewelopera. Warunki odbioru wydaniowego z tabeli, w tym prawa redystrybucji i źródła, sprawdza się osobno dla każdej platformy. Nadzorca dla Ubuntu został zatwierdzony do rozwoju. Kod uprzywilejowany i instalacja czekają na osobny dowód i recenzję. [Wyniki v6](V6_REPORT.md) · [Projekt Ubuntu](LATEX_SUPERVISOR_PROPOSAL.md)
 
 T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odręcznych zdjęć, adnotacji i osobnej zgody na koszt porównania. Warunki odbioru T32 i T35 obowiązują w całości.
 
@@ -29,20 +29,20 @@ T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odr�
 | T11 | T08,T09 | frontend | Udostępnić listę wersji, porównanie przy konflikcie i przywracanie. | Przywrócenie atomowo utrwala stan sprzed zmiany i przywróconą treść. Oba warianty konfliktu można odczytać przed wyborem. N3 |
 | T12 | T08 | backend | Wprowadzić lokalny indeks tytułów i treści oraz wyszukiwanie notatek przez port biblioteki. | Po zmianie tytułu, treści i folderu wyszukiwany jest aktualna kopia robocza z poprawnym tekstem źródłowym. N1 |
 | T13 | T03,T09,T12 | frontend | Podłączyć tworzenie, przenoszenie i otwieranie wyniku w bibliotece. | Po restarcie użytkownik odnajduje notatkę po polskiej frazie i otwiera ją z nowego folderu. N1 |
-| T14 | T05,T06,T08 | backend | Podłączyć izolowany skład migawki wskazanej generacji z profilem składu i zwrócić ograniczony artefakt oraz diagnostykę. | Wynik spóźnionej kompilacji zachowuje ID wejścia, anulowanie kończy drzewo, zasoby robocze są zwalniane. N2,Q3,Q4 |
+| T14 | T05,T06 dla wariantu platformy,T08 | backend | Podłączyć izolowany skład migawki wskazanej generacji z profilem składu i zwrócić ograniczony artefakt oraz diagnostykę. | Wynik spóźnionej kompilacji zachowuje ID wejścia, anulowanie kończy drzewo, zasoby robocze są zwalniane. N2,Q3,Q4 |
 | T15 | T10,T14 | frontend | Udostępnić polecenie składu, błąd, anulowanie i minimalny lokalny widok PDF.js dla ograniczonego rozmiarem wyniku. | Edytować podczas kompilacji, przejść do błędu źródła i rozpoznać wynik starszej generacji. N2 |
 
-T08–T13 są odebrane. T14 czeka na T06, a T15 na T14. Pełny odbiór P2 pozostaje otwarty.
+T08–T13 są odebrane. Lokalny wariant Arch T06/T14/T15 ma pełne próby techniczne i interfejsowe i jest gotowy do odbioru deweloperskiego. Wydaniowy odbiór pełnego P2 pozostaje otwarty. [Raport v7](V7_REPORT.md)
 
 ## P3 · Biblioteka PDF
 
-T16, T17 i T20 zaimplementowano i sprawdzono na Arch. Czekają na odbiór właściciela. T18 czeka na T15, a T19 i T21 na T18. [Dowody T16/T17/T20](PDF_P3_TESTS.md) · [Recenzja v6](V6_REVIEW.md)
+T16, T17 i T20 odebrano na Arch. T18, T19 i T21 przeszły próby implementacji na Arch i czekają na odbiór właściciela. T18 korzysta ze wspólnej warstwy PDF.js, a T19 i T21 z czytnika T18. [Dowody T16/T17/T20](PDF_P3_TESTS.md) · [Próby v7](V7_REPORT.md) · [Recenzja v7](V7_REVIEW.md)
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
 | T16 | T04,T05 | backend | Skopiować PDF do magazynu ze skrótem i atomowo opublikować pozycję biblioteki. | Przerwać import przed i po publikacji, ponowić i sprawdzić liczbę pozycji, sumy plików oraz sprzątanie. L1,Q2 |
 | T17 | T02,T16 | backend | Udostępnić odczyt binarnych zakresów po ID i zweryfikować go z PDF.js w webview. | Pierwsza strona dużego pliku bez transferu całej książki przez IPC w jednym komunikacie. Błędne zakresy i nieznany ID zwracają kontrolowany błąd. L2,Q3 |
-| T18 | T03,T15,T17 | frontend | Podłączyć import i zmianę folderu PDF, rozszerzyć widok PDF.js o wirtualizację i zapis pozycji. | Przenieść książkę do innego folderu, zmienić skalę i wrócić do właściwej strony każdej z dwóch książek po restarcie. Liczba canvas jest ograniczona przy przewijaniu. L1,L2 |
+| T18 | T03,T17 | frontend | Podłączyć import i zmianę folderu PDF. Wspólna warstwa PDF.js obsługuje wirtualizację i zapis pozycji czytnika. | Przenieść książkę do innego folderu, zmienić skalę i wrócić do właściwej strony każdej z dwóch książek po restarcie. Liczba canvas jest ograniczona przy przewijaniu. L1,L2 |
 | T19 | T18 | frontend | Zapisywać i odtwarzać kotwice zaznaczeń przez port biblioteki. | Obrócić stronę, zmienić skalę i ponownie otworzyć PDF. Wielowierszowe zaznaczenie prowadzi do tych samych słów. L3 |
 | T20 | T05,T12,T17 | backend | Przyjmować partie ekstrakcji z workera, wznawiać indeks od checkpointu. | Powtórzyć partię, przerwać indeksację, wznowić. Nie ma podwójnych trafień, skan dostaje stan bez warstwy tekstowej. L4 |
 | T21 | T18,T20 | frontend | Podłączyć ekstrakcję PDF.js i wyniki wyszukiwania z nawigacją do strony. | Szukać w trakcie indeksacji i po jej ukończeniu, odróżnić brak tekstu od braku trafień. L4 |
@@ -68,6 +68,8 @@ Rozpoczęcie etapu wymaga osobnej zgody właściciela.
 | T37 | T23,T36 | ai-engineer | Podłączyć pobieranie fragmentów przed budową manifestu, zmierzyć bazę P4. | Na stałym zbiorze podać trafność stron w top 5, poprawność cytowań, jednostki użycia i limity. Przy niepełnym indeksie jest dostępny ręczny wybór. Warunek wydania stanowią progi z T07 i zero trafień spoza wybranego zbioru. A2,A3,A6 |
 
 ## P5 · OCR i odbiór pierwszego wydania
+
+Zatwierdzono wcześniejszy lokalny prototyp zdjęcia, transkrypcji z polem niepewności, ręcznej korekty i eksportu `.tex`. Odbiór rzeczywistej jakości OCR, wybór modelu i mechanizm transferu podlegają dotychczasowym decyzjom i zależnościom.
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|

@@ -1,6 +1,6 @@
 # Stan projektu
 
-**Aktualizacja v6.** Właściciel odebrał T01–T05 oraz T08–T13. T06, T14 i T15 pozostają otwarte. T16, T17 i T20 mają implementację, próby i niezależną recenzję, a ich odbiór przez właściciela jest otwarty. Odbiór OCR pozostaje odroczony. [Rejestr decyzji](DECISIONS.md) · [Raport v6](V6_REPORT.md)
+**Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. Czytnik książek korzysta ze wspólnej warstwy PDF.js rozwijanej niezależnie od składu LaTeX. Odbiór składu zależy od platformy i wariantu. OCR pozostaje na etapie lokalnego prototypu. [Rejestr decyzji](DECISIONS.md) · [Raport v6](V6_REPORT.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -73,6 +73,16 @@ Reviewer (GPT-6.2 Astra) powtórzył testy Rust, Firefoksa i składu na Arch ora
 | T14, T15, T18, T19, T21 | Zablokowane zależnościami | T06 → T14 → T15 → T18 → T19 i T21. |
 
 [Próby PDF](PDF_P3_TESTS.md) · [Recenzja v6](V6_REVIEW.md) · [Wyniki i blokady](V6_REPORT.md)
+
+## Prace v7
+
+| Zakres | Stan prac |
+|---|---|
+| T18, T19, T21 | Implementacja i próby gotowe do odbioru na Arch. Zwykłe wydanie w WebKit potwierdziło import, foldery, osobną pozycję dwóch książek po restarcie, kotwicę, wyszukiwanie i stan skanu. [Raport](V7_REPORT.md) |
+| T06/T14/T15 · lokalny Arch | Implementacja i próby gotowe do odbioru deweloperskiego. Profil PL+EN, izolowany skład z migawki, anulowanie, diagnostyka i PDF.js. Próby izolacji i rzeczywistego okna przeszły. [Lokalna konfiguracja](LATEX_ARCH_LOCAL.md) |
+| T06 · wydanie | Warunki redystrybucji i odbiór Ubuntu pozostają otwarte. Rozwój nadzorcy Ubuntu jest zatwierdzony, a dopuszczenie wymaga pełnych prób i recenzji. [Projekt Ubuntu](LATEX_SUPERVISOR_PROPOSAL.md) · [Audyt PL+EN](LATEX_PL_EN.md) |
+| Eksport i OCR | Natywny eksport `.tex` przeszedł nowy zapis i obie odpowiedzi na potwierdzenie nadpisania. Prototyp transkrypcji z deterministycznym adapterem przeszedł próby lokalne. Rzeczywista ocena OCR pozostaje odroczona. [Prototyp](OCR_LOCAL_PROTOTYPE.md) |
+| Windows | Przegląd platformy zakończony. Brak środowiska do zaliczenia próby. [Przenośność](WINDOWS_PORTABILITY.md) |
 
 ## Aktualizacja po odbiorze
 
