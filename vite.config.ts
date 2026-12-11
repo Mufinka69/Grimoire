@@ -1,13 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { pdfProbeAssets } from "./tests/desktop/pdf-assets.ts";
+import { pdfAssets } from "./tools/pdf-assets.ts";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: mode === "pdf-probe" ? [react(), pdfProbeAssets()] : [react()],
+  plugins: [react(), pdfAssets()],
   build: mode === "pdf-probe"
     ? { rolldownOptions: { input: "tests/desktop/pdf-probe.html" } }
     : undefined,

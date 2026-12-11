@@ -7,10 +7,12 @@ interface SourceEditorProps {
   source: string;
   locked: boolean;
   onEdit(source: string): void;
+  targetLine?: { line: number };
 }
 
-export function SourceEditor({ source, locked, onEdit }: SourceEditorProps) {
+export function SourceEditor({ source, locked, onEdit, targetLine }: SourceEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView | null>(null);
   const initialSource = useRef(source);
   const callbacks = useRef({ onEdit, locked });
   useLayoutEffect(() => {
@@ -37,8 +39,17 @@ export function SourceEditor({ source, locked, onEdit }: SourceEditorProps) {
         ],
       }),
     });
-    return () => view.destroy();
+    editor.current = view;
+    return () => { editor.current = null; view.destroy(); };
   }, []);
+
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!targetLine || !view || targetLine.line < 1 || targetLine.line > view.state.doc.lines) return;
+    const from = view.state.doc.line(targetLine.line).from;
+    view.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+    view.focus();
+  }, [targetLine]);
 
   return <div className="source-editor" ref={host} />;
 }

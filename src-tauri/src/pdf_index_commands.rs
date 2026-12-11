@@ -102,9 +102,10 @@ pub(crate) async fn pdf_search(
     profile: State<'_, ProfileState>,
     query: String,
     offset: Option<u32>,
+    document_id: Option<String>,
 ) -> Result<Vec<SearchHit>, CommandError> {
     with_index(app, profile, move |db| {
-        pdf_index::search(db, &query, offset)
+        pdf_index::search(db, &query, offset, document_id.as_deref())
     })
     .await
 }

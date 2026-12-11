@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronRight, FilePlus2, FileText, Folder as FolderIcon, FolderPlus, Search } from "lucide-react";
+import { ChevronRight, FilePlus2, FileText, Folder as FolderIcon, FolderPlus, Import, Search } from "lucide-react";
 import { LIBRARY_PAGE_SIZE, type Folder, type LibraryItem, type LibraryPort, type Note } from "../../platform/contracts/library";
 import { libraryMessage } from "../editor/useNoteDraft";
 import { folderPath } from "./folderPath";
@@ -49,9 +49,11 @@ interface LibraryListProps {
   onSelect(item: LibraryItem): void;
   onCreate(title: string, folderId: string | null): Promise<Note | undefined>;
   onFolders(folders: readonly Folder[]): void;
+  onImportPdf?(folderId: string | null): void;
+  onCancelImport?(): void;
 }
 
-export function LibraryList({ library, selectedId, refresh, createRequest, locked, onSelect, onCreate, onFolders }: LibraryListProps) {
+export function LibraryList({ library, selectedId, refresh, createRequest, locked, onSelect, onCreate, onFolders, onImportPdf, onCancelImport }: LibraryListProps) {
   const [state, setState] = useState<LibraryState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [folder, setFolder] = useState<string | null>(null);
@@ -203,6 +205,13 @@ export function LibraryList({ library, selectedId, refresh, createRequest, locke
               <FolderPlus size={17} aria-hidden="true" />
             </button>
           </div>
+          {onImportPdf && <div className="library-actions">
+            {onCancelImport ? <button type="button" onClick={onCancelImport}>Anuluj import PDF</button> : (
+              <button type="button" disabled={locked || working} onClick={() => onImportPdf(folder)}>
+                <Import size={16} aria-hidden="true" /> Importuj PDF
+              </button>
+            )}
+          </div>}
           {form && (
             <form className="library-form" onSubmit={(event) => void submit(event)}>
               {form === "move" ? (
@@ -243,7 +252,7 @@ export function LibraryList({ library, selectedId, refresh, createRequest, locke
             </nav>
           )}
           {searchIssue && <p role="alert">{searchIssue}</p>}
-          {!searchIssue && visibleItems.length === 0 && <p>{searching ? "Brak wyników wyszukiwania." : folder === null ? "Brak notatek w bibliotece głównej." : "Brak notatek w tym folderze."}</p>}
+          {!searchIssue && visibleItems.length === 0 && <p>{searching ? "Brak wyników wyszukiwania." : folder === null ? "Brak pozycji w bibliotece głównej." : "Brak pozycji w tym folderze."}</p>}
           <ul className="library-list">
             {visibleItems.map((item) => (
               <li key={item.id}>

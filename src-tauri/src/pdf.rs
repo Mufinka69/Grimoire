@@ -127,7 +127,7 @@ struct StagedPdf {
     title: String,
 }
 
-fn valid_hash(hash: &str) -> bool {
+pub(crate) fn valid_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
@@ -142,7 +142,7 @@ fn io_error(error: io::Error) -> Error {
 }
 
 #[cfg(unix)]
-fn open_file(path: &Path, stored: bool) -> io::Result<File> {
+pub(crate) fn open_file(path: &Path, stored: bool) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open};
     let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
     if stored {
@@ -154,7 +154,7 @@ fn open_file(path: &Path, stored: bool) -> io::Result<File> {
 }
 
 #[cfg(not(unix))]
-fn open_file(path: &Path, stored: bool) -> io::Result<File> {
+pub(crate) fn open_file(path: &Path, stored: bool) -> io::Result<File> {
     if stored && !fs::symlink_metadata(path)?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -350,7 +350,7 @@ fn publish(
     result
 }
 
-fn locate(db: &Connection, document_id: &str) -> Result<(PdfInfo, String), Error> {
+pub(crate) fn locate(db: &Connection, document_id: &str) -> Result<(PdfInfo, String), Error> {
     id(document_id)?;
     db.query_row(
         "SELECT documents.id, folder_id, title, updated_at, bytes, asset_hash

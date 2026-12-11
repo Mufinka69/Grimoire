@@ -1,4 +1,27 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn build_local_tex_helper() {
+    if env::var_os("CARGO_FEATURE_LOCAL_LATEX").is_none()
+        || env::var("TARGET").as_deref() != Ok("x86_64-unknown-linux-gnu")
+        || env::var("HOST").as_deref() != Ok("x86_64-unknown-linux-gnu")
+    {
+        return;
+    }
+    let source = "../tools/latex-p1/probe.c";
+    println!("cargo:rerun-if-changed={source}");
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let status = Command::new("/usr/bin/cc")
+        .args([
+            "-static", "-O2", "-Wall", "-Wextra", "-Werror", source, "-o",
+        ])
+        .arg(output.join("mathnotes-tex-helper"))
+        .status()
+        .expect("compile the local LaTeX sandbox helper");
+    assert!(status.success(), "local LaTeX helper build failed");
+}
+
 fn main() {
+    build_local_tex_helper();
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "library_list",
@@ -15,6 +38,16 @@ fn main() {
             "pdf_cancel_import",
             "pdf_open",
             "pdf_read_range",
+            "pdf_update_metadata",
+            "pdf_get_position",
+            "pdf_save_position",
+            "pdf_list_anchors",
+            "pdf_save_anchors",
+            "tex_export",
+            "tex_compile_available",
+            "tex_compile_note",
+            "tex_cancel_compile",
+            "tex_read_artifact",
             "pdf_index_begin",
             "pdf_index_append",
             "pdf_index_cancel",

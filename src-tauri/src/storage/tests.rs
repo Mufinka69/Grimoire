@@ -218,7 +218,7 @@ fn pdf_migration_keeps_a_version_two_working_copy_and_a_readable_backup() {
 
     let profile = Profile::open(&root).unwrap();
     let current = profile.writer.lock().unwrap();
-    assert_eq!(schema(&current), 3);
+    assert_eq!(schema(&current), SCHEMA_VERSION);
     let backup_dir = fs::read_dir(root.join("migration-backups"))
         .unwrap()
         .next()
@@ -233,4 +233,97 @@ fn pdf_migration_keeps_a_version_two_working_copy_and_a_readable_backup() {
         assert_eq!(note.generation, 7);
         assert_eq!(note.source, r"Łódź $\int_0^1 x\,dx$");
     }
+}
+
+#[test]
+fn reader_migration_copies_one_verified_object_for_two_documents_before_upgrading() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..3].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let bytes = b"%PDF-1.0\nmock migration object";
+    let hash = hex_digest(&Sha256::digest(bytes));
+    before
+        .execute(
+            "INSERT INTO assets (hash, mime, bytes) VALUES (?1, 'application/pdf', ?2)",
+            params![hash, bytes.len() as i64],
+        )
+        .unwrap();
+    let first = "91a96841-8ce7-4231-ae8a-b2b9f1c98a24";
+    let second = "91a96841-8ce7-4231-ae8a-b2b9f1c98a25";
+    for id in [first, second] {
+        before
+            .execute(
+                "INSERT INTO documents (id, asset_hash, title) VALUES (?1, ?2, 'Zbiór')",
+                params![id, hash],
+            )
+            .unwrap();
+    }
+    let object = root.join("objects").join(&hash);
+    let mut corrupt = *bytes;
+    corrupt[12] = b'!';
+    fs::write(&object, corrupt).unwrap();
+
+    assert!(matches!(
+        Profile::open(&root),
+        Err(ProfileError::InvalidSchema)
+    ));
+    assert_eq!(schema(&before), 3);
+    assert_eq!(
+        fs::read_dir(root.join("migration-backups"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(fs::read(&object).unwrap(), corrupt);
+
+    fs::write(&object, bytes).unwrap();
+    let interrupted = root.join("migration-backups/.pending-abc123");
+    create_private_dir(&interrupted).unwrap();
+    fs::write(interrupted.join("partial.pdf"), bytes).unwrap();
+    drop(before);
+    let profile = Profile::open(&root).unwrap();
+    assert!(!interrupted.exists());
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
+    let snapshot = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read(snapshot.join("objects").join(&hash)).unwrap(),
+        bytes
+    );
+    assert_eq!(fs::read_dir(snapshot.join("objects")).unwrap().count(), 1);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(snapshot.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["objects"][0]["sha256"], hash);
+    assert_eq!(manifest["objects"][0]["bytes"], bytes.len());
+    let old = open_readonly(&snapshot.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&old), 3);
+    for reader in [&old, &*writer] {
+        for id in [first, second] {
+            crate::pdf::info(reader, id).unwrap();
+        }
+    }
+    // The backup contains its own bytes, even if the live copy later stops matching.
+    fs::write(&object, corrupt).unwrap();
+    assert_eq!(
+        fs::read(snapshot.join("objects").join(hash)).unwrap(),
+        bytes
+    );
 }

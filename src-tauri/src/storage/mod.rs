@@ -12,13 +12,14 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
     concat!(
         include_str!("../../migrations/0003_pdf.sql"),
         include_str!("../../migrations/0003_pdf_index.sql"),
     ),
+    include_str!("../../migrations/0004_pdf_reader.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);

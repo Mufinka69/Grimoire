@@ -1,12 +1,16 @@
 mod job_commands;
 mod jobs;
+mod latex;
+mod latex_commands;
 mod library;
 mod library_commands;
 mod pdf;
 mod pdf_commands;
 mod pdf_index;
 mod pdf_index_commands;
+mod pdf_reader;
 mod storage;
+mod tex_export;
 
 use library_commands::ProfileState;
 use serde::Serialize;
@@ -56,6 +60,7 @@ pub fn run() {
         .manage(ProfileState::new())
         .manage(jobs::Jobs::default())
         .manage(pdf_commands::PdfImports::default())
+        .manage(latex::Compiler::default())
         .invoke_handler(tauri::generate_handler![
             library_commands::library_list,
             library_commands::library_list_folders,
@@ -71,6 +76,16 @@ pub fn run() {
             pdf_commands::pdf_cancel_import,
             pdf_commands::pdf_open,
             pdf_commands::pdf_read_range,
+            pdf_commands::pdf_update_metadata,
+            pdf_commands::pdf_get_position,
+            pdf_commands::pdf_save_position,
+            pdf_commands::pdf_list_anchors,
+            pdf_commands::pdf_save_anchors,
+            tex_export::tex_export,
+            latex_commands::tex_compile_available,
+            latex_commands::tex_compile_note,
+            latex_commands::tex_cancel_compile,
+            latex_commands::tex_read_artifact,
             pdf_index_commands::pdf_index_begin,
             pdf_index_commands::pdf_index_append,
             pdf_index_commands::pdf_index_cancel,

@@ -1,0 +1,30 @@
+.ocr-workspace { display: grid; min-width: 0; gap: 12px; }
+.ocr-workspace .ocr-notice { font-size: .88rem; }
+.ocr-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ocr-toolbar button, .ocr-toolbar .ocr-file-choice {
+  position: relative; display: inline-flex; gap: 6px; align-items: center; min-height: 36px;
+  padding: 5px 10px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: inherit; font: 620 .83rem system-ui, sans-serif;
+}
+.ocr-toolbar .ocr-file-choice input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.ocr-toolbar .ocr-file-choice:focus-within { outline: 2px solid var(--focus); outline-offset: 3px; }
+.ocr-toolbar button:not(:disabled):hover, .ocr-toolbar .ocr-file-choice[data-disabled="false"]:hover { background: var(--accent-soft); }
+.ocr-toolbar .ocr-file-choice[data-disabled="true"], .ocr-toolbar button:disabled { opacity: .6; }
+.ocr-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 12px; }
+.ocr-comparison section { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.ocr-comparison h3 { margin: 0; font-size: .9rem; }
+.ocr-comparison section p, .ocr-original figcaption { font-size: .79rem; }
+.ocr-original { margin: 0; }
+.ocr-original figcaption { margin-top: 6px; color: var(--quiet); }
+.ocr-raster { position: relative; width: 100%; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.ocr-raster canvas { display: block; width: 100%; height: auto; }
+.ocr-markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.ocr-markers rect { fill: #f7bd4c33; stroke: #814900; stroke-width: 2px; }
+.ocr-comparison textarea {
+  width: 100%; min-height: 11em; resize: vertical; padding: 8px;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
+  color: inherit; font: .9rem/1.5 ui-monospace, monospace;
+}
+.ocr-uncertainty { padding: 6px 8px; border-left: 2px solid #a26d26; background: #f9f0e2; color: #704b1c; font-size: .8rem; }
+.ocr-uncertainty ul { margin: 4px 0 0; padding-left: 20px; }
+.ocr-workspace [role="alert"] { color: #872e23; }

@@ -132,7 +132,7 @@ pub(crate) fn id(value: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn title(value: &str) -> Result<&str, Error> {
+pub(crate) fn title(value: &str) -> Result<&str, Error> {
     let value = value.trim();
     if value.is_empty() || value.len() > MAX_TITLE_BYTES || value.chars().any(char::is_control) {
         return Err(Error::InvalidInput);

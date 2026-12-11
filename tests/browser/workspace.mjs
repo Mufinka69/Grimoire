@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkEditor } from "../editor/flow.mjs";
+import { checkPdf } from "../pdf/flow.mjs";
 
 const appUrl = process.env.MATHNOTES_TEST_URL ?? "http://127.0.0.1:1420";
 const remote = process.env.MATHNOTES_FIREFOX_BIDI ?? "ws://127.0.0.1:9222/session";
@@ -217,6 +218,8 @@ try {
   ({ context } = await send("browsingContext.create", { type: "tab" }));
   if (process.argv.includes("--editor")) {
     await checkEditor({ evaluate, focus, keys, openPage, waitFor });
+  } else if (process.argv.includes("--pdf")) {
+    await checkPdf({ evaluate, focus, keys, openPage, waitFor });
   } else {
     await checkWorkspaceAndFailures();
   }

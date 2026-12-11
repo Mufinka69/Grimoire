@@ -1,7 +1,7 @@
 const ascii = new TextEncoder();
 
 // Write valid byte offsets directly so offsets remain exact for binary streams.
-export function makePdf(pageCount, { imageBytes = 0, text = true } = {}) {
+export function makePdf(pageCount, { imageBytes = 0, text = true, multiline = false } = {}) {
   const pieces = [];
   const offsets = [0];
   let length = 0;
@@ -52,6 +52,17 @@ export function makePdf(pageCount, { imageBytes = 0, text = true } = {}) {
     const pageText = index === 0 ? "ca\\200ka wzorcowa" : "matematyka";
     const content = ascii.encode([
       text ? `BT /F1 20 Tf 25 300 Td (${pageText} ${index + 1}) Tj ET` : "",
+      text && multiline ? "BT /F1 18 Tf 25 267 Td (Drugi wiersz zaznaczenia) Tj ET" : "",
+      text && multiline ? [
+        "0.13 0.32 0.25 rg BT /F1 23 Tf 25 347 Td (Geometria analityczna) Tj ET",
+        "0.74 0.81 0.76 RG 1 w 25 332 m 275 332 l S",
+        "0.15 0.19 0.17 rg BT /F1 15 Tf 25 218 Td (Parabola i pole pod wykresem) Tj ET",
+        "0.24 0.46 0.35 RG 0.67 0.81 0.71 rg 45 67 m 237 67 l 173 69 102 73 58 160 c h B",
+        "0.30 0.41 0.35 RG 45 58 m 45 177 l 42 173 m 45 177 l 48 173 l S",
+        "45 67 m 247 67 l 243 70 m 247 67 l 243 64 l S",
+        "0.15 0.19 0.17 rg BT /F1 10 Tf 250 64 Td (x) Tj ET BT /F1 10 Tf 43 184 Td (y) Tj ET",
+        "BT /F1 10 Tf 25 30 Td (MathNotes / Korpus testowy PDF) Tj ET",
+      ].join("\n") : "",
       hasImage ? "q 200 0 0 200 25 25 cm /Im1 Do Q" : "",
     ].filter(Boolean).join("\n"));
     object(id + 1, `<< /Length ${content.length} >>`, content);

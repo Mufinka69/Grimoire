@@ -19,6 +19,38 @@ export interface PdfLibraryPort extends PdfRangePort {
   importPdf(input: { operationId: string; folderId: string | null }): Promise<PdfInfo | null>;
   cancelImport(operationId: string): Promise<void>;
   openPdf(documentId: string): Promise<PdfInfo>;
+  updatePdf(input: { documentId: string; title: string; folderId: string | null }): Promise<PdfInfo>;
+}
+
+export interface PdfPosition {
+  page: number;
+  zoom: number;
+  rotation: 0 | 90 | 180 | 270;
+}
+
+// Four points in reading order around the quad, normalized against the unrotated page.
+export type PdfQuad = [number, number, number, number, number, number, number, number];
+
+export interface PdfPageSelection {
+  page: number;
+  quote: string;
+  quads: PdfQuad[];
+}
+
+export interface PdfAnchor extends PdfPageSelection {
+  id: string;
+}
+
+export interface PdfReadingPort {
+  getPosition(documentId: string): Promise<PdfPosition | null>;
+  savePosition(documentId: string, position: PdfPosition): Promise<void>;
+  listAnchors(documentId: string, page: number): Promise<PdfAnchor[]>;
+  saveAnchors(input: {
+    operationId: string;
+    documentId: string;
+    documentVersion: string;
+    anchors: PdfPageSelection[];
+  }): Promise<PdfAnchor[]>;
 }
 
 export interface PdfIndexPage {
@@ -40,6 +72,7 @@ export interface PdfSearchHit {
   documentId: string;
   page: number;
   title: string;
+  snippet?: string;
 }
 
 export interface PdfIndexPort {
@@ -52,5 +85,5 @@ export interface PdfIndexPort {
   }): Promise<PdfIndexState>;
   cancel(documentId: string, runId: string): Promise<PdfIndexState>;
   status(documentId: string): Promise<PdfIndexState | null>;
-  search(query: string, offset?: number): Promise<PdfSearchHit[]>;
+  search(query: string, offset?: number, documentId?: string): Promise<PdfSearchHit[]>;
 }

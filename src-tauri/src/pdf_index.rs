@@ -70,6 +70,7 @@ pub(crate) struct SearchHit {
     document_id: String,
     page: u32,
     title: String,
+    snippet: String,
 }
 
 fn validate_id(value: &str) -> Result<(), Error> {
@@ -277,10 +278,14 @@ pub(crate) fn search(
     db: &Connection,
     query: &str,
     offset: Option<u32>,
+    document_id: Option<&str>,
 ) -> Result<Vec<SearchHit>, Error> {
     let offset = offset.unwrap_or_default();
     if query.len() > 240 || query.contains('\0') || offset > 1_000_000 {
         return Err(Error::InvalidInput);
+    }
+    if let Some(id) = document_id {
+        status(db, id)?;
     }
     let query = query.trim();
     if query.is_empty() {
@@ -289,24 +294,77 @@ pub(crate) fn search(
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
     Ok(db
         .prepare(
-            "SELECT d.id, p.page, d.title FROM pdf_page_search
+            "SELECT d.id, p.page, d.title, p.text FROM pdf_page_search
              JOIN pdf_pages p ON p.rowid = pdf_page_search.rowid
              JOIN pdf_index i ON i.document_id = p.document_id
              JOIN documents d ON d.id = p.document_id
              WHERE pdf_page_search MATCH ?1 AND i.extraction_version = ?2
-             ORDER BY rank, d.title, d.id, p.page LIMIT ?3 OFFSET ?4",
+               AND (?3 IS NULL OR d.id = ?3)
+             ORDER BY rank, d.title, d.id, p.page LIMIT ?4 OFFSET ?5",
         )?
         .query_map(
-            params![phrase, EXTRACTION_VERSION, SEARCH_PAGE, offset],
+            params![phrase, EXTRACTION_VERSION, document_id, SEARCH_PAGE, offset],
             |row| {
+                let page: String = row.get(3)?;
                 Ok(SearchHit {
                     document_id: row.get(0)?,
                     page: row.get(1)?,
                     title: row.get(2)?,
+                    snippet: excerpt(&page, query),
                 })
             },
         )?
         .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn excerpt(text: &str, query: &str) -> String {
+    let word = query
+        .split(|ch: char| !ch.is_alphanumeric())
+        .find(|word| !word.is_empty());
+    let mut match_offset = 0;
+    if let Some(word) = word {
+        for token in text.split_inclusive(|ch: char| !ch.is_alphanumeric()) {
+            let token_word = token.trim_end_matches(|ch: char| !ch.is_alphanumeric());
+            if token_word
+                .chars()
+                .flat_map(char::to_lowercase)
+                .map(polish_fold)
+                .eq(word.chars().flat_map(char::to_lowercase).map(polish_fold))
+            {
+                break;
+            }
+            match_offset += token.len();
+        }
+    }
+    let start = if match_offset == text.len() {
+        0
+    } else {
+        text[..match_offset]
+            .char_indices()
+            .rev()
+            .nth(47)
+            .map_or(0, |(index, _)| index)
+    };
+    let end = text[start..]
+        .char_indices()
+        .nth(180)
+        .map_or(text.len(), |(index, _)| start + index);
+    let prefix = if start == 0 { "" } else { "…" };
+    let suffix = if end == text.len() { "" } else { "…" };
+    format!("{prefix}{}{suffix}", text[start..end].trim())
+}
+
+fn polish_fold(ch: char) -> char {
+    match ch {
+        'ą' => 'a',
+        'ć' => 'c',
+        'ę' => 'e',
+        'ń' => 'n',
+        'ó' => 'o',
+        'ś' => 's',
+        'ź' | 'ż' => 'z',
+        _ => ch,
+    }
 }
 
 #[cfg(test)]

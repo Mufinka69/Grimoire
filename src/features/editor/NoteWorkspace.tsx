@@ -3,6 +3,8 @@ import { REVISION_PAGE_SIZE, type Folder, type LibraryPort, type NoteRevision } 
 import { SourceEditor } from "./SourceEditor";
 import { libraryMessage, useNoteDraft } from "./useNoteDraft";
 import { folderPath } from "../library/folderPath";
+import type { TexCompilePort } from "../../platform/contracts/tex";
+import { LatexComposition } from "./LatexComposition";
 
 const NotePreview = lazy(() => import("./NotePreview").then((module) => ({ default: module.NotePreview })));
 
@@ -15,6 +17,8 @@ interface NoteWorkspaceProps {
   locked: boolean;
   onRestore(revisionId: string): Promise<boolean>;
   onMetadata(title: string, folderId: string | null): Promise<boolean>;
+  compiler?: TexCompilePort;
+  registerCompileStop(handler: (() => Promise<boolean>) | null): void;
 }
 
 function draftStatus(controller: DraftController) {
@@ -25,12 +29,13 @@ function draftStatus(controller: DraftController) {
   return "Zapisano";
 }
 
-export function NoteWorkspace({ controller, folders, library, locked, onRestore, onMetadata }: NoteWorkspaceProps) {
+export function NoteWorkspace({ controller, folders, library, locked, onRestore, onMetadata, compiler, registerCompileStop }: NoteWorkspaceProps) {
   const { draft, edit, save, resolveConflict } = controller;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [view, setView] = useState<"split" | "source" | "preview">("split");
   const [copyMessage, setCopyMessage] = useState("");
+  const [targetLine, setTargetLine] = useState<{ line: number }>();
   const copiedSource = useRef<HTMLTextAreaElement>(null);
   if (!draft) return null;
 
@@ -114,7 +119,7 @@ export function NoteWorkspace({ controller, folders, library, locked, onRestore,
       <div className="note-columns" data-view={view}>
         <section className="note-source" aria-labelledby="source-title" hidden={view === "preview"}>
           <header><h3 id="source-title">Źródło LaTeX</h3></header>
-          <SourceEditor key={draft.session} source={source} onEdit={edit} locked={locked || draft.retry?.kind === "restore"} />
+          <SourceEditor key={draft.session} source={source} onEdit={edit} locked={locked || draft.retry?.kind === "restore"} targetLine={targetLine} />
         </section>
         {view !== "source" && (
           <Suspense fallback={<p role="status">Wczytywanie podglądu…</p>}>
@@ -122,7 +127,11 @@ export function NoteWorkspace({ controller, folders, library, locked, onRestore,
           </Suspense>
         )}
       </div>
-      <p className="composition-status">Pełny skład PDF jest niedostępny.</p>
+      {compiler ? <LatexComposition compiler={compiler} saved={saved} source={source} locked={locked || Boolean(issue)}
+        flush={controller.snapshotForCompile} registerStop={registerCompileStop} onLine={(line) => {
+          if (view === "preview") setView("split");
+          setTargetLine({ line });
+        }} /> : <p className="composition-status">Pełny skład PDF jest niedostępny.</p>}
     </div>
   );
 }

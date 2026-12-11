@@ -456,6 +456,20 @@ h3 { margin: 0; font-size: .9rem; }
 
 .document-panel:has(.note-sheet) { padding: clamp(12px, 2.4vw, 36px); }
 .note-sheet { width: min(100%, 88rem); gap: 7px; padding: clamp(14px, 2.2vw, 32px); }
+.document-panel:has(.pdf-sheet) { padding: clamp(8px, 1.5vw, 20px); }
+.pdf-sheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  gap: 8px;
+  padding: clamp(12px, 2vw, 24px);
+}
+.pdf-sheet > :last-child { flex: 1; min-height: 0; }
+.pdf-sheet h2 { font-size: clamp(1.35rem, 2.6vw, 2rem); }
+.pdf-metadata > button { font-size: .83rem; }
+.pdf-metadata form { margin-top: 6px; }
+.library-actions + .library-actions { padding-bottom: 5px; }
 .document-sheet .document-kind { color: var(--accent); font-weight: 620; }
 .note-sheet h2 { color: var(--ink); }
 .note-workspace { display: grid; gap: 14px; min-width: 0; margin-top: 6px; }
@@ -519,6 +533,26 @@ h3 { margin: 0; font-size: .9rem; }
 .formula-error { background: #fceee7; color: #822e22; padding: 2px 4px; border-radius: 4px; }
 .formula-diagnostic { margin-inline: 5px; font: .78rem/1.5 system-ui, sans-serif; white-space: normal; }
 .document-sheet .composition-status { font-size: .79rem; }
+.latex-composition { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.latex-composition button svg { display: inline-block; vertical-align: middle; margin-right: 4px; }
+.latex-composition .composition-status { color: var(--quiet); }
+.composition-issue pre { max-height: 12rem; overflow: auto; margin: 8px 0; white-space: pre-wrap; }
+.compiled-pdf { display: grid; gap: 8px; min-width: 0; }
+.compiled-page { padding: 10px 0; text-align: center; }
+.compiled-page canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; border: 1px solid var(--border); background: white; }
+.ocr-dialog {
+  width: min(94vw, 72rem);
+  max-height: 90vh;
+  margin: auto;
+  padding: clamp(14px, 2.5vw, 28px);
+  color: var(--ink);
+  background: #fffefa;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 16px 55px #203b2530;
+}
+.ocr-dialog::backdrop { background: #162b25a0; }
+.ocr-dialog h2 { margin: 0 0 12px; font: normal 1.65rem Georgia, serif; }
 
 .draft-issue, .note-history {
   display: grid;

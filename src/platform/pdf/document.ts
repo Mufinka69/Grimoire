@@ -3,6 +3,7 @@ import {
   getDocument,
   PDFDataRangeTransport,
   PDFWorker,
+  TextLayer,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import {
@@ -17,6 +18,9 @@ const RANGE_CHUNK_BYTES = 64 * 1024;
 const MAX_REQUEST_BYTES = 8 * PDF_MAX_RANGE_BYTES;
 const MAX_PAGE_PIXELS = 4 * 1024 * 1024;
 const MAX_CANVAS_SIDE = 4096;
+export const MAX_READER_PAGES = 10_000;
+const MAX_TEXT_ITEMS = 12_000;
+const MAX_TEXT_CHARACTERS = 256 * 1024;
 
 class PdfRangeTransport extends PDFDataRangeTransport {
   private pending = Promise.resolve();
@@ -65,8 +69,29 @@ class PdfRangeTransport extends PDFDataRangeTransport {
 export interface LocalPdf {
   pageCount: number;
   renderPage(pageNumber: number, canvas: HTMLCanvasElement): Promise<void>;
+  pageDimensions(pageNumber: number, signal?: AbortSignal): Promise<PdfPageDimensions>;
+  renderView(input: PdfPageView): Promise<PdfPageProjection>;
   extractPage(pageNumber: number): Promise<PdfIndexPage>;
   close(): Promise<void>;
+}
+
+export interface PdfPageDimensions {
+  width: number;
+  height: number;
+}
+
+interface PdfPageView {
+  pageNumber: number;
+  canvas: HTMLCanvasElement;
+  textLayer: HTMLElement;
+  width: number;
+  rotation: number;
+  signal: AbortSignal;
+}
+
+export interface PdfPageProjection {
+  toPage(x: number, y: number): [number, number];
+  toView(x: number, y: number): [number, number];
 }
 
 export async function openLocalPdf(
@@ -101,27 +126,34 @@ export async function openLocalPdf(
     canvasMaxAreaInBytes: MAX_PAGE_PIXELS * 4,
   });
 
-  function untilClosed<T>(promise: Promise<T>): Promise<T> {
+  function untilClosed<T>(promise: Promise<T>, action?: AbortSignal): Promise<T> {
     return new Promise((resolve, reject) => {
       const onClose = () => reject(lifetime.signal.reason);
+      const onCancel = () => reject(action?.reason);
       lifetime.signal.addEventListener("abort", onClose, { once: true });
+      action?.addEventListener("abort", onCancel, { once: true });
       // Attach promise handlers even when already aborted to consume
       // any later PDF.js rejection.
-      void promise.then(resolve, reject).finally(() =>
-        lifetime.signal.removeEventListener("abort", onClose),
-      );
+      void promise.then(resolve, reject).finally(() => {
+        lifetime.signal.removeEventListener("abort", onClose);
+        action?.removeEventListener("abort", onCancel);
+      });
       if (lifetime.signal.aborted) onClose();
+      if (action?.aborted) onCancel();
     });
   }
 
   let renderedCanvas: HTMLCanvasElement | undefined;
   let closing: Promise<void> | undefined;
   let workerFailed = false;
+  const viewCanvases = new Set<HTMLCanvasElement>();
   function close(): Promise<void> {
     closing ??= (async () => {
       ranges.abort();
       signal?.removeEventListener("abort", onAbort);
       if (renderedCanvas) renderedCanvas.width = renderedCanvas.height = 0;
+      for (const canvas of viewCanvases) clearCanvas(canvas);
+      viewCanvases.clear();
       // A broken or hung worker cannot acknowledge PDF.js termination.
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -153,6 +185,9 @@ export async function openLocalPdf(
 
   try {
     const pdf = await untilClosed(task.promise);
+    if (!Number.isSafeInteger(pdf.numPages) || pdf.numPages < 1 || pdf.numPages > MAX_READER_PAGES) {
+      throw new RangeError(`Czytnik obsługuje dokumenty do ${MAX_READER_PAGES} stron.`);
+    }
     let rendering = false;
     return {
       pageCount: pdf.numPages,
@@ -187,6 +222,90 @@ export async function openLocalPdf(
           releasePage?.();
           rendering = false;
         }
+      },
+      async pageDimensions(pageNumber, action) {
+        action?.throwIfAborted();
+        const page = await untilClosed(pdf.getPage(pageNumber), action);
+        const { width, height } = page.getViewport({ scale: 1 });
+        validateDimensions(width, height);
+        return { width, height };
+      },
+      async renderView({ pageNumber, canvas, textLayer, width, rotation, signal: action }) {
+        action.throwIfAborted();
+        lifetime.signal.throwIfAborted();
+        const page = await untilClosed(pdf.getPage(pageNumber), action);
+        action.throwIfAborted();
+        const finalRotation = (page.rotate + rotation) % 360;
+        const base = page.getViewport({ scale: 1, rotation: finalRotation });
+        validateDimensions(base.width, base.height);
+        const viewport = page.getViewport({ scale: width / base.width, rotation: finalRotation });
+        validateDimensions(viewport.width, viewport.height);
+        const outputScale = Math.min(window.devicePixelRatio || 1, MAX_CANVAS_SIDE / viewport.width,
+          MAX_CANVAS_SIDE / viewport.height, Math.sqrt(MAX_PAGE_PIXELS / (viewport.width * viewport.height)));
+        const output = viewport.clone({ scale: viewport.scale * outputScale });
+        canvas.width = Math.max(1, Math.floor(output.width));
+        canvas.height = Math.max(1, Math.floor(output.height));
+        viewCanvases.add(canvas);
+        function releaseCanvas() {
+          action.removeEventListener("abort", releaseCanvas);
+          viewCanvases.delete(canvas);
+          clearCanvas(canvas);
+        }
+        action.addEventListener("abort", releaseCanvas, { once: true });
+
+        const render = page.render({ canvas, viewport: output, annotationMode: AnnotationMode.DISABLE });
+        const reader = page.streamTextContent({ disableNormalization: true }).getReader();
+        let itemCount = 0;
+        let characterCount = 0;
+        const boundedText = new ReadableStream({
+          async pull(controller) {
+            const { done, value } = await reader.read();
+            if (done) return controller.close();
+            const stop = value.items.findIndex((item: { str?: string }) => {
+              itemCount++;
+              characterCount += item.str?.length ?? 0;
+              return itemCount > MAX_TEXT_ITEMS || characterCount > MAX_TEXT_CHARACTERS;
+            });
+            controller.enqueue(stop < 0 ? value : { ...value, items: value.items.slice(0, stop) });
+            if (stop >= 0) {
+              controller.close();
+              void reader.cancel().catch(() => undefined);
+            }
+          },
+          cancel(reason) { return reader.cancel(reason); },
+        });
+        textLayer.style.setProperty("--total-scale-factor", String(viewport.scale * viewport.userUnit));
+        const text = new TextLayer({ textContentSource: boundedText, container: textLayer, viewport });
+        function cancelRender() {
+          render.cancel();
+          text.cancel();
+        }
+        action.addEventListener("abort", cancelRender, { once: true });
+        lifetime.signal.addEventListener("abort", cancelRender, { once: true });
+        try {
+          await untilClosed(Promise.all([render.promise, text.render()]), action);
+        } catch (error) {
+          cancelRender();
+          releaseCanvas();
+          throw error;
+        } finally {
+          action.removeEventListener("abort", cancelRender);
+          lifetime.signal.removeEventListener("abort", cancelRender);
+          page.cleanup(true);
+        }
+        const [pageX, pageY, maxX, maxY] = page.view;
+        const pageWidth = maxX - pageX;
+        const pageHeight = maxY - pageY;
+        return {
+          toPage(x, y) {
+            const [pdfX, pdfY] = viewport.convertToPdfPoint(x * viewport.width, y * viewport.height);
+            return [(pdfX - pageX) / pageWidth, (pdfY - pageY) / pageHeight];
+          },
+          toView(x, y) {
+            const [viewX, viewY] = viewport.convertToViewportPoint(pageX + x * pageWidth, pageY + y * pageHeight);
+            return [viewX / viewport.width, viewY / viewport.height];
+          },
+        };
       },
       async extractPage(pageNumber) {
         lifetime.signal.throwIfAborted();
@@ -223,4 +342,14 @@ export async function openLocalPdf(
     await close().catch(() => undefined);
     throw error;
   }
+}
+
+function validateDimensions(width: number, height: number) {
+  if (!(width > 0 && height > 0 && Number.isFinite(width * height))) {
+    throw new RangeError("Nieprawidłowy rozmiar strony PDF.");
+  }
+}
+
+function clearCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = canvas.height = 0;
 }

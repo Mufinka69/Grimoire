@@ -11,6 +11,7 @@ use crate::{
     library::{Error, id},
     library_commands::{ProfileState, get_profile, with_profile},
     pdf::{self, ImportCancellation, ImportPdf, PdfInfo},
+    pdf_reader::{self, Anchor, Position, SaveAnchors, SavePosition, UpdateMetadata},
 };
 
 type ActiveImport = Option<(String, Arc<ImportCancellation>)>;
@@ -197,6 +198,61 @@ pub(crate) async fn pdf_open(
     document_id: String,
 ) -> Result<PdfInfo, CommandError> {
     with_profile(app, profile, move |db| pdf::info(db, &document_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn pdf_update_metadata(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    input: UpdateMetadata,
+) -> Result<PdfInfo, CommandError> {
+    with_profile(app, profile, move |db| {
+        pdf_reader::update_metadata(db, input)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn pdf_get_position(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    document_id: String,
+) -> Result<Option<Position>, CommandError> {
+    with_profile(app, profile, move |db| {
+        pdf_reader::get_position(db, &document_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn pdf_save_position(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    input: SavePosition,
+) -> Result<(), CommandError> {
+    with_profile(app, profile, move |db| pdf_reader::save_position(db, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn pdf_list_anchors(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    document_id: String,
+    page: u32,
+) -> Result<Vec<Anchor>, CommandError> {
+    with_profile(app, profile, move |db| {
+        pdf_reader::list_anchors(db, &document_id, page)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn pdf_save_anchors(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    input: SaveAnchors,
+) -> Result<Vec<Anchor>, CommandError> {
+    with_profile(app, profile, move |db| pdf_reader::save_anchors(db, input)).await
 }
 
 static RANGE_READERS: Semaphore = Semaphore::const_new(4);

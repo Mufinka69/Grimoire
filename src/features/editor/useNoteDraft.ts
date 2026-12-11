@@ -149,6 +149,11 @@ export function useNoteDraft(library: LibraryPort, onSaved: (note: Note) => void
     return true;
   }
 
+  async function snapshotForCompile() {
+    if (!await flush()) return undefined;
+    return current.current?.saved;
+  }
+
   async function restore(revisionId: string) {
     if (!await flush()) return false;
     const value = current.current;
@@ -195,5 +200,5 @@ export function useNoteDraft(library: LibraryPort, onSaved: (note: Note) => void
     return Boolean(inflight.current || (value && (value.issue || value.source !== value.saved.source)));
   }
 
-  return { draft, saving, open, edit, save, flush, restore, resolveConflict, blocksClose };
+  return { draft, saving, open, edit, save, flush, snapshotForCompile, restore, resolveConflict, blocksClose };
 }

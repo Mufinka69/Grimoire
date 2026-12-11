@@ -1,0 +1,97 @@
+[
+  {
+    "source": "/usr/lib/libbrotlicommon.so.1",
+    "target": "/usr/lib/libbrotlicommon.so.1",
+    "sha256": "98826693f4a8c563890f89ed04ab255d871948e07eabf314d10f79c895e0f03c"
+  },
+  {
+    "source": "/usr/lib/libbrotlidec.so.1",
+    "target": "/usr/lib/libbrotlidec.so.1",
+    "sha256": "380ec042c35705a2dbfcb3e0ed392ce7e1262d62b7e626252cd8bce4adad43f2"
+  },
+  {
+    "source": "/usr/lib/libbz2.so.1.0",
+    "target": "/usr/lib/libbz2.so.1.0",
+    "sha256": "3265f0647d9157aaa820c5094eba03c5be0f101c49e9ffd21289978b8e1875af"
+  },
+  {
+    "source": "/usr/lib/libc.so.6",
+    "target": "/usr/lib/libc.so.6",
+    "sha256": "79e49ff45c40ad03f95b220a70eb80acf61f04b230711f8a94cec2db0dfe7b13"
+  },
+  {
+    "source": "/usr/lib/libexpat.so.1",
+    "target": "/usr/lib/libexpat.so.1",
+    "sha256": "b290851d05411c95096a5dca2502d322c8ebd367fc50baa10fff72e78a978320"
+  },
+  {
+    "source": "/usr/lib/libfontconfig.so.1",
+    "target": "/usr/lib/libfontconfig.so.1",
+    "sha256": "ea856e202615c9198c76bbd72a4de6b4bd91ad160a33eb51500ef132d8fc6536"
+  },
+  {
+    "source": "/usr/lib/libfreetype.so.6",
+    "target": "/usr/lib/libfreetype.so.6",
+    "sha256": "0b0e16faaaed2145c89e193bc52f308bfb909ccd182fbed0d2f245329c248fca"
+  },
+  {
+    "source": "/usr/lib/libgcc_s.so.1",
+    "target": "/usr/lib/libgcc_s.so.1",
+    "sha256": "e618cb9c90c2eb3a1dad1cfea5b6c1eebcf2e799ad805976f4ae47bdd61c716a"
+  },
+  {
+    "source": "/usr/lib/libglib-2.0.so.0",
+    "target": "/usr/lib/libglib-2.0.so.0",
+    "sha256": "e8da3004b148f81851addabc170a86753fdf0700f755787a8e2f12d39a3e8e06"
+  },
+  {
+    "source": "/usr/lib/libgraphite2.so.3",
+    "target": "/usr/lib/libgraphite2.so.3",
+    "sha256": "70eebd2fda11b867ebff5a8e3bdf272875acdde0851d258c98b3b046b01b4fc7"
+  },
+  {
+    "source": "/usr/lib/libharfbuzz.so.0",
+    "target": "/usr/lib/libharfbuzz.so.0",
+    "sha256": "67f687432f601d7915bcd9181f325af7bf623f5c291675d6db6605cd160d0d3f"
+  },
+  {
+    "source": "/usr/lib/libicudata.so.78",
+    "target": "/usr/lib/libicudata.so.78",
+    "sha256": "d72003b08760852bee4c80cff32c1e6248ae6b1fda5bd313482733a4d5e70dc9"
+  },
+  {
+    "source": "/usr/lib/libicuuc.so.78",
+    "target": "/usr/lib/libicuuc.so.78",
+    "sha256": "c99f0dd0c797c07f9ab64413d36c595393cdded6fa04cc4edd6f6a521fd155ca"
+  },
+  {
+    "source": "/usr/lib/libm.so.6",
+    "target": "/usr/lib/libm.so.6",
+    "sha256": "c4ffbff821afaa0fdf871390db8b4e7dfed32a3f35b4fb5f66855009476971e8"
+  },
+  {
+    "source": "/usr/lib/libpcre2-8.so.0",
+    "target": "/usr/lib/libpcre2-8.so.0",
+    "sha256": "bfe4fd9948f4ad1e907ec22525515f578eb9eeb181a44741948d99746d0f8e58"
+  },
+  {
+    "source": "/usr/lib/libpng16.so.16",
+    "target": "/usr/lib/libpng16.so.16",
+    "sha256": "36579634fdc89d6b7b567f1a890c13194bce0ba95e65ada1f775af1e7452b398"
+  },
+  {
+    "source": "/usr/lib/libstdc++.so.6",
+    "target": "/usr/lib/libstdc++.so.6",
+    "sha256": "f5fc7380f2ae46fa4053a64be04e7b98109f1066a4bbfff3c37042488aa0be0e"
+  },
+  {
+    "source": "/usr/lib/libz.so.1",
+    "target": "/usr/lib/libz.so.1",
+    "sha256": "c2c5f54b3ec754b47e843ca661ada7448d73a33d7fa241f342550f1ed87c7f82"
+  },
+  {
+    "source": "/usr/lib64/ld-linux-x86-64.so.2",
+    "target": "/lib64/ld-linux-x86-64.so.2",
+    "sha256": "2dcb0d5e2c3809af1b4dc9ed311d67d6d6541ace2519b36434797d2f20c14cb5"
+  }
+]
