@@ -156,7 +156,9 @@ function ReaderSession({ document: info, reading, index, range, registerFlush, p
     const currentPage = layout.pages[page - 1];
     const oldPage = previous.pages[page - 1];
     const fractionalOffset = pendingJump.current === null ? (previousTop.current - oldPage.top) / oldPage.slot : 0;
-    view.scrollTop = currentPage.top + fractionalOffset * currentPage.slot;
+    // Webviews can truncate fractional scroll offsets to integer CSS pixels.
+    // Round up so an explicit jump does not land in the preceding page's gap.
+    view.scrollTop = Math.ceil(currentPage.top + fractionalOffset * currentPage.slot);
     if (layout.width > viewport.width && (previous.width <= viewport.width || view.scrollLeft === 0)) {
       view.scrollLeft = (layout.width - viewport.width) / 2;
     }
@@ -349,7 +351,7 @@ function pageLayout(count: number, viewport: PdfPageDimensions, zoom: number, ro
     let last = pages.length - 1;
     while (first < last) {
       const middle = Math.ceil((first + last) / 2);
-      if (pages[middle].top <= top + 0.5) first = middle;
+      if (pages[middle].top <= top + 1) first = middle;
       else last = middle - 1;
     }
     return pages[first].number;
