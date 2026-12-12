@@ -547,6 +547,9 @@ fn scan_png_chunks(bytes: &[u8], allow_ancillary: bool) -> Result<(u32, u32), Im
                 saw_iend = true;
                 break;
             }
+            if matches!(kind, b"acTL" | b"fcTL" | b"fdAT") {
+                return Err(ImageError::InvalidMedia);
+            }
             if !allow_ancillary && !matches!(kind, b"PLTE" | b"tRNS") {
                 return Err(ImageError::InvalidMedia);
             }

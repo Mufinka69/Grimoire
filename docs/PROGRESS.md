@@ -110,6 +110,16 @@ Realizacja fundamentu P4 na gałęzi `review/v8` z zerowym budżetem rzeczywisty
 | Kontrakt przyszłego OCR | Gotowe do odbioru | Walidacja PNG/JPEG bez metadanych, `Block::Illegible`, obsługa nieczytelnych kadrów, sanitacja komentarzy, `OcrReview` z rozróżnieniem rozpoznania i korekty, wymuszone zatwierdzenie przed eksportem `.tex`, bramka `prepare_ocr`/`send_ocr` (wyłącznie ręczna zgoda O02) i test niezależnego adaptera dla dowolnego obrazu PNG. [OCR](../src-tauri/src/ai/ocr.rs) |
 | Praca wieloagentowa | Gotowe do odbioru | `AGENTS.md` jako nadrzędne źródło zasad, zachowane `.codex/`, dodane `CLAUDE.md` i `GEMINI.md` (z oficjalnym `@AGENTS.md`; AGY odkrywa natywnie). [AGENTS.md](../AGENTS.md) |
 
+### Poprawki po zewnętrznej recenzji i rozszerzenie dokumentacji · v8.1
+
+| Zakres | Stan | Dowód |
+|---|---|---|
+| R01 · Walidacja i sanitacja JPEG | Naprawione | Pełny skan `SOI..EOI` przez wszystkie skany progresywne, odrzucenie danych po `EOI` i metadanych w całym strumieniu, bezpieczne dekodowanie `zune-jpeg 0.5.15` (`DecoderOptions::new_safe()`) i przekodowanie na czysty PNG w `Image::prepare_from_untrusted`. [ocr.rs](../src-tauri/src/ai/ocr.rs) · [provider/tests.rs](../src-tauri/src/ai/provider/tests.rs) |
+| R02 · Walidacja i sanitacja PNG | Naprawione | Pełna weryfikacja struktury i kolejności chunków (`IHDR`/`IDAT`/`IEND`, brak APNG i trailing bytes), weryfikacja CRC-32 i dekompresji IDAT przez `png 0.18.1` (już w `Cargo.lock`) z limitem 64 MiB oraz przekodowanie bez metadanych. [ocr.rs](../src-tauri/src/ai/ocr.rs) · [provider/tests.rs](../src-tauri/src/ai/provider/tests.rs) |
+| R03 · Błędy zapisu SQLite i `ActiveGuard` | Naprawione | `ActiveGuard` rozbrajany dopiero po sukcesie finalizacji transakcji i zwolnieniu slotu `gate.active`; obsługa błędów zapisu i cofniętego `release()` w `Sink::finish()`/`OcrSink::finish()` z best-effort `interrupted (storage)` i zachowaniem rezerwacji budżetu oraz testem restartu. [chat.rs](../src-tauri/src/ai/chat.rs) · [chat/tests.rs](../src-tauri/src/ai/chat/tests.rs) |
+| R04 · Izolowany test Secret Service | Częściowo (blokada środowiskowa Etapu 2) | Utworzono odtwarzalny skrypt [run-private-keyring-test.sh](../tools/secrets/run-private-keyring-test.sh). Etap 1 (`linux_absent_service_is_unavailable`) **PASS**; Etap 2 (`linux_private_keyring_lifecycle_and_lock`) uczciwie raportuje kodem `2` brak `gnome-keyring-daemon` na hoście Arch (`ksecretd` wymaga interaktywnego promptu GUI; nie modyfikowano KWallet użytkownika). |
+| Wizja wieloplatformowa P8–P10 i priorytet OCR (O05/O06) | Udokumentowane (do decyzji właściciela) | Utworzono [CROSS_PLATFORM_ANALYSIS.md](CROSS_PLATFORM_ANALYSIS.md), zaktualizowano [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DECISIONS.md](DECISIONS.md) i [TASKS.md](TASKS.md). Brak przedwczesnej implementacji P5–P10. |
+
 ## Aktualizacja po odbiorze
 
 Wpis zadania powinien zawierać datę, ID, stan, odnośnik do zmiany i wynik próby wraz ze środowiskiem. Przy błędzie podaj kryterium, które pozostaje niespełnione. Decyzję zmieniającą zakres zapisz równolegle w rejestrze decyzji. Decyzje O01–O04 zapisano po odbiorze P1.

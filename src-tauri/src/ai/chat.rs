@@ -632,13 +632,13 @@ impl<'db, P: Provider> Chat<'db, P> {
                 if let Some(active) = gate.active.remove(&id)
                     && released
                 {
-                    gate.remaining += active.debit;
+                    gate.remaining = gate.remaining.saturating_add(active.debit);
                     if let Some(grant) = gate
                         .grants
                         .get_mut(&active.conversation)
                         .filter(|grant| Some(grant.id) == active.consent)
                     {
-                        grant.debited -= active.debit;
+                        grant.debited = grant.debited.saturating_sub(active.debit);
                     }
                 }
                 guard.disarm();
@@ -934,7 +934,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 if let Some(active) = gate.active.remove(&id)
                     && released
                 {
-                    gate.remaining += active.debit;
+                    gate.remaining = gate.remaining.saturating_add(active.debit);
                 }
                 guard.disarm();
                 drop(gate);

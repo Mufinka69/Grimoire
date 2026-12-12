@@ -1,55 +1,49 @@
-# MathNotes · stan przekazania (v8)
+# MathNotes · stan przekazania (v8.1)
 
 ## Gałąź, punkty przywracania i stan Git
 
-- **Gałąź robocza:** `review/v8` (zgodna z `origin/review/v8`).
-- **Główna gałąź produkcyjna:** `master` (odebrany v7, commit `e1aac57`). Nie wprowadzać v8 do `master` przed niezależną recenzją i odbiorem właściciela.
+- **Gałąź robocza:** `review/v8` (zgodna z `origin/review/v8`, gotowa do ponownej niezależnej recenzji zewnętrznej; **nie łączyć z `master` przed odbiorem właściciela**).
+- **Główna gałąź produkcyjna:** `master` (odebrany v7, commit `e1aac57`).
 - **Punkty przywracania (niemodyfikowane):**
   - `backup/v8-before-claude` → `65ecef86ede788890a119cf5640721e792f1ff22` (snapshot pracy Codexa)
   - `backup/v8-before-gemini` → `78e7e1ac90e3261aa378cbeb48de66616231f265` (snapshot pracy Claude)
-- **Ostatni commit kodu przed aktualizacją dokumentacji:** `7b82a7837a0e8ae4bf0f99bec791a4795bc5e293` (po nim commit z aktualizacją dokumentacji, raportów i tego pliku).
+- **Zatrzymanie implementacji:** Zgodnie z poleceniem po domknięciu `v8.1` dalsza implementacja jest zatrzymana do czasu zewnętrznej recenzji i decyzji właściciela.
 
-## Zadania zakończone w ramach v8 (gotowe do niezależnej recenzji i odbioru)
+## Zadania zakończone (v8 + poprawki v8.1)
 
-- **Skrypt lokalnego składu Arch:** `--check` na przypiętym profilu v7 przeszedł i odrzucił starsze binarium. [Procedura](docs/LATEX_ARCH_LOCAL.md#przygotowanie-deweloperskie)
-- **T22 · Kontrakt dostawców AI:** port `Provider`, `ModelSpec` (z `model_version`, `image_limits`, `requires_credential`), estymacja, strumień zdarzeń, anulowanie, mapowanie błędów i `DeterministicProvider`. [provider.rs](src-tauri/src/ai/provider.rs)
-- **T23 · Kontekst i manifest:** `Source::Note`, `Source::Pdf`, `Source::PdfAnchor`, półotwarte zakresy UTF-8, SHA-256, publiczny wgląd `Manifest::history()`, usuwanie zależnych tur po odpięciu źródła i przycinanie historii do limitu kontekstu. [context.rs](src-tauri/src/ai/context.rs)
-- **T24 · Magazyn kluczy API (implementacja + IPC + D-Bus bez demona):** `CredentialStore`/`CredentialReader` (+ `Arc<S>`), Linux Secret Service po gnieździe Unix (UID + DH + `,guid=`), komendy IPC `ai_credential_status/set/remove` z białą listą katalogu i zerowaniem pamięci (`zeroize`), brak wycieków do SQLite/IPC/logów, punkt rozszerzenia dla Windows. [secrets.rs](src-tauri/src/ai/secrets.rs) · [secrets_commands.rs](src-tauri/src/ai/secrets_commands.rs)
-- **T25 i T40 · Historia, zgoda i trwały budżet:** migracje v5 i v6 (`ai_conversations`, `ai_attempts`, `ai_sessions`, `ai_consents` z `credential_revision`), atomowa rezerwacja w transakcji przed adapterem, wyścigi rezerwacji i `revoke`/`allow_conversation`, rotacja klucza unieważniająca zgodę rozmowy, idempotencja (`Duplicate`), RAII `ActiveGuard` przy panice, transakcyjne odzyskiwanie po restarcie (`processLost`/`sessionEnd`). [chat.rs](src-tauri/src/ai/chat.rs)
-- **Produkcyjny kontrakt przyszłego OCR:** niezależny od SHA-256 próbek syntetycznych, walidacja PNG/JPEG bez metadanych (`EXIF`/`tEXt`/`COM`), `Block::Illegible`, obsługa nieczytelnych kadrów, sanitacja komentarzy, `OcrReview` z wymuszeniem `approve()` przed `export_tex()`, zachowanie polskich znaków i błędów autora, bramka `Chat::prepare_ocr`/`send_ocr` (wyłącznie ręczna zgoda O02, brak bajtów obrazu w SQLite). [ocr.rs](src-tauri/src/ai/ocr.rs)
-- **Wieloagentowa konfiguracja repozytorium:** `AGENTS.md` jako nadrzędne źródło zasad, zachowane `.codex/`, dodane `CLAUDE.md` i `GEMINI.md` z `@AGENTS.md` (AGY ładuje `AGENTS.md` i `GEMINI.md` natywnie).
+- **Fundament P4 (`v8`):** T22 (kontrakt dostawców i `DeterministicProvider`), T23 (kontekst, `PdfAnchor`, manifest, odpinanie źródeł), T24 (port sekretów, Linux Secret Service, komendy IPC z białą listą i `zeroize`), T25 i T40 (migracje v5/v6, trwała księga budżetu i zgód, `credential_revision`, wyścigi, idempotencja, odzyskiwanie po awarii), produkcyjny kontrakt OCR oraz wieloagentowa konfiguracja (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.codex/`).
+- **Poprawki recenzji zewnętrznej (`v8.1`):**
+  - **R01 (JPEG):** pełny skan `SOI..EOI` przez wszystkie skany progresywne, odrzucanie danych po `EOI` i metadanych w całym strumieniu, bezpieczne dekodowanie `zune-jpeg 0.5.15` (`DecoderOptions::new_safe()`) i przekodowanie do czystego PNG w `Image::prepare_from_untrusted`. [ocr.rs](src-tauri/src/ai/ocr.rs)
+  - **R02 (PNG):** weryfikacja kolejności chunków (`IHDR`/`IDAT`/`IEND`, brak APNG i trailing bytes), CRC-32 oraz pełna dekompresja IDAT przez `png 0.18.1` (limit 64 MiB). [ocr.rs](src-tauri/src/ai/ocr.rs)
+  - **R03 (SQLite / `ActiveGuard`):** rozbrajanie `ActiveGuard` dopiero po sukcesie transakcji końcowej i zdjęciu slotu `gate.active`; obsługa błędów zapisu i cofniętego `release()` w `Sink::finish()`/`OcrSink::finish()` z best-effort `interrupted (storage)` bez zwalniania rezerwy oraz testy z restartem procesu. [chat.rs](src-tauri/src/ai/chat.rs)
+  - **R04 (Secret Service):** odtwarzalny skrypt izolowanych testów [tools/secrets/run-private-keyring-test.sh](tools/secrets/run-private-keyring-test.sh) (Etap 1 PASS; Etap 2 uczciwie zwraca kod `2` BLOCKED przy braku `gnome-keyring-daemon`).
+- **Rozszerzenie dokumentacji przyszłościowej (bez implementacji P5–P10):**
+  - [docs/CROSS_PLATFORM_ANALYSIS.md](docs/CROSS_PLATFORM_ANALYSIS.md) — analiza architektury dla Linux, Windows, Android, iOS i WWW, wielostronicowego OCR, synchronizacji bez kopiowania SQLite, sekretów i LaTeX.
+  - Zaktualizowane [docs/ROADMAP.md](docs/ROADMAP.md) (P0–P7 uzgodnione z przyszłymi P8–P10), [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) (przyszłe M1–M3), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md) (propozycje `O05` i `O06` + uzasadnienie `png`/`zune-jpeg`) oraz [docs/TASKS.md](docs/TASKS.md).
 
-## Wyniki testów (Arch Linux x86_64, `rustc 1.100.1`, tryb offline, budżet API = 0)
+## Wyniki testów (Arch Linux x86_64, `rustc 1.100.1`, `--locked --offline`, budżet API = 0)
 
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline`: **67 passed, 0 failed, 2 ignored**
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --features local-latex --lib`: **68 passed, 0 failed, 3 ignored**
-- Prywatna sesja `dbus-daemon` (brak Secret Service): `ai::secrets::tests::linux_absent_service_is_unavailable`: **1 passed, 0 failed**
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline`: **68 passed, 0 failed, 2 ignored**
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --features local-latex --lib`: **69 passed, 0 failed, 3 ignored**
+- `bash tools/secrets/run-private-keyring-test.sh`: **Etap 1 PASS** (`linux_absent_service_is_unavailable`), **Etap 2 BLOCKED (rc=2)** (brak `gnome-keyring-daemon` na hoście; `ksecretd` wymaga promptu GUI)
 - `cargo fmt --check` oraz `cargo clippy --locked --offline --all-targets -- -D warnings`: **0 błędów, 0 ostrzeżeń**
 - `pnpm build`: **PASS**
 - Szczegóły: [reports/TEST_RESULTS.md](reports/TEST_RESULTS.md) · [reports/REVIEWER.md](reports/REVIEWER.md) · [reports/ARCHITECT.md](reports/ARCHITECT.md)
 
-## Znane problemy, ograniczenia i otwarte blokady
+## Pozostałe blokady i punkty otwarte
 
-1. **Brak niezależnej recenzji cross-model dla v8:** przegląd bezpieczeństwa wykonano w osobnym kontekście read-only na tym samym modelu (Gemini 4 Neon High) i naprawiono wszystkie zgłoszone H1–H2, M1–M6, L1–L5. Wymagana jest niezależna recenzja zewnętrzna na GitHubie przed włączeniem do `master`.
-2. **T24 test z żywym jednorazowym demonem Secret Service (`linux_private_keyring_lifecycle_and_lock`):** pozostał ignorowany na tym hoście Arch (brak `gnome-keyring-daemon`; nie dotykano prywatnego `kwalletd6` użytkownika). Do uruchomienia w środowisku z jednorazowym demonem Secret Service (np. Ubuntu 24.04 lub Arch z `gnome-keyring`).
-3. **Otwarte blokady wydaniowe sprzed v8 (niezależne od fundamentu P4):**
-   - publiczna redystrybucja i licencje silnika Tectonic oraz bundla PL+EN (T06b),
-   - izolacja nadzorcy i odbiór instalacyjny na Ubuntu 24.04 LTS (T06a),
-   - natywne próby Windows (T06, T24 Credential Manager, zapis plików, WebView2),
-   - rzeczywista jakość OCR, korpus odręczny i decyzja O03 (T07/T42/T32).
+1. **Zewnętrzna recenzja v8.1 i decyzja właściciela:** zatwierdzenie poprawek R01–R04, włączenia `review/v8` do `master` oraz rozstrzygnięcie propozycji **O05** (przyspieszenie ścieżki OCR) i **O06** (kierunek P8–P10).
+2. **R04 · Etap 2 (`linux_private_keyring_lifecycle_and_lock`):** wymaga uruchomienia [tools/secrets/run-private-keyring-test.sh](tools/secrets/run-private-keyring-test.sh) w środowisku z `gnome-keyring-daemon` (np. Ubuntu 24.04 LTS lub Arch z zainstalowanym `gnome-keyring`).
+3. **Otwarte blokady wydaniowe sprzed v8:** redystrybucja i licencje bundla LaTeX (T06b), nadzorca i odbiór Ubuntu 24.04 LTS (T06a), natywne testy Windows oraz korpus odręczny + zgoda budżetowa O03 dla oceny jakości OCR (T07/T42/T32).
 
-## Następne konkretne zadanie
+## Rekomendowany zakres kolejnego etapu (v9 — po odbiorze v8.1 i zgodzie właściciela)
 
-1. **Odbiór v8:** przekazać gałąź `review/v8` do niezależnej recenzji zewnętrznej i odbioru właściciela (wraz z opcjonalnym uruchomieniem `linux_private_keyring_lifecycle_and_lock` na jednorazowym demonie Secret Service).
-2. **Po odbiorze v8 (kolejny etap P4, bez rozpoczynania P5/P7/v9 bez zgody właściciela):**
-   - **T36 + T37:** wersjonowany podział i dobór FTS5/BM25 po wersjach wybranych źródeł i ewaluacja bazy P4 na syntetycznym korpusie,
-   - **T26:** panel rozmowy (wybór kontekstu i modelu, podgląd manifestu, ustawienia kluczy przez `ai_credential_*`, oba tryby zgody z domyślnym trybem ręcznym, cofanie, strumień),
-   - następnie **T27 + T28** (adaptery OpenAI i Anthropic za portem `Provider`, z wyszukiwaniem po pełnym `Target` i rozliczeniem cennikowym).
+- **Wariant A (jeśli właściciel zatwierdzi propozycję `O05` — priorytet OCR):** adaptery wizyjne za wspólnym portem `Provider` (OpenAI `T27`, Anthropic `T28`, opcjonalnie Gemini/lokalny za tym samym portem — testowane wyłącznie na syntetycznych odpowiedziach z budżetem 0) + przygotowanie kadru i podglądu pikseli (`T30`) z `Image::prepare_from_untrusted` + przygotowanie do oceny jakości `T07`/`T42` po dostarczeniu próbek odręcznych i osobnej decyzji budżetowej `O03`.
+- **Wariant B (ścieżka bazowa P4 bez przyspieszania OCR):** `T36` + `T37` (wersjonowany FTS5/BM25 i ewaluacja bazy P4 na korpusie syntetycznym) oraz `T26` (panel rozmowy z podglądem manifestu, ustawieniami kluczy `ai_credential_*`, domyślnym trybem ręcznym i strumieniem).
 
-## Wymagania i ograniczenia istotne dla kontynuacji
+## Ograniczenia obowiązujące przy przejęciu pracy
 
-- Nie modyfikować gałęzi `backup/v8-before-claude` ani `backup/v8-before-gemini`.
-- Nie wykonywać `force push` ani nie tworzyć archiwów `.tar.gz`/`.zip`.
-- Zachować zerowy budżet rzeczywistych zapytań zewnętrznych API w testach.
-- Nie rozpoczynać P5, P7 ani v9 bez wyraźnej zgody właściciela.
-- Nie deklarować obsługi Windows ani rzeczywistej jakości OCR bez natywnych/jakościowych prób.
+- Nie modyfikować `backup/v8-before-claude` ani `backup/v8-before-gemini`.
+- Nie wykonywać `force push`, nie tworzyć archiwów `.tar.gz`/`.zip`, nie scalać do `master` bez odbioru.
+- Zachować zerowy budżet rzeczywistych zapytań API w testach.
+- Nie rozpoczynać implementacji v9 ani P5–P10 bez wyraźnej zgody właściciela.
