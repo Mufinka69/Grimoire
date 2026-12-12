@@ -65,16 +65,24 @@ export async function checkPdf({ openPage, evaluate, waitFor, focus, keys }) {
   await evaluate(`${query(".pdf-search-results li:first-child button")}.click()`);
   await waitFor(`${query('[aria-label="Numer strony"]')}?.value === "1" && Boolean(${polygon})`);
   await click("Anuluj indeksowanie");
-  await waitFor('pdfScenario.checkpoint()?.status === "cancelled"');
+  await waitFor('pdfScenario.cancellationStatusPending()');
   await click("Następna strona");
   await waitFor(`${query('[aria-label="Strona 2"] .pdf-text-layer')}?.textContent.includes("matematyka 2")`);
+  assert.ok(await evaluate(`!${byName("Wznów indeksowanie")}`));
+  await evaluate("pdfScenario.confirmCancellationStatus()");
   await click("Wznów indeksowanie");
-  await waitFor('pdfScenario.checkpoint()?.status === "complete"', 11000);
+  await waitFor(`${query(".pdf-index-summary [role=status]")}?.textContent === "Indeks gotowy"`, 11000);
+  await focus("#pdf-book-query");
+  await keys(["a", "\uE009"], ..."niespotykana fraza", "\uE007");
+  await waitFor(`${query(".pdf-search-results [role=status]")}?.textContent.trim() === "Brak trafień."`);
 
   await click("Skan próbny");
   await waitFor(`${query(".pdf-page-count")}?.textContent.trim() === "/ 1"`);
   await click("Szukaj");
   await click("Indeksuj tekst");
   await waitFor(`${query(".pdf-index-summary [role=status]")}?.textContent === "Skan bez warstwy tekstowej"`);
-  console.log("PASS T18/T19/T21: ponowienie PDF, najwyżej 5 canvas, wielowierszowa kotwica po obrocie i zmianie skali, wyszukiwanie i skok, anulowanie i wznowienie z działającym czytnikiem, skan");
+  await focus("#pdf-book-query");
+  await keys(..."całka", "\uE007");
+  await waitFor(`${query(".pdf-search-results [role=status]")}?.textContent.trim() === "Brak tekstu do przeszukania."`);
+  console.log("PASS T18/T19/T21: ponowienie PDF, najwyżej 5 canvas, kotwica po transformacji, skok do wyniku, czytanie podczas anulowania, wznowienie po odczycie stanu, brak trafień i skan bez tekstu");
 }

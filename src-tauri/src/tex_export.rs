@@ -35,6 +35,10 @@ enum Error {
     DestinationChanged,
     #[cfg(target_os = "linux")]
     RecoveryAvailable,
+    #[cfg(target_os = "linux")]
+    RecoveryUncertain,
+    #[cfg(target_os = "linux")]
+    PublicationMoved,
     StorageFull,
     WriteFailed,
     SyncUncertain,
@@ -62,12 +66,22 @@ impl From<Error> for CommandError {
             ),
             Error::DestinationChanged => (
                 "destinationChanged",
-                "Plik zmienił się po wyborze. Sprawdź go i wybierz ponownie.",
+                "Plik lub jego katalog zmienił się po wyborze. Sprawdź cel i wybierz ponownie.",
             ),
             #[cfg(target_os = "linux")]
             Error::RecoveryAvailable => (
                 "exportRecoveryAvailable",
                 "Po drodze zmienił się cel eksportu. Poprzedni plik zachowano w tym samym katalogu pod nazwą .mathnotes-recovery-…",
+            ),
+            #[cfg(target_os = "linux")]
+            Error::RecoveryUncertain => (
+                "exportRecoveryAvailable",
+                "Nie udało się potwierdzić trwałości podmiany. Przed ponowieniem sprawdź plik docelowy oraz ukryty plik .mathnotes-recovery-… w katalogu eksportu.",
+            ),
+            #[cfg(target_os = "linux")]
+            Error::PublicationMoved => (
+                "exportDestinationMoved",
+                "Po zapisie zmieniła się ścieżka katalogu eksportu. Przed ponowieniem odszukaj przeniesiony katalog i sprawdź plik .tex oraz ewentualny ukryty plik .mathnotes-recovery-…",
             ),
             Error::StorageFull => ("storageFull", "Za mało miejsca na plik .tex."),
             Error::WriteFailed => ("exportFailed", "Nie udało się zapisać pliku .tex."),

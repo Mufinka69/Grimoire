@@ -14,3 +14,15 @@ Recenzję wykonano w roli `reviewer`, w dwóch przebiegach rozdzielonych wznowie
 | Średnia · prototyp OCR | Odświeżenie przeglądarki mogło utracić ręczną korektę, a wielobajtowy tytuł przekroczyć limit eksportu. | Wykrywanie niezapisanej korekty uwzględnia zamykanie natywne i `beforeunload`. Tytuł zapisu jest ograniczony do 240 bajtów bez przecinania znaku. Recenzent stwierdził lokalny przepływ obrazu i jawne pochodzenie deterministycznego wyniku. [Kontrakt i próby](OCR_LOCAL_PROTOTYPE.md) |
 
 Przegląd migracji v4 potwierdził kolejność tworzenia zweryfikowanej kopii SQLite i obiektów PDF oraz dopiero po niej aktualizacji schematu. Przegląd frontendowy potwierdził lokalnego workera i zasoby PDF.js przy CSP bez zdalnych źródeł. Referencyjna usługa Ubuntu i artefakty o otwartych warunkach redystrybucji pozostają poza wdrożeniem v7. [Arch](LATEX_ARCH_LOCAL.md) · [Projekt Ubuntu](LATEX_SUPERVISOR_PROPOSAL.md)
+
+## Ponowna recenzja v7
+
+12 grudnia GPT‑6.2 Astra niezależnie przejrzał lokalny skład Arch i ponownie zweryfikował poprawki. Regresje sprawdzono na danych syntetycznych. Prace nad czytnikiem i eksportem wykonali odpowiednio frontend i backend na GPT‑6.2 Sol.
+
+| Waga i zakres | Ustalenie | Poprawka i próba |
+|---|---|---|
+| Średnia · T14/T15 | Rust i TypeScript różnie traktowały argumenty poleceń `\documentclass`, `\begin` i `\end` rozbite na kilka wierszy. Pełny dokument mógł dostać dodatkową preambułę i błędny numer wiersza w diagnostyce. | Wspólna próbka zachowuje treść i mapuje błąd na wiersz 5. [Próbka](../tests/fixtures/latex/multiline.tex) · [Scenariusz](../tests/editor/flow.mjs) |
+| Średnia · T14/T15 | Anulowanie po publikacji wyniku, przed odpowiedzią IPC, mogło pozostawić podgląd wypartego artefaktu. | Sukces dotyczy opublikowanego PDF po sprawdzeniu identyfikatora operacji, notatki i generacji. Adapter testowy opóźnia odpowiedź do chwili anulowania. Podgląd odczytuje nowy PDF i pozwala przejść na drugą stronę. [Widok](../src/features/editor/LatexComposition.tsx) · [Scenariusz](../tests/editor/flow.mjs) |
+| Średnia · T14 | Odmowa przygotowania izolacji otrzymywała komunikat o błędzie dokumentu. | Pomocnik sygnalizuje błąd dokumentu kodem 65. Odmowa przygotowania ma odrębną odpowiedź IPC. Kontrola opróżnienia cgroup zachowuje pierwszeństwo. Test Rust sprawdza klasyfikację i odpowiedź IPC. [Adapter](../src-tauri/src/latex/arch.rs) |
+| Średnia · T21 | Spóźniony końcowy odczyt stanu mógł zastąpić postęp wznowionej indeksacji. | Wznowienie czeka na zakończenie odczytu. Odczyt stron jest w tym czasie dostępny. Firefox potwierdził oba zachowania. [Panel](../src/features/pdf/PdfSearch.tsx) · [Scenariusz](../tests/pdf/flow.mjs) |
+| Średnia · eksport | Przeniesienie katalogu docelowego podczas potwierdzenia lub publikacji mogło wskazać sukces pod nieaktualną ścieżką. | Ponowne sprawdzenie katalogu przed publikacją odmawia zapisu przy zaobserwowanej zmianie. Sprawdzenie po publikacji zgłasza niepewną ścieżkę i zachowuje kopię po wymianie. Próby Rust rozróżniają oba przypadki i sprawdzają zawartość obu wersji. [Adapter](../src-tauri/src/tex_export/linux.rs) · [Próby](../src-tauri/src/tex_export/linux/tests.rs) |

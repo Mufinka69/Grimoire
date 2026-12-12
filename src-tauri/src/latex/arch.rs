@@ -29,6 +29,7 @@ const BWRAP: &str = "/usr/bin/bwrap";
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const DIAGNOSTIC_LIMIT: usize = 32 * 1024;
+const TYPESETTING_EXIT: i32 = 65; // EX_DATAERR from the sandbox helper
 const POLL: Duration = Duration::from_millis(40);
 
 #[derive(Deserialize)]
@@ -419,6 +420,17 @@ fn diagnostic(bytes: &[u8], truncated: bool) -> String {
     log
 }
 
+fn compile_failure(status: ExitStatus, log: &[u8], truncated: bool) -> Error {
+    let log = diagnostic(log, truncated);
+    if status.code() == Some(TYPESETTING_EXIT) {
+        Error::Typesetting(log)
+    } else if log.contains("result: timeout") {
+        Error::Timeout
+    } else {
+        Error::Unavailable
+    }
+}
+
 pub(super) fn compile(
     source: &str,
     cancelled: &AtomicBool,
@@ -456,16 +468,42 @@ pub(super) fn compile(
         .map_err(|_| Error::Isolation)?
         .map_err(|_| Error::Isolation)?;
     let written = input.join().map_err(|_| Error::Isolation)?;
-    if !status?.success() {
-        let log = diagnostic(&log, truncated);
-        if log.contains("result: timeout") {
-            return Err(Error::Timeout);
-        }
-        return Err(Error::Typesetting(log));
+    let status = status?;
+    if !status.success() {
+        return Err(compile_failure(status, &log, truncated));
     }
     written.map_err(|_| Error::Isolation)?;
     if oversized {
         return Err(Error::InvalidInput);
     }
     Ok(pdf)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+    use crate::latex_commands::CompileError;
+
+    #[test]
+    fn reports_refused_preflight_separately_from_document_errors() {
+        for (status, log, code) in [
+            (1, "Finished with result: exit-code", "compileUnavailable"),
+            (125, "", "compileUnavailable"),
+            (
+                65,
+                "document.tex:1: Undefined control sequence",
+                "typesetting",
+            ),
+            (65, "Finished with result: timeout", "typesetting"),
+            (1, "Finished with result: timeout", "compileTimeout"),
+        ] {
+            let error = compile_failure(ExitStatus::from_raw(status << 8), log.as_bytes(), false);
+            assert_eq!(
+                serde_json::to_value(CompileError::from(error)).unwrap()["code"],
+                code
+            );
+        }
+    }
 }

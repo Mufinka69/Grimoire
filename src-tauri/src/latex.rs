@@ -209,17 +209,27 @@ fn standalone(source: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let class = visible.lines().any(|line| {
-        line.trim_start()
+    let line_starts = std::iter::once(visible.as_str()).chain(
+        visible
+            .match_indices('\n')
+            .map(|(index, _)| &visible[index + 1..]),
+    );
+    let class = line_starts.clone().any(|line| {
+        line.trim_start_matches([' ', '\t'])
             .strip_prefix("\\documentclass")
             .is_some_and(|rest| rest.trim_start().starts_with(['[', '{']))
     });
-    let begin = visible.lines().any(|line| {
-        line.trim_start()
+    let begin = line_starts.into_iter().any(|line| {
+        line.trim_start_matches([' ', '\t'])
             .strip_prefix("\\begin")
             .is_some_and(|rest| rest.trim_start().starts_with("{document}"))
     });
-    if class || (begin && visible.contains("\\end{document}")) {
+    let end = visible.match_indices("\\end").any(|(index, command)| {
+        visible[index + command.len()..]
+            .trim_start()
+            .starts_with("{document}")
+    });
+    if class || (begin && end) {
         return source.to_owned();
     }
     format!("{PREAMBLE}{source}\n\\end{{document}}\n")
@@ -259,6 +269,10 @@ mod tests {
     fn full_source_is_unchanged_and_a_commented_class_does_not_prevent_a_wrapper() {
         let complete = "\\documentclass{article}\n\\begin{document}\nŁódź\n\\end{document}";
         assert_eq!(standalone(complete), complete);
+        let multiline = include_str!("../../tests/fixtures/latex/multiline.tex");
+        assert_eq!(standalone(multiline), multiline);
+        let custom_class = "\\begin % komentarz\n{document}\nŁódź\n\\end\n{document}";
+        assert_eq!(standalone(custom_class), custom_class);
         let fragment = "% \\documentclass{article}\nZażółć $x^2$.";
         assert_eq!(
             standalone(fragment),
@@ -348,7 +362,11 @@ mod tests {
         assert_eq!(compiler.read(&artifact.id, 0, 5).unwrap(), b"%PDF-");
         assert!(
             compiler
-                .run(request(Uuid::new_v4(), 6), source, |_| {})
+                .run(
+                    request(Uuid::new_v4(), 6),
+                    include_str!("../../tests/fixtures/latex/multiline.tex"),
+                    |_| {}
+                )
                 .is_ok()
         );
     }

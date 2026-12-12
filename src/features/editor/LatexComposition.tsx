@@ -94,11 +94,12 @@ export function LatexComposition({ compiler, saved, source, locked, flush, regis
         }
         if (!job.cancelling) setStatus(PHASE_LABEL[phase]);
       });
-      if (!job.cancelling && result.noteId === request.noteId && result.generation === request.generation) {
+      if (result.id === request.operationId && result.noteId === request.noteId && result.generation === request.generation) {
+        // A successful response means Rust published the PDF before cancellation.
         setArtifact(result);
         setStatus("Skład zakończony.");
       } else {
-        setStatus(job.cancelling ? "Anulowano skład." : "Pominięto spóźniony wynik składu.");
+        setStatus("Pominięto spóźniony wynik składu.");
       }
       return true;
     } catch (error) {

@@ -87,10 +87,11 @@ export function PdfSearch({ document, range, index, opened, goToPage }: PdfSearc
       }
     } finally {
       if (session) await session.close().catch(() => undefined);
+      const finalState = await index.status(document.id).catch(() => undefined);
       if (indexing.current === controller) {
+        if (finalState !== undefined) setState(finalState);
         indexing.current = null;
         setRunning(false);
-        void index.status(document.id).then(setState, () => undefined);
       }
     }
   }

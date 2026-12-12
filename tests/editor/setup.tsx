@@ -3,6 +3,10 @@ import { EditorView } from "@codemirror/view";
 import App from "../../src/app/App";
 import { createMemoryLibrary } from "../../src/platform/memory/library";
 import type { DesktopLifecyclePort, LibraryPort, SaveNote } from "../../src/platform/contracts/library";
+import type { TexArtifact, TexCompilePort } from "../../src/platform/contracts/tex";
+import { standaloneTex } from "../../src/features/editor/standaloneTex";
+import multilineTex from "../fixtures/latex/multiline.tex?raw";
+import { makePdf } from "../desktop/pdf-fixtures.mjs";
 
 const memory = createMemoryLibrary([]);
 const first = await memory.createNote({ title: "Notatka A", folderId: null });
@@ -80,7 +84,46 @@ const desktopLifecycle: DesktopLifecyclePort = {
   },
 };
 
-Object.assign(window, { scenario });
+const compiledPdf = makePdf(2, { imageBytes: 200_000 });
+let publishedArtifact: string | undefined;
+let finishCompile: (() => void) | undefined;
+const composition = {
+  fail: false,
+  operationId: "",
+  cancelledId: "",
+  reads: [] as string[],
+  multilineTex,
+  preservesMultiline: () => standaloneTex(multilineTex) === multilineTex,
+  published: () => finishCompile !== undefined,
+  deliver() {
+    const finish = finishCompile;
+    finishCompile = undefined;
+    finish?.();
+  },
+};
+const compiler: TexCompilePort = {
+  async available() { return true; },
+  async compile(input, progress) {
+    composition.operationId = input.operationId;
+    progress("compiling");
+    if (composition.fail) throw {
+      code: "typesetting", message: "Syntetyczny błąd LaTeX", diagnostic: "document.tex:5: Syntetyczny błąd",
+    };
+    publishedArtifact = input.operationId;
+    const artifact = {
+      id: input.operationId, noteId: input.noteId, generation: input.generation, byteLength: compiledPdf.size,
+    };
+    return new Promise<TexArtifact>((resolve) => { finishCompile = () => resolve(artifact); });
+  },
+  async cancel(id) { composition.cancelledId = id; },
+  async readRange(id, begin, end) {
+    if (id !== publishedArtifact) throw { code: "notFound" };
+    composition.reads.push(id);
+    return compiledPdf.slice(begin, end).arrayBuffer();
+  },
+};
+
+Object.assign(window, { scenario, composition });
 createRoot(document.getElementById("root")!).render(
-  <App library={library} nativeAvailable={false} desktopLifecycle={desktopLifecycle} />,
+  <App library={library} nativeAvailable={false} desktopLifecycle={desktopLifecycle} compiler={compiler} />,
 );

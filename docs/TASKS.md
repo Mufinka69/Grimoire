@@ -32,7 +32,7 @@ T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odr�
 | T14 | T05,T06 dla wariantu platformy,T08 | backend | Podłączyć izolowany skład migawki wskazanej generacji z profilem składu i zwrócić ograniczony artefakt oraz diagnostykę. | Wynik spóźnionej kompilacji zachowuje ID wejścia, anulowanie kończy drzewo, zasoby robocze są zwalniane. N2,Q3,Q4 |
 | T15 | T10,T14 | frontend | Udostępnić polecenie składu, błąd, anulowanie i minimalny lokalny widok PDF.js dla ograniczonego rozmiarem wyniku. | Edytować podczas kompilacji, przejść do błędu źródła i rozpoznać wynik starszej generacji. N2 |
 
-T08–T13 są odebrane. Lokalny wariant Arch T06/T14/T15 ma pełne próby techniczne i interfejsowe i jest gotowy do odbioru deweloperskiego. Wydaniowy odbiór pełnego P2 pozostaje otwarty. [Raport v7](V7_REPORT.md)
+T08–T13 są odebrane. Lokalny wariant Arch T06/T14/T15 oraz natywny eksport `.tex` mają dowody z prób i czekają na odbiór właściciela. Dla wydania pozostają warunki redystrybucji profilu oraz odbiór Ubuntu, zgodnie z osobnymi kryteriami platformowymi. [Raport v7](V7_REPORT.md) · [Wyniki](../reports/TEST_RESULTS.md)
 
 ## P3 · Biblioteka PDF
 
@@ -48,6 +48,8 @@ T16, T17 i T20 odebrano na Arch. T18, T19 i T21 przeszły próby implementacji n
 | T21 | T18,T20 | frontend | Podłączyć ekstrakcję PDF.js i wyniki wyszukiwania z nawigacją do strony. | Szukać w trakcie indeksacji i po jej ukończeniu, odróżnić brak tekstu od braku trafień. L4 |
 
 ## P4 · Czat i kontrola przesyłanych danych
+
+Nowe prace są wstrzymane. P4 i v8 wymagają osobnej zgody właściciela. Lokalny prototyp OCR z v7 zachowuje status próby deterministycznego adaptera na syntetycznych zdjęciach. Ocena jakości rozpoznawania pozostaje otwarta. [Stan przekazania](../NEXT_TASK.md) · [Prototyp OCR](OCR_LOCAL_PROTOTYPE.md)
 
 Rozpoczęcie etapu wymaga osobnej zgody właściciela.
 

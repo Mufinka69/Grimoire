@@ -11,6 +11,7 @@ from reader_flow import screenshot, visible_window
 
 SOURCE = "Zażółć gęślą jaźń.\n\\[\\int_0^1 x^2\\,dx=\\frac13.\\]"
 EDITED = "Skorygowany wzór.\n\\[x^2 + 1 = 2.\\]"
+OCR_EDITED = "Ręczna korekta.\n\\[\\sqrt{4} = 2.\\]"
 
 
 def set_source(source):
@@ -62,13 +63,62 @@ def choose_export(path, action):
     entry = until(filename_entry, "GTK save dialog has no suggested filename")
     assert Atspi.EditableText.set_text_contents(entry, str(path))
     assert Atspi.Text.get_text(entry, 0, Atspi.Text.get_character_count(entry)) == str(path)
-    click("Zapisz", "button")
-    if action:
+    if action == "cancel-picker":
+        click("Anuluj", "button")
+    else:
+        click("Zapisz", "button")
+    if action in ("Anuluj", "Zastąp plik"):
         wait_text("Zastąpić istniejący plik?")
         click(action, "button")
 
 
-def run(binary, images, profile):
+def check_export(out):
+    set_source(SOURCE)
+    click("Plik")
+    click("Eksportuj do .tex", "button")
+    choose_export(out, "cancel-picker")
+    assert not out.exists()
+    click("Plik")
+    click("Eksportuj do .tex", "button")
+    choose_export(out.with_suffix(""), None)
+    wait_text("Zapisano plik .tex.")
+    first = out.read_text()
+    assert first.startswith("\\documentclass{article}\n") and f"{SOURCE}\n\\end{{document}}" in first
+    set_source(EDITED)
+    for action in ("Anuluj", "Zastąp plik"):
+        click("Plik")
+        click("Eksportuj do .tex", "button")
+        choose_export(out.with_suffix(""), action)
+        if action == "Anuluj":
+            assert out.read_text() == first
+        else:
+            wait_text("Zapisano plik .tex.")
+            until(lambda: f"{EDITED}\n\\end{{document}}" in out.read_text(), "Export did not replace file")
+    assert not out.with_suffix("").exists()
+    assert not list(out.parent.glob(".mathnotes-recovery-*.tex"))
+    print("OK eksport: anulowanie GTK, uzupełnienie .tex, samodzielny UTF-8 LaTeX, odmowa i jawne potwierdzenie nadpisania", flush=True)
+
+
+def check_ocr_export(out, images):
+    click("Zdjęcie notatki", "button")
+    click("Wczytaj próbkę", "button")
+    click("Pokaż transkrypcję testową", "button")
+    wait_text("Wczytano deterministyczną transkrypcję testową.")
+    screenshot(images / "v7-ocr.png")
+    focus("Roboczy LaTeX")
+    key("ctrl+a")
+    paste(OCR_EDITED)
+    click("Eksportuj .tex", "button")
+    choose_export(out, None)
+    wait_text("Zapisano plik .tex.")
+    exported = out.read_text(encoding="utf-8")
+    assert exported.startswith("\\documentclass{article}\n")
+    assert f"{OCR_EDITED}\n\\end{{document}}" in exported
+    click("Powrót", "button")
+    print("OK OCR: deterministyczna próbka, ręczna korekta i zapis UTF-8 przez selektor GTK", flush=True)
+
+
+def run(binary, images, profile, export_only):
     assert os.getuid() != 0, "Use an ordinary user for the desktop test"
     config = profile / "chooser-config"
     config.mkdir()
@@ -84,6 +134,13 @@ def run(binary, images, profile):
         focus("Tytuł nowej notatki")
         paste("Całka i wielomian")
         click("Utwórz", "button")
+        if export_only:
+            check_export(out)
+            check_ocr_export(profile / "Dowód OCR.tex", images)
+            request_close(until(visible_window, "No window to close"))
+            assert process.wait(timeout=10) == 0
+            return
+
         set_source(SOURCE)
         compile_note()
         wait_text("Skład zakończony.")
@@ -104,31 +161,8 @@ def run(binary, images, profile):
         wait_text("Anulowano skład.")
         print("OK T14/T15: izolowany skład, PDF.js, starsza generacja, błąd z przejściem do źródła i anulowanie", flush=True)
 
-        set_source(SOURCE)
-        click("Plik")
-        click("Eksportuj do .tex", "button")
-        choose_export(out, None)
-        wait_text("Zapisano plik .tex.")
-        first = out.read_text()
-        assert first.startswith("\\documentclass{article}\n") and f"{SOURCE}\n\\end{{document}}" in first
-        set_source(EDITED)
-        for action in ("Anuluj", "Zastąp plik"):
-            click("Plik")
-            click("Eksportuj do .tex", "button")
-            choose_export(out, action)
-            if action == "Anuluj":
-                assert out.read_text() == first
-            else:
-                wait_text("Zapisano plik .tex.")
-                assert f"{EDITED}\n\\end{{document}}" in out.read_text()
-        print("OK eksport: wybór GTK, samodzielny UTF-8 LaTeX, odmowa i jawne potwierdzenie nadpisania", flush=True)
-
-        click("Zdjęcie notatki", "button")
-        click("Wczytaj próbkę", "button")
-        click("Pokaż transkrypcję testową", "button")
-        wait_text("Wczytano deterministyczną transkrypcję testową.")
-        screenshot(images / "v7-ocr.png")
-        click("Powrót", "button")
+        check_export(out)
+        check_ocr_export(profile / "Dowód OCR.tex", images)
         request_close(until(visible_window, "No window to close"))
         assert process.wait(timeout=10) == 0
         print("PASS native LaTeX, export and OCR fixture", flush=True)
@@ -149,7 +183,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("screenshots", type=Path)
+    parser.add_argument("--export-only", action="store_true")
     args = parser.parse_args()
     args.screenshots.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mathnotes-tex-ui-") as data:
-        run(args.binary.resolve(), args.screenshots.resolve(), Path(data))
+        run(args.binary.resolve(), args.screenshots.resolve(), Path(data), args.export_only)

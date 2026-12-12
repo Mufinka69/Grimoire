@@ -17,6 +17,7 @@ const indices = new Map<string, { state: PdfIndexState; text: string[] }>();
 let flush: (() => Promise<boolean>) | null;
 let failRange = true;
 let confirmAnchor: (() => void) | null = null;
+let confirmCancellationStatus: (() => void) | null = null;
 
 const range: PdfRangePort = {
   async readRange(version, begin, end) {
@@ -65,7 +66,13 @@ const index: PdfIndexPort = {
     saved.state = { ...saved.state, runId: null, status: "cancelled" };
     return saved.state;
   },
-  async status(documentId) { return indices.get(documentId)?.state ?? null; },
+  async status(documentId) {
+    const state = indices.get(documentId)?.state ?? null;
+    if (state?.status === "cancelled") {
+      await new Promise<void>((resolve) => { confirmCancellationStatus = resolve; });
+    }
+    return state;
+  },
   async search(query, _offset, documentId) {
     if (!documentId) throw new Error("Zapytanie musi ograniczyć się do bieżącej książki");
     return (indices.get(documentId)?.text ?? []).flatMap((text, index) => text.includes(query)
@@ -96,6 +103,8 @@ Object.assign(window, { pdfScenario: {
   anchors: () => anchors.get(master),
   checkpoint: () => indices.get(master)?.state,
   confirmAnchor() { confirmAnchor?.(); confirmAnchor = null; },
+  cancellationStatusPending: () => confirmCancellationStatus !== null,
+  confirmCancellationStatus() { confirmCancellationStatus?.(); confirmCancellationStatus = null; },
 } });
 
 createRoot(document.getElementById("root")!).render(<Demo />);

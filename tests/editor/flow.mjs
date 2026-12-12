@@ -118,4 +118,29 @@ export async function checkEditor({ evaluate, focus, keys, openPage, waitFor }) 
   await evaluate('scenario.advance(4000); scenario.edit("A po 10 min pracy")');
   await waitFor('(async () => (await scenario.listFirstRevisions())[0]?.source === "A po 10 min pracy")()');
   console.log("O01 active history time survives switches and excludes inactivity");
+
+  await openPage("/tests/editor/", 1280, 800);
+  await openNote("Notatka A");
+  assert.equal(await evaluate("composition.preservesMultiline()"), true);
+  await evaluate("scenario.edit(composition.multilineTex); composition.fail = true");
+  await click("Kompiluj LaTeX");
+  const diagnosticJump = findButton("Przejdź do wiersza 5");
+  await waitFor(`Boolean(${diagnosticJump})`);
+  await evaluate("composition.fail = false");
+  await click("Kompiluj LaTeX");
+  await waitFor("composition.published()");
+  await evaluate("composition.deliver()");
+  await waitFor("composition.reads.length > 0");
+  const firstArtifact = await evaluate("composition.operationId");
+  await click("Kompiluj LaTeX");
+  await waitFor("composition.published()");
+  assert.notEqual(await evaluate("composition.operationId"), firstArtifact);
+  await click("Anuluj skład");
+  await waitFor("composition.cancelledId === composition.operationId");
+  await evaluate("composition.deliver()");
+  await waitFor("composition.reads.at(-1) === composition.operationId");
+  await click("Następna strona");
+  await waitFor('Boolean(document.querySelector(\'canvas[aria-label="Strona 2 wyniku składu"]\'))');
+  await waitFor('document.querySelector(".latex-composition [role=status]")?.textContent === "Skład zakończony."');
+  console.log("T14/T15 multiline source diagnostic and cancellation after PDF publication");
 }

@@ -77,3 +77,7 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 | P3 | Właściciel odebrał T16, T17 i T20 w zakresie przedstawionych wyników na Arch. T18 korzysta ze wspólnej warstwy PDF.js rozwijanej niezależnie od T15. | T18 odblokowuje T19 i T21. Próby produkcyjnego czytnika pozostają oddzielne od próby technicznej v6. |
 | Eksport i OCR | Wcześniejszy ręczny eksport samodzielnych plików `.tex` oraz lokalny prototyp pracy na zdjęciu z deterministycznym adapterem. | Ręczny i zapisany tekst użytkownika pozostają niezależne od dostawców. Budżet wynosi zero. Wymagania wierności OCR, zgody na zdjęcia i odbioru wydania obowiązują przed wdrożeniem produkcyjnym. |
 | Windows i P4 | Operacje specyficzne dla systemu są wydzielone i objęte przeglądem przenośności. | Wydanie Windows ma osobne próby. Pełna integracja P4 wymaga osobnej zgody. |
+
+## Przekazanie v7 do recenzji na GitHubie
+
+Właściciel wstrzymał rozpoczynanie nowych zadań. Repozytorium GitHub jest głównym źródłem dla recenzenta, a główną gałęzią pozostaje `master`. Zmiany oczekujące na odbiór są publikowane na gałęzi roboczej `review/v7`. Po większym zadaniu przekazanie obejmuje dokumentację, aktualny `NEXT_TASK.md`, commit, push i kontrolę zdalnego SHA. Dotychczasowe raporty szczegółowe pozostają w repozytorium. Obowiązuje zakaz tworzenia kolejnych archiwów recenzyjnych i force push. [Zasady repozytorium](../AGENTS.md) · [Stan przekazania](../NEXT_TASK.md)

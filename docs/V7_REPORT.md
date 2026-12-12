@@ -1,5 +1,7 @@
 # MathNotes · przekazanie v7
 
+Aktualne przekazanie jest dostępne w repozytorium GitHub na gałęzi `review/v7`. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md)
+
 Właściciel odebrał T16, T17 i T20 na Arch i rozdzielił odbiory składu LaTeX według platformy i wariantu. Czytnik PDF korzysta z osobnego portu zakresów i działa bez zależności od kompilatora. W archiwum są kod źródłowy, dokumentacja, syntetyczne materiały testowe i zrzuty rzeczywistych okien. [Decyzje](DECISIONS.md#decyzje-właściciela-po-raporcie-v6) · [Niezależna recenzja](V7_REVIEW.md)
 
 Implementację zapisano w `a456d2b`, a poprawkę skoku w WebKit, przebiegi desktopowe i zrzuty w `8547f47`.
@@ -26,6 +28,22 @@ Próby wykonano na Arch x86_64, GTK 3.24.52, WebKitGTK 2.54.4, bubblewrap 0.13.1
 - **Arch, izolacja.** Dwie czyste budowy Tectonic po zmianie glibc dały identyczne ELF. Przeszły plik i sieć hosta, tmpfs, limit czasu, pamięć, anulowanie i pusta cgroup, zimne PDF-y korpusu oraz brak zasobu i błąd makra. Próba wydaniowego interfejsu lokalnego Arch potwierdziła render PDF, oznaczenie starszej generacji, wskazanie wiersza błędu i anulowanie. [Procedury](LATEX_ARCH_LOCAL.md) · [Zrzut składu](screenshots/v7-latex.png)
 - **Eksport i OCR w Tauri.** Scenariusz zapisał UTF‑8 przez selektor GTK w wybranym tymczasowym katalogu. Odmowa podmiany zachowała treść, potwierdzenie opublikowało nowy `.tex`. Widok OCR pokazał syntetyczny oryginał, LaTeX i oznaczoną niepewność. [Test](../tests/desktop/tex_flow.py) · [Zrzut OCR](screenshots/v7-ocr.png)
 
+## Wznowienie v7 · 12 grudnia 2026 r.
+
+Punktem wyjścia był `5d90f37` zgodny z `origin/master`. Git nie wykazał niezapisanych zmian w plikach śledzonych. Porównanie poprzedniego archiwum z drzewem potwierdziło dostarczenie kodu i raportów v7. Wznowienie objęło przypadki brzegowe z nowej, niezależnej recenzji. [Ustalenia i poprawki](V7_REVIEW.md#ponowna-recenzja-v7)
+
+| Obszar | Wyniki ze wznowienia |
+|---|---|
+| T18, T19, T21 | Przeszły Firefox i zwykłe wydanie WebKitGTK bez sieci. Próba natywna ponownie zaimportowała 500-stronicową książkę, sprawdziła niezależne pozycje, restart, kotwicę, polskie wyszukiwanie i skan. Próba Firefox wymusiła opóźnienie stanu po anulowaniu indeksu, sprawdziła nawigację, wznowienie i brak trafień. |
+| T06 · profil Arch | Dwie czyste budowy dały identyczne ELF o przypiętej sumie SHA‑256. Istniejący zestaw prób potwierdził granicę pliku i sieci, limit tmpfs, czas, pamięć, anulowanie, pustą cgroup i skład korpusu bez wywołań IP. Przeszły też błąd makra, brak `polish.ldf` i odczyt wzorców PL i EN. |
+| T14, T15 | Przeszła integracja Rust z przypiętym profilem, w tym skład z migawki, błąd makra, anulowanie, zachowanie poprzedniego PDF i ponowny skład wielowierszowego dokumentu. W końcowym wydaniu WebKitGTK sprawdzono render PDF, starszą generację, przejście do wiersza błędu i anulowanie. Firefox objął późne anulowanie po publikacji PDF. Rust sprawdził rozróżnienie odmowy przygotowania, błędu źródła i przekroczenia czasu przez IPC. |
+| Eksport `.tex` | Pięć prób Rust na ext4 sprawdziło zapis UTF‑8, podmianę, odmowę przy zmianie celu, zachowanie danych przy wymianie i zmianę katalogu przed publikacją oraz po niej. Próba GTK potwierdziła odmowę nadpisania, zgodę na podmianę, anulowanie selektora i automatyczne dopisanie rozszerzenia. |
+| OCR | Firefox potwierdził import prawidłowych obrazów, awarię importu z zachowaniem korekty, anulowanie, transkrypcję z oznaczeniem niepewności i przekazanie poprawionego tekstu do eksportu. Zero wywołań `fetch`. GTK zapisał ręczną korektę syntetycznego OCR jako samodzielny plik `.tex`. |
+| Regresja edytora | Przeszły Firefox oraz wydaniowy WebKitGTK bez sieci. W próbie natywnej sprawdzono trwały autosave, Ctrl+S i Plik → Zapisz, deduplikację punktów historii, przeniesienie, restart po SIGKILL, wyszukiwanie, przywracanie i dokończenie zapisu przy zamknięciu. Sterownik czeka na pełny tekst tytułu przed wysłaniem formularza. |
+| Windows | Uzupełniono przegląd podmiany plików, ACL i zachowania obu wersji po błędzie. Próba budowy i WebView2 wymaga środowiska Windows. [Przenośność](WINDOWS_PORTABILITY.md) |
+
+Próby wykonano na Arch x86_64 z Firefox 162.0, GTK 3.24.52, WebKitGTK 2.54.4, bubblewrap 0.13.1 oraz systemd 262.2. Obie budowy Tauri `--no-bundle`, `cargo fmt --check` i Clippy z `-D warnings` przeszły. Zwykła konfiguracja Rust zaliczyła 36 testów, a `local-latex` zaliczyła 37. Test integracji z profilem uruchomiono osobno i uzyskano jedno zaliczenie. Wynik IPC/CSP pochodzi z pierwszego przebiegu v7. Skład lokalny używa przypiętego profilu deweloperskiego. Odbiór pakietu i warunki redystrybucji są osobnymi pracami.
+
 ## Odtworzenie prób UI
 
 Przeglądarkę i Vite uruchom według procedury z [raportu odbioru P1](P1_REVIEW.md). Uruchom odpowiednio `node tests/browser/workspace.mjs`, `node tests/browser/workspace.mjs --editor`, `node tests/browser/workspace.mjs --pdf` oraz `node tests/ocr/check.mjs`.
@@ -46,7 +64,7 @@ pdf_test=$(mktemp -d)
 node tests/desktop/pdf-generate.mjs "$pdf_test/fixtures" --reader
 unshare --map-current-user --net xvfb-run -a -s '-screen 0 1440x1100x24' \
   dbus-run-session -- bash -c '
-  export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GDK_BACKEND=x11 GTK_A11Y=always
+  export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GDK_BACKEND=x11 GTK_A11Y=always GTK_MODULES=gail:atk-bridge
   dbus-update-activation-environment ATSPI_DBUS_IMPLEMENTATION
   python3 -B tests/desktop/reader_flow.py "$1" "$2" "$3"
 ' -- "$binary" "$pdf_test/fixtures" "$pdf_test/screenshots"

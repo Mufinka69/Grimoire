@@ -11,6 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sysexits.h>
 #include <unistd.h>
 
 static int copy_pdf(void) {
@@ -32,18 +33,20 @@ static int copy_pdf(void) {
 
 static int compile(const char *input) {
     pid_t child = fork();
-    if (child == -1) return 1;
+    if (child == -1) return EX_OSERR;
     if (child == 0) {
-        if (dup2(STDERR_FILENO, STDOUT_FILENO) == -1) _exit(125);
+        if (dup2(STDERR_FILENO, STDOUT_FILENO) == -1) _exit(EX_OSERR);
         execl("/resources/tectonic", "tectonic", "-X", "compile", "--untrusted",
               "--only-cached", "--bundle", "/resources/bundle", "--outdir", "/work",
               input, (char *)NULL);
         perror("tectonic");
-        _exit(125);
+        _exit(EX_OSERR);
     }
     int status;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) return 1;
-    return copy_pdf();
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return EX_OSERR;
+    if (WEXITSTATUS(status) == EX_OSERR) return EX_OSERR;
+    if (WEXITSTATUS(status) || copy_pdf()) return EX_DATAERR;
+    return 0;
 }
 
 static int compile_stdin(void) {

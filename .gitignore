@@ -13,6 +13,9 @@ dist-ssr
 *.local
 __pycache__/
 
+# Historyczne archiwa recenzyjne przechowywane lokalnie
+/mathnotes-review*.tar.gz
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

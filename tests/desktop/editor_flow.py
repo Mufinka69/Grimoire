@@ -99,6 +99,16 @@ def focus(name):
             str(bounds.y + min(8, bounds.height // 2)), "click", "1"], check=True)
     pause(.12)
 
+def enter_text(name, text):
+    focus(name)
+    paste(text)
+
+    def matches():
+        entry = find(name, "entry")
+        return entry and Atspi.Text.get_text(entry, 0, Atspi.Text.get_character_count(entry)) == text
+
+    until(matches, f"Missing complete input: {name}")
+
 
 
 def request_close(window_id):
@@ -165,14 +175,12 @@ def run(binary, images, data):
         sp.run(["xdotool", "windowfocus", until(window, "No visible X11 window")], check=True)
         open_library()
         click("Nowy folder")
-        focus("Nazwa folderu")
-        sp.run(["xdotool", "type", FOLDER], check=True)
+        enter_text("Nazwa folderu", FOLDER)
         click("Utwórz", "button")
         click("W górę", "button")
         control(FOLDER, "button")
         click("Nowa notatka", "button")
-        focus("Tytuł nowej notatki")
-        sp.run(["xdotool", "type", TITLE], check=True)
+        enter_text("Tytuł nowej notatki", TITLE)
         click("Utwórz", "button")
         control("Historia", "button")
         focus("Źródło LaTeX")

@@ -1,6 +1,6 @@
 # Stan projektu
 
-**Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. Czytnik książek korzysta ze wspólnej warstwy PDF.js rozwijanej niezależnie od składu LaTeX. Odbiór składu zależy od platformy i wariantu. OCR pozostaje na etapie lokalnego prototypu. [Rejestr decyzji](DECISIONS.md) · [Raport v6](V6_REPORT.md)
+**Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. T18, T19, T21, lokalny skład Arch i eksport mają wyniki prób, a gałąź `review/v7` czeka na odbiór właściciela. OCR pozostaje lokalnym prototypem. Nowe zadania są wstrzymane. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md) · [Rejestr decyzji](DECISIONS.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -8,8 +8,8 @@
 | Analizy specjalistyczne | Zakończone | Porównano desktop/UI/WWW, pracę z matematyką i AI oraz bezpieczeństwo/dane/wydajność. Uzgodniono granice portów, pochodzenie cytatu i model izolacji. [Synteza](ARCHITECTURE.md) |
 | Wymagania i plan | Przygotowane | 22 wymagania z próbami odbiorowymi, etapy P0–P7 oraz 42 zadania z właścicielami, zależnościami i dowodami odbioru. [Wymagania](REQUIREMENTS.md) · [Etapy](ROADMAP.md) · [Zadania](TASKS.md) |
 | Zespół | Skonfigurowany w repozytorium | Instrukcje współpracy i definicje frontend, backend, ai-engineer, reviewer. [Instrukcje](../AGENTS.md) · [Definicje ról](../.codex/agents/) |
-| P2 | Część edytorska odebrana | Foldery, edycja, zapis, podgląd i historia. T14 i T15 wymagają zaliczenia T06. |
-| P3 | Część techniczna gotowa do odbioru | Import, odczyt binarny i wznawialny indeks PDF. Docelowy czytnik czeka na T15. |
+| P2 | Edytor odebrany, lokalny skład Arch w v7 | Foldery, edycja, zapis, podgląd i historia. Odbiory składu obejmują osobne warianty lokalne i wydaniowe. |
+| P3 | Czytnik v7 po próbach na Arch | Import, wirtualizacja, pozycja per książka, kotwice i wznawialne wyszukiwanie. T18, T19 i T21 czekają na odbiór właściciela. |
 
 ## Wpływ zatwierdzonych korekt
 
@@ -83,6 +83,18 @@ Reviewer (GPT-6.2 Astra) powtórzył testy Rust, Firefoksa i składu na Arch ora
 | T06 · wydanie | Warunki redystrybucji i odbiór Ubuntu pozostają otwarte. Rozwój nadzorcy Ubuntu jest zatwierdzony, a dopuszczenie wymaga pełnych prób i recenzji. [Projekt Ubuntu](LATEX_SUPERVISOR_PROPOSAL.md) · [Audyt PL+EN](LATEX_PL_EN.md) |
 | Eksport i OCR | Natywny eksport `.tex` przeszedł nowy zapis i obie odpowiedzi na potwierdzenie nadpisania. Prototyp transkrypcji z deterministycznym adapterem przeszedł próby lokalne. Rzeczywista ocena OCR pozostaje odroczona. [Prototyp](OCR_LOCAL_PROTOTYPE.md) |
 | Windows | Przegląd platformy zakończony. Brak środowiska do zaliczenia próby. [Przenośność](WINDOWS_PORTABILITY.md) |
+
+## Wznowienie v7 · 12 grudnia 2026 r.
+
+Początkowy `HEAD` `5d90f37` zawierał implementację, poprawki z pierwszej recenzji i raporty. Śledzone pliki i indeks Git były czyste. Lokalne archiwa pozostały obok drzewa źródłowego. Przy wznowieniu sprawdzono istniejące funkcje i naprawiono przypadki brzegowe. [Raport](V7_REPORT.md#wznowienie-v7--12-grudnia-2026-r) · [Ponowna recenzja](V7_REVIEW.md#ponowna-recenzja-v7)
+
+| Zakres | Dowód ze wznowienia |
+|---|---|
+| T18, T19, T21 | Firefox potwierdził nawigację podczas odczytu stanu anulowanego indeksu, wznowienie po tym odczycie, brak trafień i osobny stan skanu. W WebKitGTK ponownie przeszedł scenariusz z 500-stronicową książką, restartem, kotwicą i wyszukiwaniem. |
+| T06/T14/T15 · lokalny Arch | Odtworzono przypięty Tectonic i powtórzono próby izolacji, korpusu oraz integracji z profilem. W WebKitGTK przeszły skład, PDF.js, błąd z przejściem do źródła, oznaczenie starszej generacji i anulowanie. Firefox sprawdził późne anulowanie po publikacji PDF. |
+| Eksport `.tex` | Próby Rust objęły zmianę katalogu przed publikacją i po niej, w tym zachowanie obu wersji. GTK potwierdził odmowę i potwierdzoną podmianę oraz dokładne UTF‑8. |
+| OCR | Firefox potwierdził odrzucenie błędnego obrazu z zachowaniem korekty, skuteczne anulowanie, edycję i przekazanie do portu eksportu. Zero wywołań `fetch`. W WebKitGTK zapisano ręczną korektę syntetycznego OCR przez selektor GTK. |
+| Windows | Uzupełniono analizę API plików i próby wymagane przed użyciem natywnych dialogów oraz podmiany plików. [Przenośność](WINDOWS_PORTABILITY.md) |
 
 ## Aktualizacja po odbiorze
 

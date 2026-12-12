@@ -15,6 +15,8 @@ P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuści�
 
 ## Ryzyka zmieniające kolejność
 
+Przy przekazaniu v7 obowiązuje przerwa w rozpoczynaniu nowych zadań. Czytnik P3, eksport i deweloperski skład P2 na Arch mają dowody z prób i czekają na odbiór. Próby Ubuntu 24.04 oraz licencje i odpowiadające źródła składu należą do odbioru wydaniowego. Windows ma przegląd przenośności, a OCR ma lokalny prototyp z syntetycznymi danymi. [Stan przekazania](../NEXT_TASK.md) · [Raport architektoniczny](../reports/ARCHITECT.md)
+
 - **Dostarczenie Tectonic.** W P1 sprawdzić ograniczenia systemowe, wszystkie wymagane pakiety i fonty, licencje oraz rozmiar bundla w czystym profilu bez sieci. Jeśli pakiet nie może bezpiecznie skompilować przykładowego dokumentu offline, wrócić do D01/D06 przed dalszymi pracami nad pełnym składem.
 - **Strumieniowanie PDF.** Na początku P3 potwierdzić, że systemowy webview i PDF.js czytają zakresy bez dodatkowej pełnej kopii książki w IPC. Nieudana próba oznacza korektę transportu przed dodaniem interakcji czytnika.
 - **Jakość matematyki.** Przygotować polskie próbki i wykonać ograniczoną ocenę OCR w P1. Ekstrakcję PDF ocenić w P3, a zgodność adapterów w P4. Zbyt częste błędy zmieniają wybór modelu lub zakres OCR przed wydaniem.

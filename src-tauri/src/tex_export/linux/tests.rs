@@ -79,3 +79,62 @@ fn exchange_keeps_displaced_bytes_if_the_target_changed_at_publication() {
         "konkurencyjny zapis zachowany"
     );
 }
+
+#[test]
+fn rejects_a_parent_directory_replaced_after_selection_and_can_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("wybrany");
+    let moved = temp.path().join("przeniesiony");
+    fs::create_dir(&selected).unwrap();
+    let output = selected.join("notatka.tex");
+    fs::write(&output, "poprzedni").unwrap();
+    let prepared = Destination::prepare(output.clone()).unwrap();
+
+    fs::rename(&selected, &moved).unwrap();
+    fs::create_dir(&selected).unwrap();
+    assert_eq!(
+        prepared.publish(LATEX.as_bytes(), true),
+        Err(Error::DestinationChanged)
+    );
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read_to_string(moved.join("notatka.tex")).unwrap(),
+        "poprzedni"
+    );
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+
+    Destination::prepare(output.clone())
+        .unwrap()
+        .publish(LATEX.as_bytes(), false)
+        .unwrap();
+    assert_eq!(fs::read_to_string(output).unwrap(), LATEX);
+}
+
+#[test]
+fn exchange_keeps_both_versions_when_the_parent_moves_at_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("wybrany");
+    let moved = temp.path().join("przeniesiony");
+    fs::create_dir(&selected).unwrap();
+    let output = selected.join("notatka.tex");
+    fs::write(&output, "poprzedni").unwrap();
+    let prepared = Destination::prepare(output.clone()).unwrap();
+    let recovery = OsString::from(".mathnotes-recovery-proof.tex");
+    fs::write(selected.join(&recovery), LATEX).unwrap();
+
+    fs::rename(&selected, &moved).unwrap();
+    fs::create_dir(&selected).unwrap();
+    assert_eq!(
+        prepared.exchange_confirmed(&recovery),
+        Err(Error::PublicationMoved)
+    );
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read_to_string(moved.join("notatka.tex")).unwrap(),
+        LATEX
+    );
+    assert_eq!(
+        fs::read_to_string(moved.join(&recovery)).unwrap(),
+        "poprzedni"
+    );
+}

@@ -13,8 +13,8 @@ use gtk::{
 };
 use rustix::{
     fs::{
-        AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, open, openat, renameat_with, statat,
-        unlinkat,
+        AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, fstat, open, openat, renameat_with,
+        statat, unlinkat,
     },
     io::Errno,
 };
@@ -214,13 +214,7 @@ impl Destination {
             name.push(".tex");
             path.set_file_name(&name);
         }
-        let directory = open(
-            path.parent().ok_or(Error::UnsafeDestination)?,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(|_| Error::UnsafeDestination)?;
+        let directory = Self::open_parent(&path)?;
         let original = identity(&directory, &name)?;
         Ok(Self {
             path,
@@ -228,6 +222,26 @@ impl Destination {
             name,
             original,
         })
+    }
+
+    fn open_parent(path: &Path) -> Result<File, Error> {
+        open(
+            path.parent().ok_or(Error::UnsafeDestination)?,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(|_| Error::UnsafeDestination)
+    }
+
+    fn check_parent(&self) -> Result<(), Error> {
+        let selected = Self::open_parent(&self.path).map_err(|_| Error::DestinationChanged)?;
+        let selected = fstat(&selected).map_err(io::Error::from)?;
+        let opened = fstat(&self.directory).map_err(io::Error::from)?;
+        if (selected.st_dev, selected.st_ino) != (opened.st_dev, opened.st_ino) {
+            return Err(Error::DestinationChanged);
+        }
+        Ok(())
     }
 
     fn publish(self, bytes: &[u8], overwrite: bool) -> Result<(), Error> {
@@ -247,6 +261,7 @@ impl Destination {
         let result = (|| {
             output.write_all(bytes)?;
             output.sync_all()?;
+            self.check_parent()?;
             if overwrite {
                 if identity(&self.directory, &self.name)? != self.original {
                     return Err(Error::DestinationChanged);
@@ -262,10 +277,19 @@ impl Destination {
                 )
                 .map_err(io::Error::from)?;
             }
-            self.directory.sync_all().map_err(|_| Error::SyncUncertain)
+            self.directory
+                .sync_all()
+                .map_err(|_| Error::SyncUncertain)?;
+            self.check_parent().map_err(|_| Error::PublicationMoved)
         })();
         if let Err(error) = &result
-            && !matches!(error, Error::SyncUncertain | Error::RecoveryAvailable)
+            && !matches!(
+                error,
+                Error::SyncUncertain
+                    | Error::RecoveryAvailable
+                    | Error::RecoveryUncertain
+                    | Error::PublicationMoved
+            )
         {
             let _ = unlinkat(&self.directory, &temporary, AtFlags::empty());
         }
@@ -283,7 +307,8 @@ impl Destination {
         .map_err(io::Error::from)?;
         self.directory
             .sync_all()
-            .map_err(|_| Error::SyncUncertain)?;
+            .map_err(|_| Error::RecoveryUncertain)?;
+        self.check_parent().map_err(|_| Error::PublicationMoved)?;
         // renameat2 changes ctime. The object moved out of the selected name
         // still has its original device, inode, size and modification time.
         if !matches!(identity(&self.directory, temporary), Ok(Some(moved))
@@ -291,7 +316,8 @@ impl Destination {
         {
             return Err(Error::RecoveryAvailable);
         }
-        unlinkat(&self.directory, temporary, AtFlags::empty()).map_err(|_| Error::SyncUncertain)?;
+        unlinkat(&self.directory, temporary, AtFlags::empty())
+            .map_err(|_| Error::RecoveryUncertain)?;
         self.directory.sync_all().map_err(|_| Error::SyncUncertain)
     }
 }
