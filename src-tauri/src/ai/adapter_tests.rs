@@ -1565,3 +1565,192 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
             .any(|w| w == SYNTHETIC_GEMINI_KEY.as_bytes())
     );
 }
+
+#[test]
+fn r10_conversation_overrun_no_panic_and_r11_concurrent_refund_never_resurrects_budget() {
+    // Part A (R10): Conversation consent overrun (actual > total) while session still has budget.
+    // Must never underflow/panic, must block subsequent conversation attempts, and must preserve
+    // exact unbounded actual_spent while allowing unrelated manual attempts within session budget.
+    {
+        let server = LoopbackServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::open(&dir.path().join("profile")).unwrap();
+        let store = setup_store();
+        let chat = Chat::with_registry(
+            &profile.writer,
+            build_registry(&server),
+            Arc::clone(&store) as Arc<dyn CredentialGate>,
+            100_000,
+        )
+        .unwrap();
+        let conv = chat.create_conversation().unwrap();
+        let oai = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6.2-sol");
+        let consent = chat
+            .allow_conversation(Consent {
+                conversation: conv,
+                target: oai.clone(),
+                sources: vec![],
+                per_attempt_microusd: 10_000,
+                total_microusd: 10_000,
+            })
+            .unwrap();
+
+        // Actual usage: 5_000 in ($2/1M = 10_000) + 1_000 out ($10/1M = 10_000) = 20_000 microUSD (> 10_000 consent total).
+        server.push(openai_sse_text(&["Przekroczenie rozmowy."], 5_000, 1_000));
+        let prep1 = chat
+            .prepare_target(conv, &oai, "Pierwsze.".into(), vec![], &[], 200)
+            .unwrap();
+        assert!(prep1.manifest().reserved_microusd <= 10_000);
+        let att1 = chat.send(&prep1, Mode::Conversation { consent }).unwrap();
+        assert_eq!(att1.status, Status::Complete);
+        assert_eq!(att1.actual_cost_microusd, Some(20_000));
+
+        // Next conversation attempt must fail with Budget (NOT panic on u64 underflow!).
+        let prep2 = chat
+            .prepare_target(conv, &oai, "Drugie w rozmowie.".into(), vec![], &[], 200)
+            .unwrap();
+        assert!(matches!(
+            chat.send(&prep2, Mode::Conversation { consent }),
+            Err(Failure::Budget)
+        ));
+        assert_eq!(server.hits(), 1);
+
+        // Verify durable unbounded actual_spent on both ai_consents and ai_sessions.
+        let (consent_spent, consent_open, consent_debited): (i64, i64, i64) = profile
+            .writer
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT actual_spent, open_reserved, debited FROM ai_consents WHERE id = ?1",
+                [consent.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(consent_spent, 20_000);
+        assert_eq!(consent_open, 0);
+        assert_eq!(consent_debited, 10_000);
+
+        // Session still has 80_000 left -> manual attempt in same session succeeds cleanly.
+        server.push(openai_sse_text(&["Ręczne ok."], 100, 20));
+        let appr_manual = chat.approve(&prep2).unwrap();
+        let att_manual = chat
+            .send(
+                &prep2,
+                Mode::Manual {
+                    approval: appr_manual,
+                },
+            )
+            .unwrap();
+        assert_eq!(att_manual.status, Status::Complete);
+        assert_eq!(att_manual.actual_cost_microusd, Some(400));
+    }
+
+    // Part B (R11): Concurrent attempts A and B under session budget 12_000.
+    // A overruns to actual_cost 20_000 while B is open; B then finishes with actual_cost 400
+    // (refunding most of its reservation). B's refund MUST NOT resurrect fake budget!
+    {
+        let server = LoopbackServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("profile");
+        let profile = Profile::open(&root).unwrap();
+        let store = setup_store();
+        let chat = Chat::with_registry(
+            &profile.writer,
+            build_registry(&server),
+            Arc::clone(&store) as Arc<dyn CredentialGate>,
+            12_000,
+        )
+        .unwrap();
+        let conv = chat.create_conversation().unwrap();
+        let oai = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6.2-sol");
+
+        let (b_arrived_tx, b_arrived_rx) = std::sync::mpsc::channel();
+        // Queue B's delayed response first (B will connect first and hold headers open),
+        // then A's immediate huge-overrun response.
+        let b_sse = match openai_sse_text(&["Tanie B."], 100, 20) {
+            ScriptedResponse::ChunkedSse { chunks, .. } => {
+                chunks.into_iter().map(|(_, s)| s).collect::<String>()
+            }
+            _ => unreachable!(),
+        };
+        server.push(ScriptedResponse::DelayedHeaders {
+            arrived: b_arrived_tx,
+            header_delay: Duration::from_millis(250),
+            body: b_sse,
+        });
+        server.push(openai_sse_text(&["Drogie A."], 5_000, 1_000));
+
+        let prep_b = chat
+            .prepare_target(conv, &oai, "Równoległe B.".into(), vec![], &[], 200)
+            .unwrap();
+        let appr_b = chat.approve(&prep_b).unwrap();
+        let prep_a = chat
+            .prepare_target(conv, &oai, "Równoległe A.".into(), vec![], &[], 200)
+            .unwrap();
+        let appr_a = chat.approve(&prep_a).unwrap();
+
+        let (att_a, att_b) = thread::scope(|s| {
+            let handle_b = s.spawn(|| {
+                chat.send(&prep_b, Mode::Manual { approval: appr_b })
+                    .unwrap()
+            });
+
+            // Wait until B is open in-flight on the server before launching A.
+            b_arrived_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("B reached server");
+
+            // A runs and completes with actual cost 20_000 while B is still open!
+            let att_a = chat
+                .send(&prep_a, Mode::Manual { approval: appr_a })
+                .unwrap();
+
+            // B now completes with actual cost 400 (releasing most of its reservation).
+            let att_b = handle_b.join().unwrap();
+            (att_a, att_b)
+        });
+        assert_eq!(att_a.status, Status::Complete);
+        assert_eq!(att_a.actual_cost_microusd, Some(20_000));
+        assert_eq!(att_b.status, Status::Complete);
+        assert_eq!(att_b.actual_cost_microusd, Some(400));
+        assert!(att_b.released_microusd > 0);
+
+        // Durable actual_spent must equal exact 20_400 (NOT clamped to 12_000 and NOT reduced below 12_000 by B's refund!).
+        let (sess_spent, sess_open, sess_debited): (i64, i64, i64) = profile
+            .writer
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT actual_spent, open_reserved, debited FROM ai_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(sess_spent, 20_400);
+        assert_eq!(sess_open, 0);
+        assert_eq!(sess_debited, 12_000);
+
+        // Attempt C MUST still be refused with Failure::Budget despite B's refund!
+        let prep_c = chat
+            .prepare_target(conv, &oai, "Próba C po zwrocie B.".into(), vec![], &[], 100)
+            .unwrap();
+        let appr_c = chat.approve(&prep_c).unwrap();
+        assert!(matches!(
+            chat.send(&prep_c, Mode::Manual { approval: appr_c }),
+            Err(Failure::Budget)
+        ));
+        assert_eq!(server.hits(), 2);
+
+        // Restart preserves full durable actual_spent and per-attempt actual_cost.
+        drop(chat);
+        drop(profile);
+        let reopened = Profile::open(&root).unwrap();
+        let reopened_spent: i64 = reopened
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("SELECT actual_spent FROM ai_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reopened_spent, 20_400);
+    }
+}

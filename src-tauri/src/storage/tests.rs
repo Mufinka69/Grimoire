@@ -455,3 +455,85 @@ fn ledger_migration_upgrades_v5_and_preserves_ai_attempts_and_backup() {
     let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
     assert_eq!(schema(&backup), 5);
 }
+
+#[test]
+fn actual_spend_migration_upgrades_v6_and_preserves_open_and_settled_ledger() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..6].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let session = "44444444-4444-4444-8444-444444444444";
+    let conv = "55555555-5555-4555-8555-555555555555";
+    let settled = "66666666-6666-4666-8666-666666666666";
+    let running = "77777777-7777-4777-8777-777777777777";
+    before
+        .execute(
+            "INSERT INTO ai_sessions (id, budget, debited) VALUES (?1, 100, 35)",
+            [session],
+        )
+        .unwrap();
+    before
+        .execute("INSERT INTO ai_conversations (id) VALUES (?1)", [conv])
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, status, session_id)
+             VALUES (?1, ?2, '{}', ?3, 'manual', '{}', 20, 5, 'complete', ?4)",
+            params![settled, conv, "a".repeat(64), session],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, status, session_id)
+             VALUES (?1, ?2, '{}', ?3, 'manual', '{}', 20, 0, 'running', ?4)",
+            params![running, conv, "b".repeat(64), session],
+        )
+        .unwrap();
+    drop(before);
+
+    // Opening migrates v6 -> v7 (backfilling open_reserved=20, actual_spent=15)
+    // and then recover_after_restart transitions the running attempt (20) to actual_spent=35, open_reserved=0.
+    let profile = Profile::open(&root).unwrap();
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
+    let (actual_spent, open_reserved): (i64, i64) = writer
+        .query_row(
+            "SELECT actual_spent, open_reserved FROM ai_sessions WHERE id = ?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actual_spent, 35);
+    assert_eq!(open_reserved, 0);
+
+    let settled_cost: i64 = writer
+        .query_row(
+            "SELECT actual_cost FROM ai_attempts WHERE id = ?1",
+            [settled],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let running_cost: i64 = writer
+        .query_row(
+            "SELECT actual_cost FROM ai_attempts WHERE id = ?1",
+            [running],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled_cost, 15);
+    assert_eq!(running_cost, 20);
+}

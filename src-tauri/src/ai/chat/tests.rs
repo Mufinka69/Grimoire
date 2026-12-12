@@ -1209,7 +1209,7 @@ fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budg
         Err(Failure::Storage)
     ));
     assert!(chat.gate.lock().unwrap().active.is_empty());
-    assert_eq!(chat.gate.lock().unwrap().remaining, 4);
+    assert_eq!(chat.gate.lock().unwrap().remaining(), 4);
     assert_eq!(chat.provider.calls(), 1);
     let saved = chat
         .attempt(conversation, prepared.manifest().attempt)
@@ -1259,7 +1259,7 @@ fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budg
         Err(Failure::Storage)
     ));
     assert!(chat2.gate.lock().unwrap().active.is_empty());
-    assert_eq!(chat2.gate.lock().unwrap().remaining, 4);
+    assert_eq!(chat2.gate.lock().unwrap().remaining(), 4);
     let session_debited: i64 = profile
         .writer
         .lock()
@@ -1305,7 +1305,7 @@ fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budg
             Err(Failure::Storage)
         ));
         assert!(chat3.gate.lock().unwrap().active.is_empty());
-        assert_eq!(chat3.gate.lock().unwrap().remaining, 8);
+        assert_eq!(chat3.gate.lock().unwrap().remaining(), 8);
 
         let ocr_chat =
             Chat::with_provider(&profile.writer, ArbitraryOcrAdapter::new(), 12).unwrap();
@@ -1320,7 +1320,7 @@ fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budg
             Err(Failure::Storage)
         ));
         assert!(ocr_chat.gate.lock().unwrap().active.is_empty());
-        assert_eq!(ocr_chat.gate.lock().unwrap().remaining, 8);
+        assert_eq!(ocr_chat.gate.lock().unwrap().remaining(), 8);
         (p_chat.manifest().attempt, p_ocr.manifest().attempt)
     };
     drop(profile);

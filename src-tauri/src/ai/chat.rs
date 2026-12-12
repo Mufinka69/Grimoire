@@ -62,8 +62,33 @@ struct Grant {
     id: Uuid,
     scope: Consent,
     credential_revision: Option<Uuid>,
-    debited: u64,
+    actual_spent: u64,
+    open_reserved: u64,
     authorized_sources: Vec<SourceRange>,
+}
+
+impl Grant {
+    fn committed(&self) -> u64 {
+        self.actual_spent.saturating_add(self.open_reserved)
+    }
+
+    /// Checks whether a new attempt can be admitted under this conversation's
+    /// limits without risk of arithmetic underflow even after an overrun (R10).
+    fn can_admit(&self, debit: u64, is_remote: bool) -> bool {
+        if debit > self.scope.per_attempt_microusd {
+            return false;
+        }
+        let committed = self.committed();
+        if committed > self.scope.total_microusd {
+            return false;
+        }
+        if (debit > 0 || is_remote) && self.actual_spent >= self.scope.total_microusd {
+            return false;
+        }
+        committed
+            .checked_add(debit)
+            .is_some_and(|next| next <= self.scope.total_microusd)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -112,6 +137,7 @@ pub struct Attempt {
     pub approved_manifest_hash: String,
     pub reserved_microusd: u64,
     pub released_microusd: u64,
+    pub actual_cost_microusd: Option<u64>,
     pub response: String,
     pub usage: Option<serde_json::Value>,
     pub failure: Option<String>,
@@ -137,11 +163,39 @@ struct Active {
 }
 
 struct Gate {
-    remaining: u64,
-    budget_exceeded: bool,
+    budget: u64,
+    actual_spent: u64,
+    open_reserved: u64,
     manual: HashMap<Uuid, Approval>,
     grants: HashMap<Uuid, Grant>,
     active: HashMap<Uuid, Active>,
+}
+
+impl Gate {
+    fn committed(&self) -> u64 {
+        self.actual_spent.saturating_add(self.open_reserved)
+    }
+
+    #[cfg(test)]
+    fn remaining(&self) -> u64 {
+        self.budget.saturating_sub(self.committed())
+    }
+
+    /// Checks session budget admission without unchecked subtraction (R10/R11).
+    /// When actual_spent already meets or exceeds `budget`, paid/remote attempts
+    /// are strictly refused regardless of any later refunds on other attempts.
+    fn can_admit(&self, debit: u64, is_remote: bool) -> bool {
+        let committed = self.committed();
+        if committed > self.budget {
+            return debit == 0 && !is_remote;
+        }
+        if (debit > 0 || is_remote) && self.actual_spent >= self.budget {
+            return false;
+        }
+        committed
+            .checked_add(debit)
+            .is_some_and(|next| next <= self.budget)
+    }
 }
 
 struct Authorization {
@@ -209,8 +263,9 @@ impl<'db, P: Provider> Chat<'db, P> {
             credentials,
             session,
             gate: Mutex::new(Gate {
-                remaining: budget_microusd,
-                budget_exceeded: false,
+                budget: budget_microusd,
+                actual_spent: 0,
+                open_reserved: 0,
                 manual: HashMap::new(),
                 grants: HashMap::new(),
                 active: HashMap::new(),
@@ -585,7 +640,8 @@ impl<'db, P: Provider> Chat<'db, P> {
                 credential_revision,
                 authorized_sources: scope.sources.clone(),
                 scope,
-                debited: 0,
+                actual_spent: 0,
+                open_reserved: 0,
             },
         );
         Ok(id)
@@ -730,7 +786,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         let db = self.db.lock().map_err(|_| Failure::Storage)?;
         let row = db
             .query_row(
-                "SELECT status, manifest, manifest_hash, reserved, released, response, usage, failure
+                "SELECT status, manifest, manifest_hash, reserved, released, actual_cost, response, usage, failure
                  FROM ai_attempts WHERE id = ?1 AND conversation_id = ?2",
                 params![id.to_string(), conversation.to_string()],
                 |row| {
@@ -740,18 +796,23 @@ impl<'db, P: Provider> Chat<'db, P> {
                         row.get::<_, String>(2)?,
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
-                        row.get(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        row.get(7)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
             .optional()?;
-        let (status, manifest, hash, reserved, released, response, usage, failure) =
+        let (status, manifest, hash, reserved, released, actual_cost, response, usage, failure) =
             row.ok_or(Failure::NotFound)?;
         let target = context::read_target(&manifest, &hash)?;
         let usage = usage
             .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|_| Failure::Storage)?;
+        let actual_cost_microusd = actual_cost
+            .map(u64::try_from)
             .transpose()
             .map_err(|_| Failure::Storage)?;
         Ok(Attempt {
@@ -761,6 +822,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             approved_manifest_hash: hash,
             reserved_microusd: u64::try_from(reserved).map_err(|_| Failure::Storage)?,
             released_microusd: u64::try_from(released).map_err(|_| Failure::Storage)?,
+            actual_cost_microusd,
             response,
             usage,
             failure,
@@ -855,11 +917,9 @@ impl<'db, P: Provider> Chat<'db, P> {
                 return Err(Failure::Duplicate);
             }
         }
-        self.authorize(&gate, prepared, mode, None)?;
         let is_remote = self.model(&prepared.manifest.target)?.execution == Execution::Remote;
-        if (prepared.manifest.reserved_microusd > 0 || is_remote)
-            && (gate.budget_exceeded || prepared.manifest.reserved_microusd > gate.remaining)
-        {
+        self.authorize(&gate, prepared, mode, None, is_remote)?;
+        if !gate.can_admit(prepared.manifest.reserved_microusd, is_remote) {
             return Err(Failure::Budget);
         }
         if gate.active.len() >= MAX_ACTIVE {
@@ -890,9 +950,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             return Err(Failure::Unapproved);
         }
         let is_remote = self.model(&prepared.manifest.target)?.execution == Execution::Remote;
-        if (prepared.manifest.reserved_microusd > 0 || is_remote)
-            && (gate.budget_exceeded || prepared.manifest.reserved_microusd > gate.remaining)
-        {
+        if !gate.can_admit(prepared.manifest.reserved_microusd, is_remote) {
             return Err(Failure::Budget);
         }
         if gate.active.len() >= MAX_ACTIVE {
@@ -933,10 +991,9 @@ impl<'db, P: Provider> Chat<'db, P> {
         }
         let debit = manifest.reserved_microusd;
         let is_remote = self.model(&manifest.target)?.execution == Execution::Remote;
-        if (debit > 0 || is_remote) && gate.budget_exceeded {
+        if !gate.can_admit(debit, is_remote) {
             return Err(Failure::Budget);
         }
-        let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
         let proof = serde_json::json!({
             "mode": "manual",
             "id": approval,
@@ -961,16 +1018,20 @@ impl<'db, P: Provider> Chat<'db, P> {
                 self.session.to_string(),
             ],
         )?;
+        let require_unexhausted: i64 = i64::from(debit > 0 || is_remote);
         if tx.execute(
-            "UPDATE ai_sessions SET debited = debited + ?1
-             WHERE id = ?2 AND ended_at IS NULL AND budget - debited >= ?1",
-            params![to_sql(debit)?, self.session.to_string()],
+            "UPDATE ai_sessions
+             SET open_reserved = open_reserved + ?1,
+                 debited = MIN(budget, actual_spent + open_reserved + ?1)
+             WHERE id = ?2 AND ended_at IS NULL
+               AND (?3 = 0 OR (actual_spent < budget AND actual_spent + open_reserved + ?1 <= budget))",
+            params![to_sql(debit)?, self.session.to_string(), require_unexhausted],
         )? != 1
         {
             return Err(Failure::Budget);
         }
         tx.commit()?;
-        gate.remaining = remaining;
+        gate.open_reserved = gate.open_reserved.saturating_add(debit);
         gate.manual.retain(|_, entry| entry.hash != prepared.hash);
         let cancel = Arc::clone(&prepared.cancel);
         gate.active.insert(
@@ -1041,6 +1102,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         prepared: &Prepared,
         mode: Mode,
         credential_revision: Option<Option<Uuid>>,
+        is_remote: bool,
     ) -> Result<Authorization, Failure> {
         let manifest = &prepared.manifest;
         let debit = manifest.reserved_microusd;
@@ -1084,9 +1146,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 {
                     return Err(Failure::Unapproved);
                 }
-                if debit > grant.scope.per_attempt_microusd
-                    || debit > grant.scope.total_microusd - grant.debited
-                {
+                if !grant.can_admit(debit, is_remote) {
                     return Err(Failure::Budget);
                 }
                 Ok(Authorization {
@@ -1095,7 +1155,8 @@ impl<'db, P: Provider> Chat<'db, P> {
                         "authorizedSources": grant.authorized_sources,
                         "effectiveScope": grant.scope,
                         "consentCredentialRevision": grant.credential_revision.map(|id| id.to_string()),
-                        "consentDebitedBeforeMicrousd": grant.debited }),
+                        "consentActualSpentBeforeMicrousd": grant.actual_spent,
+                        "consentOpenReservedBeforeMicrousd": grant.open_reserved }),
                     consent: Some(consent),
                 })
             }
@@ -1110,9 +1171,11 @@ impl<'db, P: Provider> Chat<'db, P> {
     ) -> Result<Arc<Cancellation>, Failure> {
         self.check_session(prepared)?;
         let manifest = &prepared.manifest;
-        if self.model(&manifest.target)?.requires_credential != credential.is_some() {
+        let model = self.model(&manifest.target)?;
+        if model.requires_credential != credential.is_some() {
             return Err(Failure::Credential(CredentialError::Missing));
         }
+        let is_remote = model.execution == Execution::Remote;
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if prepared.cancel.is_cancelled() {
             return Err(Failure::Cancelled);
@@ -1126,16 +1189,14 @@ impl<'db, P: Provider> Chat<'db, P> {
             approval,
             mut proof,
             consent,
-        } = self.authorize(&gate, prepared, mode, Some(credential_revision))?;
+        } = self.authorize(&gate, prepared, mode, Some(credential_revision), is_remote)?;
         if gate.active.len() >= MAX_ACTIVE {
             return Err(Failure::Busy);
         }
         let debit = manifest.reserved_microusd;
-        let is_remote = self.model(&manifest.target)?.execution == Execution::Remote;
-        if (debit > 0 || is_remote) && gate.budget_exceeded {
+        if !gate.can_admit(debit, is_remote) {
             return Err(Failure::Budget);
         }
-        let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
         proof["sessionId"] = self.session.to_string().into();
         proof["reservedMicrousd"] = debit.into();
         proof["credentialRevision"] = credential
@@ -1160,30 +1221,38 @@ impl<'db, P: Provider> Chat<'db, P> {
                 consent.map(|id| id.to_string()),
             ],
         )?;
+        let require_unexhausted: i64 = i64::from(debit > 0 || is_remote);
         if tx.execute(
-            "UPDATE ai_sessions SET debited = debited + ?1
-             WHERE id = ?2 AND ended_at IS NULL AND budget - debited >= ?1",
-            params![to_sql(debit)?, self.session.to_string()],
+            "UPDATE ai_sessions
+             SET open_reserved = open_reserved + ?1,
+                 debited = MIN(budget, actual_spent + open_reserved + ?1)
+             WHERE id = ?2 AND ended_at IS NULL
+               AND (?3 = 0 OR (actual_spent < budget AND actual_spent + open_reserved + ?1 <= budget))",
+            params![to_sql(debit)?, self.session.to_string(), require_unexhausted],
         )? != 1
         {
             return Err(Failure::Budget);
         }
         if let Some(consent) = consent
             && tx.execute(
-                "UPDATE ai_consents SET debited = debited + ?1
+                "UPDATE ai_consents
+                 SET open_reserved = open_reserved + ?1,
+                     debited = MIN(total, actual_spent + open_reserved + ?1)
                  WHERE id = ?2 AND conversation_id = ?3 AND ended_at IS NULL
-                   AND per_attempt >= ?1 AND total - debited >= ?1",
+                   AND per_attempt >= ?1
+                   AND (?4 = 0 OR (actual_spent < total AND actual_spent + open_reserved + ?1 <= total))",
                 params![
                     to_sql(debit)?,
                     consent.to_string(),
-                    manifest.conversation.to_string()
+                    manifest.conversation.to_string(),
+                    require_unexhausted,
                 ],
             )? != 1
         {
             return Err(Failure::Budget);
         }
         tx.commit()?;
-        gate.remaining = remaining;
+        gate.open_reserved = gate.open_reserved.saturating_add(debit);
         gate.manual.retain(|_, entry| entry.hash != prepared.hash);
         if let Some(consent) = consent {
             let grant = gate
@@ -1191,7 +1260,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 .get_mut(&manifest.conversation)
                 .filter(|grant| grant.id == consent)
                 .expect("grant under gate");
-            grant.debited += debit;
+            grant.open_reserved = grant.open_reserved.saturating_add(debit);
         }
         let cancel = Arc::clone(&prepared.cancel);
         gate.active.insert(
@@ -1265,77 +1334,51 @@ fn already_admitted(db: &Connection, attempt: Uuid) -> Result<bool, Failure> {
     )?)
 }
 
-/// Returns an exact unused or settled surplus reservation amount to the session
-/// and consent ledgers within the finalizing transaction.
-fn release_amount(tx: &Transaction<'_>, attempt: &str, amount: i64) -> rusqlite::Result<()> {
-    if amount <= 0 {
-        return Ok(());
-    }
+/// Atomically closes one open reservation (`reserved`) and records its exact
+/// durable `committed_cost` (which may be 0 on pre-start cancel, < reserved on
+/// surplus refund, == reserved on uncertain/failed attempt, or > reserved on
+/// authoritative overrun) in both session and consent ledgers (R10/R11).
+fn settle_ledger(
+    tx: &Transaction<'_>,
+    attempt: &str,
+    reserved: i64,
+    committed_cost: i64,
+) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE ai_sessions SET debited = debited - ?1
-         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?2)",
-        params![amount, attempt],
+        "UPDATE ai_sessions
+         SET actual_spent = actual_spent + ?2,
+             open_reserved = MAX(0, open_reserved - ?1),
+             debited = MIN(budget, actual_spent + ?2 + MAX(0, open_reserved - ?1))
+         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?3)",
+        params![reserved, committed_cost, attempt],
     )?;
     tx.execute(
-        "UPDATE ai_consents SET debited = debited - ?1
-         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?2)",
-        params![amount, attempt],
-    )?;
-    Ok(())
-}
-
-/// Charges an authoritative usage overrun (when actual provider cost exceeded
-/// the initial reservation) against the session and consent ledgers, clamping
-/// to the schema ceiling so subsequent attempts are blocked cleanly.
-fn charge_overrun(tx: &Transaction<'_>, attempt: &str, overrun: i64) -> rusqlite::Result<()> {
-    if overrun <= 0 {
-        return Ok(());
-    }
-    tx.execute(
-        "UPDATE ai_sessions SET debited = MIN(budget, debited + ?1)
-         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?2)",
-        params![overrun, attempt],
-    )?;
-    tx.execute(
-        "UPDATE ai_consents SET debited = MIN(total, debited + ?1)
-         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?2)",
-        params![overrun, attempt],
+        "UPDATE ai_consents
+         SET actual_spent = actual_spent + ?2,
+             open_reserved = MAX(0, open_reserved - ?1),
+             debited = MIN(total, actual_spent + ?2 + MAX(0, open_reserved - ?1))
+         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?3)",
+        params![reserved, committed_cost, attempt],
     )?;
     Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BudgetSettlement {
-    refund: u64,
-    overrun: u64,
+    released: u64,
+    committed_cost: u64,
 }
 
 fn apply_gate_settlement(gate: &mut Gate, active: &Active, settlement: BudgetSettlement) {
-    if settlement.refund > 0 {
-        let refund = settlement.refund.min(active.debit);
-        gate.remaining = gate.remaining.saturating_add(refund);
-        if let Some(grant) = gate
-            .grants
-            .get_mut(&active.conversation)
-            .filter(|grant| Some(grant.id) == active.consent)
-        {
-            grant.debited = grant.debited.saturating_sub(refund);
-        }
-    }
-    if settlement.overrun > 0 {
-        if settlement.overrun > gate.remaining {
-            gate.remaining = 0;
-            gate.budget_exceeded = true;
-        } else {
-            gate.remaining -= settlement.overrun;
-        }
-        if let Some(grant) = gate
-            .grants
-            .get_mut(&active.conversation)
-            .filter(|grant| Some(grant.id) == active.consent)
-        {
-            grant.debited = grant.debited.saturating_add(settlement.overrun);
-        }
+    gate.open_reserved = gate.open_reserved.saturating_sub(active.debit);
+    gate.actual_spent = gate.actual_spent.saturating_add(settlement.committed_cost);
+    if let Some(grant) = gate
+        .grants
+        .get_mut(&active.conversation)
+        .filter(|grant| Some(grant.id) == active.consent)
+    {
+        grant.open_reserved = grant.open_reserved.saturating_sub(active.debit);
+        grant.actual_spent = grant.actual_spent.saturating_add(settlement.committed_cost);
     }
 }
 
@@ -1390,20 +1433,49 @@ impl Drop for ActiveGuard<'_> {
         if !self.armed {
             return;
         }
-        if let Ok(mut gate) = self.gate.lock() {
-            gate.active.remove(&self.attempt);
+        if let Ok(mut gate) = self.gate.lock()
+            && let Some(active) = gate.active.remove(&self.attempt)
+        {
+            apply_gate_settlement(
+                &mut gate,
+                &active,
+                BudgetSettlement {
+                    released: 0,
+                    committed_cost: active.debit,
+                },
+            );
         }
         mark_interrupted(self.db, &self.attempt.to_string(), self.failure);
     }
 }
 
 fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str) {
-    if let Ok(db) = db.lock() {
-        let _ = db.execute(
-            "UPDATE ai_attempts SET status = 'interrupted', failure = ?1
-             WHERE id = ?2 AND status = 'running'",
-            params![failure, attempt],
-        );
+    if let Ok(mut db) = db.lock()
+        && let Ok(tx) = db.transaction()
+    {
+        let reserved: Option<i64> = tx
+            .query_row(
+                "SELECT reserved FROM ai_attempts WHERE id = ?1 AND status = 'running'",
+                [attempt],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(reserved) = reserved
+            && tx
+                .execute(
+                    "UPDATE ai_attempts
+                     SET status = 'interrupted', failure = ?1, actual_cost = COALESCE(actual_cost, reserved)
+                     WHERE id = ?2 AND status = 'running'",
+                    params![failure, attempt],
+                )
+                .ok()
+                == Some(1)
+            && settle_ledger(&tx, attempt, reserved, reserved).is_ok()
+        {
+            let _ = tx.commit();
+        }
     }
 }
 
@@ -1512,28 +1584,34 @@ impl<'a> Sink<'a> {
             reserved,
             settled_microusd,
         );
-        let refund_sql = to_sql(settlement.refund)?;
-        let overrun_sql = to_sql(settlement.overrun)?;
+        let reserved_sql = to_sql(reserved)?;
+        let released_sql = to_sql(settlement.released)?;
+        let committed_sql = to_sql(settlement.committed_cost)?;
         let outcome: Result<BudgetSettlement, Failure> = (|| {
             let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
             let tx = db.transaction()?;
             let changed = tx.execute(
                 "UPDATE ai_attempts SET status = ?1, failure = ?2,
-                 released = CASE WHEN ?3 > 0 THEN ?3 ELSE released END
-                 WHERE id = ?4 AND status = 'running'",
-                params![status.as_str(), failure, refund_sql, self.attempt],
+                 released = CASE WHEN ?3 > 0 THEN ?3 ELSE released END,
+                 actual_cost = ?4
+                 WHERE id = ?5 AND status = 'running'",
+                params![
+                    status.as_str(),
+                    failure,
+                    released_sql,
+                    committed_sql,
+                    self.attempt
+                ],
             )?;
             let applied = if changed == 1 {
+                settle_ledger(&tx, self.attempt, reserved_sql, committed_sql)?;
                 settlement
             } else {
-                BudgetSettlement::default()
+                BudgetSettlement {
+                    released: 0,
+                    committed_cost: reserved,
+                }
             };
-            if applied.refund > 0 {
-                release_amount(&tx, self.attempt, refund_sql)?;
-            }
-            if applied.overrun > 0 {
-                charge_overrun(&tx, self.attempt, overrun_sql)?;
-            }
             tx.commit()?;
             Ok(applied)
         })();
@@ -1552,25 +1630,28 @@ fn compute_settlement(
 ) -> BudgetSettlement {
     if status == Status::Cancelled && !started {
         return BudgetSettlement {
-            refund: reserved,
-            overrun: 0,
+            released: reserved,
+            committed_cost: 0,
         };
     }
     if let Some(actual) = settled_microusd {
         if actual > reserved {
             return BudgetSettlement {
-                refund: 0,
-                overrun: actual - reserved,
+                released: 0,
+                committed_cost: actual,
             };
         }
         if matches!(status, Status::Complete | Status::Limited) {
             return BudgetSettlement {
-                refund: reserved - actual,
-                overrun: 0,
+                released: reserved - actual,
+                committed_cost: actual,
             };
         }
     }
-    BudgetSettlement::default()
+    BudgetSettlement {
+        released: 0,
+        committed_cost: reserved,
+    }
 }
 
 struct OcrSink<'a> {
@@ -1695,28 +1776,35 @@ impl<'a> OcrSink<'a> {
             String::new()
         };
         let settlement = compute_settlement(status, self.started, reserved, settled_microusd);
-        let refund_sql = to_sql(settlement.refund)?;
-        let overrun_sql = to_sql(settlement.overrun)?;
+        let reserved_sql = to_sql(reserved)?;
+        let released_sql = to_sql(settlement.released)?;
+        let committed_sql = to_sql(settlement.committed_cost)?;
         let outcome: Result<BudgetSettlement, Failure> = (|| {
             let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
             let tx = db.transaction()?;
             let changed = tx.execute(
                 "UPDATE ai_attempts SET status = ?1, failure = ?2, response = ?3,
-                 released = CASE WHEN ?4 > 0 THEN ?4 ELSE released END
-                 WHERE id = ?5 AND status = 'running'",
-                params![status.as_str(), failure, response, refund_sql, self.attempt],
+                 released = CASE WHEN ?4 > 0 THEN ?4 ELSE released END,
+                 actual_cost = ?5
+                 WHERE id = ?6 AND status = 'running'",
+                params![
+                    status.as_str(),
+                    failure,
+                    response,
+                    released_sql,
+                    committed_sql,
+                    self.attempt
+                ],
             )?;
             let applied = if changed == 1 {
+                settle_ledger(&tx, self.attempt, reserved_sql, committed_sql)?;
                 settlement
             } else {
-                BudgetSettlement::default()
+                BudgetSettlement {
+                    released: 0,
+                    committed_cost: reserved,
+                }
             };
-            if applied.refund > 0 {
-                release_amount(&tx, self.attempt, refund_sql)?;
-            }
-            if applied.overrun > 0 {
-                charge_overrun(&tx, self.attempt, overrun_sql)?;
-            }
             tx.commit()?;
             Ok(applied)
         })();
