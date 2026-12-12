@@ -1,10 +1,11 @@
 # Praca w repozytorium MathNotes
 
-Właściciel odebrał T01–T05 i T08–T13 oraz T16–T21 na Arch, eksport `.tex`, lokalny wariant T06/T14/T15 na Arch i prototyp OCR. Właściciel zatwierdził P4 w ramach v8. T14 wymaga zakończenia prób T06 dla konkretnej platformy i wariantu. Arch jest platformą główną, a Ubuntu 24.04 środowiskiem referencyjnym wydania. Kod uprzywilejowany wymaga niezależnej recenzji i pełnych prób przed dopuszczeniem. P4 wymaga osobnej zgody. [Rejestr decyzji](docs/DECISIONS.md)
+Właściciel odebrał T01–T05 i T08–T13 oraz T16–T21 na Arch, eksport `.tex`, lokalny wariant T06/T14/T15 na Arch i prototyp OCR. Właściciel zatwierdził fundament P4 w ramach v8. T14 wymaga zakończenia prób T06 dla konkretnej platformy i wariantu. Arch jest platformą główną, a Ubuntu 24.04 środowiskiem referencyjnym wydania. Kod uprzywilejowany wymaga niezależnej recenzji i pełnych prób przed dopuszczeniem. Dalsze etapy wykraczające poza zatwierdzony fundament v8 (m.in. P5, P7, v9) wymagają osobnej zgody. [Rejestr decyzji](docs/DECISIONS.md)
 
 ## GitHub i przekazanie pracy
 
 - Głównym źródłem kodu, dokumentacji, raportów i dowodów jest repozytorium GitHub. Główna gałąź to `master`. Prace nieukończone lub oczekujące na odbiór publikuj na gałęzi roboczej. Wprowadzaj je do `master` po odbiorze. Nie wykonuj force push. [MathNotes](https://github.com/Mufinka69/MathNotes)
+- Repozytorium jest rozwijane naprzemiennie w środowiskach Codex, Claude, Gemini i AGY. `AGENTS.md` jest nadrzędnym, wspólnym źródłem zasad, a pliki zależne od narzędzia (`.codex/`, [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md)) jedynie do niego odsyłają. Przekazanie kontekstu nie może zależeć od historii rozmów pojedynczego dostawcy.
 - Po każdym większym zadaniu uaktualnij dokumentację, wyniki prób i [NEXT_TASK.md](NEXT_TASK.md), wykonaj commit i push odpowiedniej gałęzi oraz sprawdź zdalny SHA. W `NEXT_TASK.md` zapisuj stan, blokady, dowody i warunek podjęcia kolejnej pracy.
 - Nie twórz kolejnych archiwów recenzyjnych `tar.gz`. Przed commitem sprawdź pliki w indeksie. Nie przesyłaj sekretów, kluczy API, prywatnych notatek, lokalnych baz danych, cache ani artefaktów kompilacji.
 
