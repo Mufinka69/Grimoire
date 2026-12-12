@@ -1,10 +1,17 @@
-//! Native P4 foundation. Network adapters and the chat panel are separate steps.
+//! Native P4/v9 AI layer: provider contracts, controlled OpenAI/Anthropic
+//! adapters, secrets store, durable consent/budget ledger and OCR preparation.
+pub mod anthropic;
 mod chat;
 mod context;
+mod http_stream;
 pub mod ocr;
+pub mod openai;
 pub mod provider;
 pub mod secrets;
 pub(crate) mod secrets_commands;
+
+#[cfg(test)]
+mod adapter_tests;
 
 pub use chat::{Attempt, Chat, Consent, Failure, Mode, OcrAttempt, Status};
 pub use context::{

@@ -748,7 +748,7 @@ fn keyed_model_enforces_credentials_and_never_persists_api_key() {
         .build()
         .unwrap();
 
-    // Missing credential blocks before reservation and leaves no attempt row.
+    // Missing credential blocks manual approval before any reservation or attempt row.
     let prepared = chat
         .prepare(
             conversation,
@@ -759,21 +759,21 @@ fn keyed_model_enforces_credentials_and_never_persists_api_key() {
             200,
         )
         .unwrap();
-    let approval = chat.approve(&prepared).unwrap();
     assert!(matches!(
-        chat.send(&prepared, Mode::Manual { approval }),
+        chat.approve(&prepared),
         Err(Failure::Credential(CredentialError::Missing))
     ));
     assert_eq!(chat.provider.calls(), 0);
     assert!(chat.recent_attempts(conversation, 4).unwrap().is_empty());
 
-    // Configure key, then lock store: still blocked before any reservation.
+    // Configure key, approve bound to this key revision, then lock store: still blocked.
     rt.block_on(
         store
             .0
             .set(&scope, ApiKey::new(SYNTHETIC_SECRET.to_owned()).unwrap()),
     )
     .unwrap();
+    let approval = chat.approve(&prepared).unwrap();
     store.0.fail_with(Some(CredentialError::Locked));
     assert!(matches!(
         chat.send(&prepared, Mode::Manual { approval }),
@@ -888,6 +888,7 @@ impl ArbitraryOcrAdapter {
                     media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
                 }),
                 price_version: Some("harness-v1".into()),
+                pricing: None,
                 requires_credential: false,
             }],
             calls: AtomicUsize::new(0),
@@ -1146,6 +1147,7 @@ fn concurrent_revoke_allow_panic_cleanup_and_conversation_delete_stay_consistent
         output_limit: 2_000,
         image_limits: None,
         price_version: Some("panic-v1".into()),
+        pricing: None,
         requires_credential: false,
     };
     let panic_chat =

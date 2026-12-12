@@ -520,6 +520,18 @@ fn scan_png_chunks(bytes: &[u8], allow_ancillary: bool) -> Result<(u32, u32), Im
             return Err(ImageError::InvalidMedia);
         }
         let data = &bytes[pos + 8..data_end];
+        let expected_crc = u32::from_be_bytes([
+            bytes[data_end],
+            bytes[data_end + 1],
+            bytes[data_end + 2],
+            bytes[data_end + 3],
+        ]);
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(kind);
+        hasher.update(data);
+        if hasher.finalize() != expected_crc {
+            return Err(ImageError::InvalidMedia);
+        }
 
         if dimensions.is_none() {
             if kind != b"IHDR" || len != 13 {

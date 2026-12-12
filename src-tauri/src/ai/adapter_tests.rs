@@ -1,0 +1,766 @@
+//! Shared contract tests for remote provider adapters (T27 OpenAI, T28 Anthropic)
+//! against a controlled loopback HTTP server. Zero external network traffic.
+
+use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Chat, Consent, Failure, Mode, Status, Target,
+    anthropic::{self, AnthropicProvider},
+    ocr::{Block, Image, ImageMediaType, OcrReview},
+    openai::{self, OpenAiProvider},
+    provider::{DeterministicProvider, Provider, ProviderError, ProviderRegistry, TEXT_MODEL_ID},
+    secrets::{
+        ApiKey, BlockingCredentials, CredentialError, CredentialGate, CredentialScope,
+        CredentialStore, memory::MemoryCredentialStore,
+    },
+};
+use crate::storage::Profile;
+
+const PL_03: &[u8] = include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png");
+const SYNTHETIC_OPENAI_KEY: &str = "mn-test-openai-key-synthetic-001";
+const SYNTHETIC_ANTHROPIC_KEY: &str = "mn-test-anthropic-key-synthetic-002";
+
+#[derive(Clone, Debug)]
+struct CapturedRequest {
+    headers: String,
+    body: String,
+}
+
+enum ScriptedResponse {
+    Raw {
+        status_line: &'static str,
+        extra_headers: &'static str,
+        body: String,
+    },
+    ChunkedSse {
+        chunks: Vec<(Duration, String)>,
+        drop_midstream: bool,
+    },
+}
+
+struct LoopbackServer {
+    addr: String,
+    requests: Arc<Mutex<Vec<CapturedRequest>>>,
+    hits: Arc<AtomicUsize>,
+    queue: Arc<Mutex<VecDeque<ScriptedResponse>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl LoopbackServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let queue = Arc::new(Mutex::new(VecDeque::<ScriptedResponse>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let req_clone = Arc::clone(&requests);
+        let hits_clone = Arc::clone(&hits);
+        let queue_clone = Arc::clone(&queue);
+        let stop_clone = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            while !stop_clone.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut headers = String::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if line == "\r\n" || line == "\n" {
+                                break;
+                            }
+                            if let Some((name, value)) = line.split_once(':')
+                                && name.eq_ignore_ascii_case("content-length")
+                            {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
+                            headers.push_str(&line);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                if content_length > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                hits_clone.fetch_add(1, Ordering::AcqRel);
+                req_clone.lock().unwrap().push(CapturedRequest {
+                    headers,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                });
+
+                let scripted =
+                    queue_clone
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or(ScriptedResponse::Raw {
+                            status_line: "HTTP/1.1 500 Internal Server Error",
+                            extra_headers: "",
+                            body: r#"{"error":{"message":"no scripted response"}}"#.into(),
+                        });
+                match scripted {
+                    ScriptedResponse::Raw {
+                        status_line,
+                        extra_headers,
+                        body,
+                    } => {
+                        let response = format!(
+                            "{status_line}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    ScriptedResponse::ChunkedSse {
+                        chunks,
+                        drop_midstream,
+                    } => {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        if stream.write_all(header.as_bytes()).is_err() {
+                            continue;
+                        }
+                        let _ = stream.flush();
+                        let mut failed = false;
+                        for (delay, chunk) in chunks {
+                            let mut waited = Duration::ZERO;
+                            while waited < delay && !stop_clone.load(Ordering::Acquire) {
+                                let step = (delay - waited).min(Duration::from_millis(25));
+                                thread::sleep(step);
+                                waited += step;
+                            }
+                            if stop_clone.load(Ordering::Acquire) {
+                                failed = true;
+                                break;
+                            }
+                            let framed = format!("{:x}\r\n{}\r\n", chunk.len(), chunk);
+                            if stream.write_all(framed.as_bytes()).is_err() {
+                                failed = true;
+                                break;
+                            }
+                            let _ = stream.flush();
+                        }
+                        if !failed && !drop_midstream {
+                            let _ = stream.write_all(b"0\r\n\r\n");
+                            let _ = stream.flush();
+                        }
+                    }
+                }
+            }
+        });
+
+        Self {
+            addr,
+            requests,
+            hits,
+            queue,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.addr)
+    }
+
+    fn push(&self, response: ScriptedResponse) {
+        self.queue.lock().unwrap().push_back(response);
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Acquire)
+    }
+
+    fn take_requests(&self) -> Vec<CapturedRequest> {
+        std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+}
+
+impl Drop for LoopbackServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn openai_sse_text(deltas: &[&str], input_tokens: u32, output_tokens: u32) -> ScriptedResponse {
+    let mut chunks = Vec::new();
+    for delta in deltas {
+        let payload = serde_json::json!({
+            "type": "response.output_text.delta",
+            "delta": delta,
+        });
+        chunks.push((
+            Duration::ZERO,
+            format!("event: response.output_text.delta\ndata: {payload}\n\n"),
+        ));
+    }
+    let completed = serde_json::json!({
+        "type": "response.completed",
+        "response": {
+            "status": "completed",
+            "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens }
+        }
+    });
+    chunks.push((
+        Duration::ZERO,
+        format!("event: response.completed\ndata: {completed}\n\n"),
+    ));
+    ScriptedResponse::ChunkedSse {
+        chunks,
+        drop_midstream: false,
+    }
+}
+
+fn anthropic_sse_text(
+    deltas: &[&str],
+    input_tokens: u32,
+    output_tokens: u32,
+    stop_reason: &str,
+) -> ScriptedResponse {
+    let mut chunks = vec![(
+        Duration::ZERO,
+        format!(
+            "event: message_start\ndata: {}\n\n",
+            serde_json::json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": input_tokens } }
+            })
+        ),
+    )];
+    for delta in deltas {
+        chunks.push((
+            Duration::ZERO,
+            format!(
+                "event: content_block_delta\ndata: {}\n\n",
+                serde_json::json!({
+                    "type": "content_block_delta",
+                    "delta": { "type": "text_delta", "text": delta }
+                })
+            ),
+        ));
+    }
+    chunks.push((
+        Duration::ZERO,
+        format!(
+            "event: message_delta\ndata: {}\n\n",
+            serde_json::json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": stop_reason },
+                "usage": { "output_tokens": output_tokens }
+            })
+        ),
+    ));
+    chunks.push((
+        Duration::ZERO,
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".into(),
+    ));
+    ScriptedResponse::ChunkedSse {
+        chunks,
+        drop_midstream: false,
+    }
+}
+
+fn ocr_json_payload() -> String {
+    serde_json::json!({
+        "blocks": [
+            { "kind": "text", "content": "Zapiszę ułamek i błąd autora:" },
+            { "kind": "math", "content": r"\frac{1}{\frac{1}{2}}=3" },
+            { "kind": "illegible", "content": "zamazany dopisek na dole" }
+        ],
+        "uncertainties": [
+            {
+                "label": "nieczytelna cyfra",
+                "blockIndex": 1,
+                "bounds": { "x": 12, "y": 24, "width": 40, "height": 28 }
+            }
+        ]
+    })
+    .to_string()
+}
+
+fn setup_store() -> Arc<BlockingCredentials<MemoryCredentialStore>> {
+    let store = Arc::new(BlockingCredentials(MemoryCredentialStore::default()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        store
+            .0
+            .set(
+                &CredentialScope::new(openai::PROVIDER_ID, openai::RECIPIENT_ID).unwrap(),
+                ApiKey::new(SYNTHETIC_OPENAI_KEY.into()).unwrap(),
+            )
+            .await
+            .unwrap();
+        store
+            .0
+            .set(
+                &CredentialScope::new(anthropic::PROVIDER_ID, anthropic::RECIPIENT_ID).unwrap(),
+                ApiKey::new(SYNTHETIC_ANTHROPIC_KEY.into()).unwrap(),
+            )
+            .await
+            .unwrap();
+    });
+    store
+}
+
+fn build_registry(server: &LoopbackServer) -> ProviderRegistry {
+    ProviderRegistry::new(vec![
+        Box::new(DeterministicProvider::default()),
+        Box::new(OpenAiProvider::with_test_endpoint(
+            server.url("/v1/responses"),
+        )),
+        Box::new(AnthropicProvider::with_test_endpoint(
+            server.url("/v1/messages"),
+        )),
+    ])
+    .unwrap()
+}
+
+fn target(provider: &str, recipient: &str, model: &str) -> Target {
+    Target {
+        provider: provider.into(),
+        recipient: recipient.into(),
+        model: model.into(),
+    }
+}
+
+#[test]
+fn openai_and_anthropic_pass_shared_contract_chat_ocr_settlement_and_provider_switch() {
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+    let profile = Profile::open(&root).unwrap();
+    let store = setup_store();
+    let registry = build_registry(&server);
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        500_000, // $0.50 synthetic session budget
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+
+    let openai_target = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6.2-sol");
+    let anthropic_target = target(
+        anthropic::PROVIDER_ID,
+        anthropic::RECIPIENT_ID,
+        "claude-sonnet-5-5",
+    );
+
+    // 1. OpenAI chat turn with SSE streaming, usage settlement surplus refund, stateless & no tools.
+    server.push(openai_sse_text(&["Granica wynosi ", "0."], 100, 10));
+    let prep_oai = chat
+        .prepare_target(
+            conv,
+            &openai_target,
+            "Policz granicę.".into(),
+            vec![],
+            &[],
+            500,
+        )
+        .unwrap();
+    let reserved_oai = prep_oai.manifest().reserved_microusd;
+    assert!(reserved_oai > 300); // conservative debit for 500 output cap
+    let appr_oai = chat.approve(&prep_oai).unwrap();
+    let att_oai = chat
+        .send(&prep_oai, Mode::Manual { approval: appr_oai })
+        .unwrap();
+    assert_eq!(att_oai.status, Status::Complete);
+    assert_eq!(att_oai.response, "Granica wynosi 0.");
+    // Reported usage: 100 * $2/1M + 10 * $10/1M = 200 + 100 = 300 microUSD -> surplus refunded.
+    assert_eq!(att_oai.released_microusd, reserved_oai - 300);
+    let captured = server.take_requests().pop().unwrap();
+    assert!(captured.headers.contains(SYNTHETIC_OPENAI_KEY));
+    let json: Value = serde_json::from_str(&captured.body).unwrap();
+    assert_eq!(json["store"], false);
+    assert!(json.get("tools").is_none());
+    assert_eq!(json["stream"], true);
+
+    // 2. Switch to Anthropic in the SAME conversation carrying local history from turn 1.
+    server.push(anthropic_sse_text(
+        &["Potwierdzam, ", "granica = 0."],
+        120,
+        20,
+        "end_turn",
+    ));
+    let prep_ant = chat
+        .prepare_target(
+            conv,
+            &anthropic_target,
+            "Sprawdź odpowiedź.".into(),
+            vec![],
+            &[att_oai.id],
+            500,
+        )
+        .unwrap();
+    assert_eq!(prep_ant.manifest().history().len(), 1);
+    let reserved_ant = prep_ant.manifest().reserved_microusd;
+    let appr_ant = chat.approve(&prep_ant).unwrap();
+    let att_ant = chat
+        .send(&prep_ant, Mode::Manual { approval: appr_ant })
+        .unwrap();
+    assert_eq!(att_ant.status, Status::Complete);
+    assert_eq!(att_ant.response, "Potwierdzam, granica = 0.");
+    // Reported usage: 120 * $2/1M + 20 * $10/1M = 240 + 200 = 440 microUSD.
+    assert_eq!(att_ant.released_microusd, reserved_ant - 440);
+    let captured = server.take_requests().pop().unwrap();
+    assert!(captured.headers.contains(SYNTHETIC_ANTHROPIC_KEY));
+    assert!(captured.headers.contains("anthropic-version: 2023-06-01"));
+    let json: Value = serde_json::from_str(&captured.body).unwrap();
+    assert!(json.get("tools").is_none());
+    assert_eq!(json["messages"].as_array().unwrap().len(), 3); // prior user, prior assistant, new user
+
+    // 3. OCR on both OpenAI and Anthropic: exact authorized image bytes transmitted in base64,
+    // author mistakes & illegible spans preserved, review -> approve -> export .tex works.
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+    let ocr_json = ocr_json_payload();
+
+    for (tgt, sse) in [
+        (&openai_target, openai_sse_text(&[&ocr_json], 1000, 80)),
+        (
+            &anthropic_target,
+            anthropic_sse_text(&[&ocr_json], 1000, 80, "end_turn"),
+        ),
+    ] {
+        server.push(sse);
+        let prep_ocr = chat
+            .prepare_ocr_target(conv, tgt, image.clone(), 600)
+            .unwrap();
+        let appr_ocr = chat.approve_ocr(&prep_ocr).unwrap();
+        let outcome = chat.send_ocr(&prep_ocr, appr_ocr).unwrap();
+        assert_eq!(outcome.attempt.status, Status::Complete);
+        let draft = outcome.draft.expect("valid OCR draft");
+        assert_eq!(draft.origin().provider_id, tgt.provider);
+        assert_eq!(draft.origin().recipient_id, tgt.recipient);
+        assert_eq!(draft.origin().model_id, tgt.model);
+        assert_eq!(draft.origin().image_sha256, image.sha256());
+        assert!(matches!(
+            draft.transcript().blocks.as_slice(),
+            [Block::Text(_), Block::Math(m), Block::Illegible(_)] if m == r"\frac{1}{\frac{1}{2}}=3"
+        ));
+
+        let mut review = OcrReview::from_draft(draft);
+        review.approve().unwrap();
+        let tex = review.export_tex().unwrap();
+        assert!(tex.contains(r"\frac{1}{\frac{1}{2}}=3"));
+
+        // Verify the exact bytes encoded in the HTTP request match the authorized image SHA-256.
+        let req = server.take_requests().pop().unwrap();
+        let parsed: Value = serde_json::from_str(&req.body).unwrap();
+        let sent_b64 = if tgt.provider == openai::PROVIDER_ID {
+            let url = parsed["input"][0]["content"][0]["image_url"]
+                .as_str()
+                .unwrap();
+            url.strip_prefix("data:image/png;base64,").unwrap()
+        } else {
+            parsed["messages"][0]["content"][0]["source"]["data"]
+                .as_str()
+                .unwrap()
+        };
+        let decoded = BASE64.decode(sent_b64).unwrap();
+        let sent_hash = crate::storage::hex_digest(&Sha256::digest(&decoded));
+        assert_eq!(sent_hash, image.sha256());
+    }
+
+    // 4. Local deterministic provider still works inside the same registry without credentials.
+    let local_target = target("deterministic", "local-test-fixture", TEXT_MODEL_ID);
+    let prep_local = chat
+        .prepare_target(conv, &local_target, "Lokalnie.".into(), vec![], &[], 200)
+        .unwrap();
+    let appr_local = chat.approve(&prep_local).unwrap();
+    assert_eq!(
+        chat.send(
+            &prep_local,
+            Mode::Manual {
+                approval: appr_local
+            }
+        )
+        .unwrap()
+        .status,
+        Status::Complete
+    );
+
+    // 5. Neither API key ever appears in SQLite or profile files.
+    for key in [SYNTHETIC_OPENAI_KEY, SYNTHETIC_ANTHROPIC_KEY] {
+        let sqlite_bytes = std::fs::read(root.join("profile.sqlite3")).unwrap();
+        assert!(
+            !sqlite_bytes
+                .windows(key.len())
+                .any(|window| window == key.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn remote_adapters_enforce_errors_no_retries_no_redirects_cancel_and_manual_key_rotation() {
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        build_registry(&server),
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        500_000,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+    let oai = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6-luna");
+    let ant = target(
+        anthropic::PROVIDER_ID,
+        anthropic::RECIPIENT_ID,
+        "claude-haiku-5-5",
+    );
+
+    // 1. Pre-start cancellation hits the network ZERO times and releases full reservation.
+    let pre_cancel = chat
+        .prepare_target(conv, &oai, "Anuluj przed HTTP.".into(), vec![], &[], 200)
+        .unwrap();
+    let appr = chat.approve(&pre_cancel).unwrap();
+    chat.cancel(&pre_cancel).unwrap();
+    assert!(matches!(
+        chat.send(&pre_cancel, Mode::Manual { approval: appr }),
+        Err(Failure::Cancelled)
+    ));
+    assert_eq!(server.hits(), 0);
+
+    // 2. Manual approval is invalidated if the API key is rotated before send (zero HTTP hits).
+    let rot_prep = chat
+        .prepare_target(conv, &oai, "Rotacja po zgodzie.".into(), vec![], &[], 200)
+        .unwrap();
+    let rot_appr = chat.approve(&rot_prep).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(store.0.set(
+        &CredentialScope::new(openai::PROVIDER_ID, openai::RECIPIENT_ID).unwrap(),
+        ApiKey::new("mn-test-openai-rotated-002".into()).unwrap(),
+    ))
+    .unwrap();
+    assert!(matches!(
+        chat.send(&rot_prep, Mode::Manual { approval: rot_appr }),
+        Err(Failure::Unapproved)
+    ));
+    assert_eq!(server.hits(), 0);
+
+    // 3. HTTP error mapping, zero hidden retries, redirect blocked, reservation NOT released on failure.
+    let error_cases = [
+        (
+            &oai,
+            ScriptedResponse::Raw {
+                status_line: "HTTP/1.1 401 Unauthorized",
+                extra_headers: "",
+                body: r#"{"error":{"message":"bad key"}}"#.into(),
+            },
+            "authentication",
+        ),
+        (
+            &oai,
+            ScriptedResponse::Raw {
+                status_line: "HTTP/1.1 429 Too Many Requests",
+                extra_headers: "Retry-After: 7\r\n",
+                body: r#"{"error":{"message":"slow down"}}"#.into(),
+            },
+            "rate_limited",
+        ),
+        (
+            &oai,
+            ScriptedResponse::Raw {
+                status_line: "HTTP/1.1 302 Found",
+                extra_headers: "Location: https://evil.example.test/steal\r\n",
+                body: String::new(),
+            },
+            "transport",
+        ),
+        (
+            &ant,
+            ScriptedResponse::Raw {
+                status_line: "HTTP/1.1 400 Bad Request",
+                extra_headers: "",
+                body: r#"{"error":{"message":"prompt is too long"}}"#.into(),
+            },
+            "context_limit",
+        ),
+        (
+            &ant,
+            anthropic_sse_text(&[], 50, 0, "refusal"),
+            "refused",
+        ),
+        (
+            &oai,
+            ScriptedResponse::ChunkedSse {
+                chunks: vec![(
+                    Duration::ZERO,
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Część \"}\n\n"
+                        .into(),
+                )],
+                drop_midstream: true,
+            },
+            "incomplete_response",
+        ),
+    ];
+
+    let mut expected_hits = 0usize;
+    for (tgt, scripted, expected_code) in error_cases {
+        server.push(scripted);
+        expected_hits += 1;
+        let prep = chat
+            .prepare_target(
+                conv,
+                tgt,
+                format!("Test {expected_code}."),
+                vec![],
+                &[],
+                200,
+            )
+            .unwrap();
+        let appr = chat.approve(&prep).unwrap();
+        let att = chat.send(&prep, Mode::Manual { approval: appr }).unwrap();
+        assert_eq!(att.status, Status::Failed);
+        assert_eq!(att.failure.as_deref(), Some(expected_code));
+        assert_eq!(att.released_microusd, 0); // uncertain/failed attempt never refunds reservation
+        assert_eq!(server.hits(), expected_hits); // zero hidden retries
+    }
+
+    // 4. Mid-stream cancellation stops SSE promptly, keeps partial text and keeps reservation.
+    server.push(ScriptedResponse::ChunkedSse {
+        chunks: vec![
+            (
+                Duration::ZERO,
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Pierwsza \"}\n\n"
+                    .into(),
+            ),
+            (
+                Duration::from_secs(5),
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Spóźniona\"}\n\n"
+                    .into(),
+            ),
+        ],
+        drop_midstream: false,
+    });
+    let slow = chat
+        .prepare_target(conv, &oai, "Powolny strumień.".into(), vec![], &[], 200)
+        .unwrap();
+    let slow_appr = chat.approve(&slow).unwrap();
+    let cancel_result = thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            chat.send(
+                &slow,
+                Mode::Manual {
+                    approval: slow_appr,
+                },
+            )
+        });
+        thread::sleep(Duration::from_millis(120));
+        chat.cancel(&slow).unwrap();
+        sender.join().unwrap()
+    })
+    .unwrap();
+    assert_eq!(cancel_result.status, Status::Cancelled);
+    assert_eq!(cancel_result.response, "Pierwsza ");
+    assert_eq!(cancel_result.released_microusd, 0);
+
+    // 5. Locked credential store blocks before hitting HTTP.
+    let hits_before = server.hits();
+    store.0.fail_with(Some(CredentialError::Locked));
+    let locked_prep = chat
+        .prepare_target(conv, &ant, "Zablokowany magazyn.".into(), vec![], &[], 200)
+        .unwrap();
+    assert!(matches!(
+        chat.approve(&locked_prep),
+        Err(Failure::Credential(CredentialError::Locked))
+    ));
+    assert_eq!(server.hits(), hits_before);
+
+    // 6. Conversation consent rejects switching from OpenAI to Anthropic.
+    store.0.fail_with(None);
+    let consent = chat
+        .allow_conversation(Consent {
+            conversation: conv,
+            target: oai.clone(),
+            sources: vec![],
+            per_attempt_microusd: 50_000,
+            total_microusd: 100_000,
+        })
+        .unwrap();
+    let ant_prep = chat
+        .prepare_target(conv, &ant, "Zmiana dostawcy.".into(), vec![], &[], 200)
+        .unwrap();
+    assert!(matches!(
+        chat.send(&ant_prep, Mode::Conversation { consent }),
+        Err(Failure::Unapproved)
+    ));
+    assert_eq!(server.hits(), hits_before);
+}
+
+#[test]
+fn production_endpoints_require_https_and_exact_recipient_host() {
+    let provider = OpenAiProvider::new();
+    assert_eq!(provider.models().len(), 4);
+    let ant = AnthropicProvider::new();
+    assert_eq!(ant.models().len(), 3);
+    assert!(
+        super::http_stream::validate_endpoint(
+            openai::DEFAULT_ENDPOINT,
+            openai::RECIPIENT_ID,
+            false
+        )
+        .is_ok()
+    );
+    assert!(
+        super::http_stream::validate_endpoint(
+            anthropic::DEFAULT_ENDPOINT,
+            anthropic::RECIPIENT_ID,
+            false
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        super::http_stream::validate_endpoint(
+            "http://api.openai.com/v1/responses",
+            openai::RECIPIENT_ID,
+            false
+        ),
+        Err(ProviderError::InvalidRequest)
+    );
+    assert_eq!(
+        super::http_stream::validate_endpoint(
+            "https://evil.example.com/v1/responses",
+            openai::RECIPIENT_ID,
+            false
+        ),
+        Err(ProviderError::InvalidRequest)
+    );
+}

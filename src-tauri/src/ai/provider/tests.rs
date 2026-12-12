@@ -514,7 +514,7 @@ fn image_validator_enforces_full_jpeg_progressive_and_png_crc_idat_and_sanitizat
         Err(ImageError::InvalidMedia)
     );
 
-    // R02: PNG with corrupted CRC-32 must be rejected.
+    // R02: PNG with corrupted CRC-32 (IHDR, trailing IDAT and final IEND) must be rejected.
     let mut bad_crc_png = PL_03.to_vec();
     bad_crc_png[29] ^= 0x01; // flip 1 bit in IHDR CRC
     assert_eq!(
@@ -523,6 +523,28 @@ fn image_validator_enforces_full_jpeg_progressive_and_png_crc_idat_and_sanitizat
     );
     assert_eq!(
         Image::prepare_from_untrusted(ImageMediaType::Png, &bad_crc_png),
+        Err(ImageError::InvalidMedia)
+    );
+    let mut bad_idat_crc = PL_03.to_vec();
+    let last_idat_crc = bad_idat_crc.len() - 13; // last byte of final IDAT CRC right before IEND
+    bad_idat_crc[last_idat_crc] ^= 0x80;
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, bad_idat_crc.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Png, &bad_idat_crc),
+        Err(ImageError::InvalidMedia)
+    );
+    let mut bad_iend_crc = PL_03.to_vec();
+    let last_idx = bad_iend_crc.len() - 1; // last byte of IEND CRC
+    bad_iend_crc[last_idx] ^= 0x01;
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, bad_iend_crc.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Png, &bad_iend_crc),
         Err(ImageError::InvalidMedia)
     );
 

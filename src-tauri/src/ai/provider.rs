@@ -3,6 +3,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use tokio::sync::Notify;
+
 use super::ocr::{self, OcrDraft};
 pub use super::ocr::{Image, ImageMediaType};
 use super::secrets::Credential;
@@ -29,6 +31,35 @@ pub struct ImageLimits {
     pub media_types: Vec<ImageMediaType>,
 }
 
+/// Token and image pricing rates in micro-USD per 1,000,000 units
+/// (e.g. $2.00 / 1M tokens = 2_000_000).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pricing {
+    pub input_microusd_per_million: u64,
+    pub output_microusd_per_million: u64,
+    pub image_microusd_per_million: u64,
+}
+
+impl Pricing {
+    /// Calculates estimated or reported cost in micro-USD, rounding up conservatively.
+    pub fn cost_microusd(self, input_tokens: u32, output_tokens: u32, image_units: u32) -> u64 {
+        let input = u128::from(input_tokens) * u128::from(self.input_microusd_per_million);
+        let output = u128::from(output_tokens) * u128::from(self.output_microusd_per_million);
+        let image = u128::from(image_units) * u128::from(self.image_microusd_per_million);
+        let total = input.saturating_add(output).saturating_add(image);
+        total.div_ceil(1_000_000).min(u128::from(u64::MAX)) as u64
+    }
+
+    /// Conservative reservation debit (base estimate + 20% tokenization headroom, rounded up).
+    pub fn conservative_debit(self, input_tokens: u32, output_cap: u32, image_units: u32) -> u64 {
+        let base = self.cost_microusd(input_tokens, output_cap, image_units);
+        u128::from(base)
+            .saturating_mul(12)
+            .div_ceil(10)
+            .min(u128::from(u64::MAX)) as u64
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSpec {
     pub provider_id: String,
@@ -40,6 +71,7 @@ pub struct ModelSpec {
     pub output_limit: u32,
     pub image_limits: Option<ImageLimits>,
     pub price_version: Option<String>,
+    pub pricing: Option<Pricing>,
     /// The adapter needs the user's key for `(provider_id, recipient_id)` from the system store.
     pub requires_credential: bool,
 }
@@ -282,18 +314,33 @@ impl fmt::Debug for Event {
 }
 
 #[derive(Default)]
-pub struct Cancellation(AtomicBool);
+pub struct Cancellation {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
 
 impl Cancellation {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::Acquire)
     }
 
-    fn check(&self) -> Result<(), ProviderError> {
+    pub(super) async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+
+    pub(super) fn check(&self) -> Result<(), ProviderError> {
         if self.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -307,6 +354,29 @@ pub trait Provider: Send + Sync {
     /// Local preflight, without credentials or network calls.
     fn estimate(&self, request: &Request) -> Result<Estimate, ProviderError>;
 
+    /// Computes final reported cost in micro-USD for a completed attempt when
+    /// the provider reported authoritative final token counts and pricing is
+    /// known. Returning `None` keeps the full conservative reservation.
+    fn settle_usage(
+        &self,
+        provider_id: &str,
+        recipient_id: &str,
+        model_id: &str,
+        usage: &Usage,
+    ) -> Option<u64> {
+        if !usage.final_report {
+            return None;
+        }
+        let (input, output) = (usage.input_tokens?, usage.output_tokens?);
+        let model = self.models().iter().find(|model| {
+            model.provider_id == provider_id
+                && model.recipient_id == recipient_id
+                && model.model_id == model_id
+        })?;
+        let pricing = model.pricing?;
+        Some(pricing.cost_microusd(input, output, usage.image_units.unwrap_or(0)))
+    }
+
     /// Runs on the native job worker. Emits exactly one terminal event and never retries.
     /// Apply a structured draft only after receiving successful completion.
     fn generate(
@@ -315,6 +385,212 @@ pub trait Provider: Send + Sync {
         cancel: &Cancellation,
         emit: &mut dyn FnMut(Event),
     );
+}
+
+/// Multi-provider catalog routing every operation by full `(provider, recipient, model)` target.
+pub struct ProviderRegistry {
+    providers: Vec<Box<dyn Provider>>,
+    models: Vec<ModelSpec>,
+}
+
+impl ProviderRegistry {
+    pub fn new(providers: Vec<Box<dyn Provider>>) -> Result<Self, ProviderError> {
+        let mut models = Vec::new();
+        for provider in &providers {
+            for spec in provider.models() {
+                let duplicate = models.iter().any(|existing: &ModelSpec| {
+                    existing.provider_id == spec.provider_id
+                        && existing.recipient_id == spec.recipient_id
+                        && existing.model_id == spec.model_id
+                });
+                if duplicate {
+                    return Err(ProviderError::InvalidRequest);
+                }
+                models.push(spec.clone());
+            }
+        }
+        Ok(Self { providers, models })
+    }
+
+    fn route(
+        &self,
+        provider_id: &str,
+        recipient_id: &str,
+        model_id: &str,
+    ) -> Option<&dyn Provider> {
+        self.providers
+            .iter()
+            .find(|provider| {
+                provider.models().iter().any(|spec| {
+                    spec.provider_id == provider_id
+                        && spec.recipient_id == recipient_id
+                        && spec.model_id == model_id
+                })
+            })
+            .map(Box::as_ref)
+    }
+}
+
+impl Provider for ProviderRegistry {
+    fn models(&self) -> &[ModelSpec] {
+        &self.models
+    }
+
+    fn estimate(&self, request: &Request) -> Result<Estimate, ProviderError> {
+        let provider = self
+            .route(
+                &request.provider_id,
+                &request.recipient_id,
+                &request.model_id,
+            )
+            .ok_or(ProviderError::UnknownModel)?;
+        provider.estimate(request)
+    }
+
+    fn settle_usage(
+        &self,
+        provider_id: &str,
+        recipient_id: &str,
+        model_id: &str,
+        usage: &Usage,
+    ) -> Option<u64> {
+        self.route(provider_id, recipient_id, model_id)?
+            .settle_usage(provider_id, recipient_id, model_id, usage)
+    }
+
+    fn generate(
+        &self,
+        request: &AuthorizedRequest,
+        cancel: &Cancellation,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let inner = request.as_request();
+        let Some(provider) = self.route(&inner.provider_id, &inner.recipient_id, &inner.model_id)
+        else {
+            emit(Event::Failed(ProviderError::UnknownModel));
+            return;
+        };
+        provider.generate(request, cancel, emit);
+    }
+}
+
+/// Shared local preflight validation and conservative token/cost estimation used
+/// by remote adapters before any network or credential access.
+pub(super) fn estimate_with_pricing(
+    models: &[ModelSpec],
+    request: &Request,
+) -> Result<Estimate, ProviderError> {
+    let model = models
+        .iter()
+        .find(|spec| {
+            spec.provider_id == request.provider_id
+                && spec.recipient_id == request.recipient_id
+                && spec.model_id == request.model_id
+        })
+        .ok_or(ProviderError::UnknownModel)?;
+    if request.attempt_id.is_empty() || request.output_cap == 0 {
+        return Err(ProviderError::InvalidRequest);
+    }
+    if request.output_cap > model.output_limit {
+        return Err(ProviderError::ContextLimit);
+    }
+
+    // Conservative UTF-8 byte-to-token approximation (~2.5 bytes/token for Polish + LaTeX)
+    // plus framing allowance so preflight never under-estimates input context.
+    let bytes_to_tokens = |len: usize| -> u32 { (len.div_ceil(2)).min(u32::MAX as usize) as u32 };
+    let mut input_tokens =
+        bytes_to_tokens(request.system_policy().instructions().len()).saturating_add(64);
+    let mut images = Vec::new();
+    match &request.input {
+        Input::Explain {
+            question,
+            history,
+            evidence,
+        } => {
+            if question.trim().is_empty() {
+                return Err(ProviderError::InvalidRequest);
+            }
+            input_tokens = input_tokens.saturating_add(bytes_to_tokens(question.len()));
+            for turn in history {
+                input_tokens = input_tokens
+                    .saturating_add(bytes_to_tokens(turn.text.len()))
+                    .saturating_add(16);
+            }
+            for source in evidence {
+                input_tokens = input_tokens
+                    .saturating_add(bytes_to_tokens(source.key.len()))
+                    .saturating_add(16);
+                match &source.content {
+                    EvidenceContent::Text(text) => {
+                        input_tokens = input_tokens.saturating_add(bytes_to_tokens(text.len()));
+                    }
+                    EvidenceContent::Image(image) => images.push(image),
+                }
+            }
+        }
+        Input::Transcribe { image } => {
+            input_tokens = input_tokens
+                .saturating_add(bytes_to_tokens(ocr::SCHEMA_VERSION.len()))
+                .saturating_add(128);
+            images.push(image);
+        }
+    }
+
+    let image_units = if images.is_empty() {
+        None
+    } else {
+        let limits = model
+            .image_limits
+            .as_ref()
+            .ok_or(ProviderError::UnsupportedImage)?;
+        if images.len() > limits.max_images {
+            return Err(ProviderError::ImageLimit);
+        }
+        let mut units: u32 = 0;
+        for image in images {
+            let (width, height) = image.dimensions();
+            if !limits.media_types.contains(&image.media_type()) {
+                return Err(ProviderError::UnsupportedImage);
+            }
+            if image.bytes().len() > limits.max_bytes
+                || width > limits.max_edge
+                || height > limits.max_edge
+                || u64::from(width) * u64::from(height) > limits.max_pixels
+            {
+                return Err(ProviderError::ImageLimit);
+            }
+            units = units.saturating_add(width.div_ceil(28).saturating_mul(height.div_ceil(28)));
+        }
+        input_tokens = input_tokens.saturating_add(units);
+        Some(units)
+    };
+
+    if input_tokens > model.input_window {
+        return Err(ProviderError::ContextLimit);
+    }
+
+    let (cost_estimate, budget_debit, currency) = match model.pricing {
+        Some(pricing) => (
+            Some(pricing.cost_microusd(input_tokens, request.output_cap, image_units.unwrap_or(0))),
+            Some(pricing.conservative_debit(
+                input_tokens,
+                request.output_cap,
+                image_units.unwrap_or(0),
+            )),
+            Some("USD".to_owned()),
+        ),
+        None => (None, None, None),
+    };
+
+    Ok(Estimate {
+        input_tokens,
+        output_cap: request.output_cap,
+        image_units,
+        cost_estimate,
+        budget_debit,
+        currency,
+        price_version: model.price_version.clone(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +629,7 @@ impl DeterministicProvider {
             output_limit: 2_000,
             image_limits: None,
             price_version: Some("scripted-cost-v1".into()),
+            pricing: None,
             requires_credential: false,
         };
         let mut keyed = text.clone();
