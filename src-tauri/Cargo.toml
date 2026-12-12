@@ -28,10 +28,14 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["backup"
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "time"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+secret-service = { version = "=6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+tokio = { version = "1", features = ["net"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

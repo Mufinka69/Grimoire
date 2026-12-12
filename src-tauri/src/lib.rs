@@ -1,3 +1,4 @@
+pub mod ai;
 mod job_commands;
 mod jobs;
 mod latex;

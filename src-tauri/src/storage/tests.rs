@@ -327,3 +327,72 @@ fn reader_migration_copies_one_verified_object_for_two_documents_before_upgradin
         bytes
     );
 }
+
+#[test]
+fn ai_migration_preserves_v7_reader_position_and_pdf_backup() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..4].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let bytes = b"%PDF-1.0\nsynthetic v7 fixture";
+    let hash = hex_digest(&Sha256::digest(bytes));
+    fs::write(root.join("objects").join(&hash), bytes).unwrap();
+    let document = "91a96841-8ce7-4231-ae8a-b2b9f1c98a24";
+    before
+        .execute(
+            "INSERT INTO assets (hash,mime,bytes) VALUES (?1,'application/pdf',?2)",
+            params![hash, bytes.len() as i64],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO documents (id,asset_hash,title) VALUES (?1,?2,'Książka v7')",
+            params![document, hash],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO pdf_positions (document_id, page, zoom, rotation) VALUES (?1, 7, 125, 90)",
+            [document],
+        )
+        .unwrap();
+    drop(before);
+
+    let profile = Profile::open(&root).unwrap();
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), 5);
+    let backup_dir = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&backup), 4);
+    assert_eq!(
+        fs::read(backup_dir.join("objects").join(&hash)).unwrap(),
+        bytes
+    );
+    for reader in [&*writer, &backup] {
+        let position: (u32, u32, u32) = reader
+            .query_row(
+                "SELECT page, zoom, rotation FROM pdf_positions WHERE document_id = ?1",
+                [document],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(position, (7, 125, 90));
+    }
+}
