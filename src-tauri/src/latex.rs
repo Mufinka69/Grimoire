@@ -195,7 +195,7 @@ fn uuid(raw: &str) -> Result<Uuid, Error> {
     Ok(id)
 }
 
-fn standalone(source: &str) -> String {
+pub(crate) fn standalone(source: &str) -> String {
     let visible: String = source
         .lines()
         .map(|line| {

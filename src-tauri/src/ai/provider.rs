@@ -34,6 +34,7 @@ pub struct ModelSpec {
     pub provider_id: String,
     pub recipient_id: String,
     pub model_id: String,
+    pub model_version: Option<String>,
     pub execution: Execution,
     pub input_window: u32,
     pub output_limit: u32,
@@ -171,6 +172,7 @@ pub struct AuthorizedRequest {
 }
 
 impl AuthorizedRequest {
+    #[cfg(test)]
     pub(super) fn new(request: Request) -> Self {
         Self {
             request,
@@ -345,6 +347,7 @@ impl DeterministicProvider {
             provider_id: PROVIDER_ID.into(),
             recipient_id: RECIPIENT_ID.into(),
             model_id: TEXT_MODEL_ID.into(),
+            model_version: Some("1".into()),
             execution: Execution::Local,
             input_window: 8_000,
             output_limit: 2_000,

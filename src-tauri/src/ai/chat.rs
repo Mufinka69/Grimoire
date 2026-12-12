@@ -7,10 +7,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::context::{self, Prepared, SourceRange, Target};
+use super::context::{self, OcrManifest, Prepared, PreparedOcr, SourceRange, Target};
+use super::ocr::{self, Image, OcrDraft};
 use super::provider::{
-    AuthorizedRequest, Cancellation, DeterministicProvider, Event, Execution, ModelSpec, Provider,
-    ProviderError, StopReason,
+    AuthorizedRequest, Cancellation, DeterministicProvider, Event, Execution, Input, ModelSpec,
+    Provider, ProviderError, Request, StopReason,
 };
 use super::secrets::{Credential, CredentialError, CredentialGate, CredentialScope};
 
@@ -115,6 +116,11 @@ pub struct Attempt {
     pub failure: Option<String>,
 }
 
+pub struct OcrAttempt {
+    pub attempt: Attempt,
+    pub draft: Option<OcrDraft>,
+}
+
 struct Approval {
     conversation: Uuid,
     hash: String,
@@ -146,19 +152,29 @@ struct Authorization {
 ///
 /// Lock order: `gate`, then `db`. The ledger in SQLite is the durable record of
 /// every approved budget and reservation; the in-memory gate serializes them.
-pub struct Chat<'db> {
+pub struct Chat<'db, P: Provider = DeterministicProvider> {
     db: &'db Mutex<Connection>,
-    provider: DeterministicProvider,
+    provider: P,
     credentials: Option<Arc<dyn CredentialGate>>,
     session: Uuid,
     gate: Mutex<Gate>,
 }
 
-impl<'db> Chat<'db> {
+impl<'db> Chat<'db, DeterministicProvider> {
     /// Opens a budget session. Its limit is recorded before any reservation.
     pub fn new(
         db: &'db Mutex<Connection>,
         provider: DeterministicProvider,
+        budget_microusd: u64,
+    ) -> Result<Self, Failure> {
+        Self::open(db, provider, budget_microusd)
+    }
+}
+
+impl<'db, P: Provider> Chat<'db, P> {
+    fn open(
+        db: &'db Mutex<Connection>,
+        provider: P,
         budget_microusd: u64,
     ) -> Result<Self, Failure> {
         let session = Uuid::new_v4();
@@ -178,6 +194,15 @@ impl<'db> Chat<'db> {
                 active: HashMap::new(),
             }),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_provider(
+        db: &'db Mutex<Connection>,
+        provider: P,
+        budget_microusd: u64,
+    ) -> Result<Self, Failure> {
+        Self::open(db, provider, budget_microusd)
     }
 
     #[allow(dead_code, reason = "wired with the chat commands of T26")]
@@ -264,21 +289,148 @@ impl<'db> Chat<'db> {
         manifest.seal(self.session)
     }
 
-    pub fn approve(&self, prepared: &Prepared) -> Result<Uuid, Failure> {
-        self.check_session(prepared)?;
+    /// Prepares an OCR attempt bound to exact image bytes. Raw image bytes stay
+    /// in memory and are never stored in `ai_attempts`; only the SHA-256 and
+    /// dimensions are recorded in the manifest.
+    pub fn prepare_ocr(
+        &self,
+        conversation: Uuid,
+        model_id: &str,
+        image: Image,
+        output_cap: u32,
+    ) -> Result<PreparedOcr, Failure> {
+        if output_cap == 0 || output_cap > 2_000 {
+            return Err(Failure::InvalidInput);
+        }
+        let model = self
+            .provider
+            .models()
+            .iter()
+            .find(|model| model.model_id == model_id && model.execution == Execution::Local)
+            .ok_or(Failure::InvalidInput)?;
+        {
+            let db = self.db.lock().map_err(|_| Failure::Storage)?;
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = ?1)",
+                [conversation.to_string()],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(Failure::NotFound);
+            }
+        }
+        let attempt = Uuid::new_v4();
+        let target = Target {
+            provider: model.provider_id.clone(),
+            recipient: model.recipient_id.clone(),
+            model: model.model_id.clone(),
+        };
+        let request = Request {
+            attempt_id: attempt.to_string(),
+            provider_id: target.provider.clone(),
+            recipient_id: target.recipient.clone(),
+            model_id: target.model.clone(),
+            output_cap,
+            input: Input::Transcribe {
+                image: image.clone(),
+            },
+        };
+        let estimate = self
+            .provider
+            .estimate(&request)
+            .map_err(Failure::Provider)?;
+        if estimate.currency.as_deref() != Some("USD") {
+            return Err(Failure::Budget);
+        }
+        let reserved_microusd = estimate.budget_debit.ok_or(Failure::Budget)?;
+        to_sql(reserved_microusd).map_err(|_| Failure::Budget)?;
+        let (width, height) = image.dimensions();
+        let manifest = OcrManifest {
+            attempt,
+            conversation,
+            target,
+            policy_version: request.system_policy().version().into(),
+            schema_version: ocr::SCHEMA_VERSION.into(),
+            image_sha256: image.sha256().to_owned(),
+            media_type: image.media_type().as_str().into(),
+            width,
+            height,
+            byte_length: image.bytes().len(),
+            output_cap,
+            input_tokens_estimate: estimate.input_tokens,
+            image_units_estimate: estimate.image_units,
+            cost_estimate_microusd: estimate.cost_estimate,
+            reserved_microusd,
+            price_version: estimate.price_version,
+        };
+        manifest.seal(self.session, image)
+    }
+
+    /// OCR always requires explicit one-shot manual approval (O02).
+    pub fn approve_ocr(&self, prepared: &PreparedOcr) -> Result<Uuid, Failure> {
+        self.approve_hash(
+            prepared.session,
+            &prepared.cancel,
+            prepared.manifest.attempt,
+            prepared.manifest.conversation,
+            &prepared.hash,
+        )
+    }
+
+    pub fn cancel_ocr(&self, prepared: &PreparedOcr) -> Result<(), Failure> {
+        if prepared.session != self.session {
+            return Err(Failure::Unapproved);
+        }
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-        if prepared.cancel.is_cancelled() {
+        prepared.cancel.cancel();
+        gate.manual
+            .retain(|_, approval| approval.hash != prepared.hash);
+        Ok(())
+    }
+
+    /// Dispatches an OCR attempt under manual approval only (O02). Conversation
+    /// consent never covers images or OCR.
+    pub fn send_ocr(&self, prepared: &PreparedOcr, approval: Uuid) -> Result<OcrAttempt, Failure> {
+        self.precheck_ocr(prepared, approval)?;
+        let credential = self.credential_for(&prepared.manifest.target)?;
+        let cancel = self.admit_ocr(prepared, approval, credential.as_ref())?;
+        self.execute_ocr(prepared, &cancel, credential)
+    }
+
+    pub fn approve(&self, prepared: &Prepared) -> Result<Uuid, Failure> {
+        self.approve_hash(
+            prepared.session,
+            &prepared.cancel,
+            prepared.manifest.attempt,
+            prepared.manifest.conversation,
+            &prepared.hash,
+        )
+    }
+
+    fn approve_hash(
+        &self,
+        session: Uuid,
+        cancel: &Cancellation,
+        attempt: Uuid,
+        conversation: Uuid,
+        hash: &str,
+    ) -> Result<Uuid, Failure> {
+        if session != self.session {
+            return Err(Failure::Unapproved);
+        }
+        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        if cancel.is_cancelled() {
             return Err(Failure::Cancelled);
         }
         if let Some((id, _)) = gate
             .manual
             .iter()
-            .find(|(_, approval)| approval.hash == prepared.hash)
+            .find(|(_, approval)| approval.hash == hash)
         {
             return Ok(*id);
         }
         let db = self.db.lock().map_err(|_| Failure::Storage)?;
-        if already_admitted(&db, prepared.manifest.attempt)? {
+        if already_admitted(&db, attempt)? {
             return Err(Failure::Duplicate);
         }
         if gate.manual.len() >= MAX_PENDING_APPROVALS {
@@ -288,8 +440,8 @@ impl<'db> Chat<'db> {
         gate.manual.insert(
             id,
             Approval {
-                conversation: prepared.manifest.conversation,
-                hash: prepared.hash.clone(),
+                conversation,
+                hash: hash.to_owned(),
             },
         );
         Ok(id)
@@ -447,8 +599,8 @@ impl<'db> Chat<'db> {
         if !self.model(target)?.requires_credential {
             return Ok(None);
         }
-        let scope =
-            CredentialScope::new(&target.provider, &target.recipient).map_err(Failure::Credential)?;
+        let scope = CredentialScope::new(&target.provider, &target.recipient)
+            .map_err(Failure::Credential)?;
         let gate = self
             .credentials
             .as_ref()
@@ -507,7 +659,7 @@ impl<'db> Chat<'db> {
             .optional()?;
         let (status, manifest, hash, reserved, released, response, usage, failure) =
             row.ok_or(Failure::NotFound)?;
-        let target = context::read_manifest(&manifest, &hash)?.target;
+        let target = context::read_target(&manifest, &hash)?;
         let usage = usage
             .map(|json| serde_json::from_str(&json))
             .transpose()
@@ -555,6 +707,24 @@ impl<'db> Chat<'db> {
         context::read_manifest(&json, &hash)
     }
 
+    pub fn approved_ocr_manifest(
+        &self,
+        conversation: Uuid,
+        attempt: Uuid,
+    ) -> Result<OcrManifest, Failure> {
+        let db = self.db.lock().map_err(|_| Failure::Storage)?;
+        let row: Option<(String, String)> = db.query_row(
+            "SELECT manifest, manifest_hash FROM ai_attempts WHERE id = ?1 AND conversation_id = ?2",
+            params![attempt.to_string(), conversation.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let (json, hash) = row.ok_or(Failure::NotFound)?;
+        if context::read_target(&json, &hash).is_err() {
+            return Err(Failure::Storage);
+        }
+        serde_json::from_str(&json).map_err(|_| Failure::Storage)
+    }
+
     pub fn authorization(
         &self,
         conversation: Uuid,
@@ -589,12 +759,166 @@ impl<'db> Chat<'db> {
         if prepared.cancel.is_cancelled() {
             return Err(Failure::Cancelled);
         }
+        {
+            let db = self.db.lock().map_err(|_| Failure::Storage)?;
+            if already_admitted(&db, prepared.manifest.attempt)? {
+                return Err(Failure::Duplicate);
+            }
+        }
         self.authorize(&gate, prepared, mode)?;
-        let db = self.db.lock().map_err(|_| Failure::Storage)?;
-        if already_admitted(&db, prepared.manifest.attempt)? {
-            return Err(Failure::Duplicate);
+        if prepared.manifest.reserved_microusd > gate.remaining {
+            return Err(Failure::Budget);
+        }
+        if gate.active.len() >= MAX_ACTIVE {
+            return Err(Failure::Busy);
         }
         Ok(())
+    }
+
+    fn precheck_ocr(&self, prepared: &PreparedOcr, approval: Uuid) -> Result<(), Failure> {
+        if prepared.session != self.session {
+            return Err(Failure::Unapproved);
+        }
+        let gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        if prepared.cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        {
+            let db = self.db.lock().map_err(|_| Failure::Storage)?;
+            if already_admitted(&db, prepared.manifest.attempt)? {
+                return Err(Failure::Duplicate);
+            }
+        }
+        if !gate
+            .manual
+            .get(&approval)
+            .is_some_and(|entry| entry.hash == prepared.hash)
+        {
+            return Err(Failure::Unapproved);
+        }
+        if prepared.manifest.reserved_microusd > gate.remaining {
+            return Err(Failure::Budget);
+        }
+        if gate.active.len() >= MAX_ACTIVE {
+            return Err(Failure::Busy);
+        }
+        Ok(())
+    }
+
+    fn admit_ocr(
+        &self,
+        prepared: &PreparedOcr,
+        approval: Uuid,
+        credential: Option<&Credential>,
+    ) -> Result<Arc<Cancellation>, Failure> {
+        if prepared.session != self.session {
+            return Err(Failure::Unapproved);
+        }
+        let manifest = &prepared.manifest;
+        if self.model(&manifest.target)?.requires_credential != credential.is_some() {
+            return Err(Failure::Credential(CredentialError::Missing));
+        }
+        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        if prepared.cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+        if already_admitted(&db, manifest.attempt)? {
+            return Err(Failure::Duplicate);
+        }
+        if !gate
+            .manual
+            .get(&approval)
+            .is_some_and(|entry| entry.hash == prepared.hash)
+        {
+            return Err(Failure::Unapproved);
+        }
+        if gate.active.len() >= MAX_ACTIVE {
+            return Err(Failure::Busy);
+        }
+        let debit = manifest.reserved_microusd;
+        let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
+        let proof = serde_json::json!({
+            "mode": "manual",
+            "id": approval,
+            "task": "transcribe",
+            "imageSha256": manifest.image_sha256,
+            "sessionId": self.session.to_string(),
+            "reservedMicrousd": debit,
+            "credentialRevision": credential.map(|c| c.revision().id().to_string()),
+        });
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, status, session_id, consent_id)
+             VALUES (?1, ?2, ?3, ?4, 'manual', ?5, ?6, 'running', ?7, NULL)",
+            params![
+                manifest.attempt.to_string(),
+                manifest.conversation.to_string(),
+                prepared.json,
+                prepared.hash,
+                proof.to_string(),
+                to_sql(debit)?,
+                self.session.to_string(),
+            ],
+        )?;
+        if tx.execute(
+            "UPDATE ai_sessions SET debited = debited + ?1
+             WHERE id = ?2 AND ended_at IS NULL AND budget - debited >= ?1",
+            params![to_sql(debit)?, self.session.to_string()],
+        )? != 1
+        {
+            return Err(Failure::Budget);
+        }
+        tx.commit()?;
+        gate.remaining = remaining;
+        gate.manual.retain(|_, entry| entry.hash != prepared.hash);
+        let cancel = Arc::clone(&prepared.cancel);
+        gate.active.insert(
+            manifest.attempt,
+            Active {
+                conversation: manifest.conversation,
+                cancel: Arc::clone(&cancel),
+                debit,
+                consent: None,
+                sources: Vec::new(),
+            },
+        );
+        Ok(cancel)
+    }
+
+    fn execute_ocr(
+        &self,
+        prepared: &PreparedOcr,
+        cancel: &Cancellation,
+        credential: Option<Credential>,
+    ) -> Result<OcrAttempt, Failure> {
+        let id = prepared.manifest.attempt;
+        let attempt_id = id.to_string();
+        let mut sink = OcrSink::new(self.db, &attempt_id, &prepared.manifest.image_sha256);
+        self.provider.generate(
+            &AuthorizedRequest::with_credential(prepared.to_request(), credential),
+            cancel,
+            &mut |event| {
+                if let Err(error) = sink.record(event) {
+                    sink.error = Some(error);
+                    cancel.cancel();
+                } else if sink.failure == Some("invalidStream") {
+                    cancel.cancel();
+                }
+            },
+        );
+        let result = sink.finish();
+        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        if let Some(active) = gate.active.remove(&id)
+            && matches!(result, Ok((true, _)))
+        {
+            gate.remaining += active.debit;
+        }
+        drop(gate);
+        let (_, draft) = result?;
+        let attempt = self.attempt(prepared.manifest.conversation, id)?;
+        Ok(OcrAttempt { attempt, draft })
     }
 
     fn authorize(
@@ -663,15 +987,15 @@ impl<'db> Chat<'db> {
         if prepared.cancel.is_cancelled() {
             return Err(Failure::Cancelled);
         }
+        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+        if already_admitted(&db, manifest.attempt)? {
+            return Err(Failure::Duplicate);
+        }
         let Authorization {
             approval,
             mut proof,
             consent,
         } = self.authorize(&gate, prepared, mode)?;
-        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
-        if already_admitted(&db, manifest.attempt)? {
-            return Err(Failure::Duplicate);
-        }
         if gate.active.len() >= MAX_ACTIVE {
             return Err(Failure::Busy);
         }
@@ -762,6 +1086,8 @@ impl<'db> Chat<'db> {
             &mut |event| {
                 if let Err(error) = sink.record(event) {
                     sink.error = Some(error);
+                    cancel.cancel();
+                } else if sink.failure == Some("invalidStream") {
                     cancel.cancel();
                 }
             },
@@ -934,6 +1260,150 @@ impl<'a> Sink<'a> {
         }
         tx.commit()?;
         Ok(released)
+    }
+}
+
+struct OcrSink<'a> {
+    db: &'a Mutex<Connection>,
+    attempt: &'a str,
+    expected_image_sha256: &'a str,
+    started: bool,
+    draft: Option<OcrDraft>,
+    status: Option<Status>,
+    failure: Option<&'static str>,
+    error: Option<Failure>,
+}
+
+impl<'a> OcrSink<'a> {
+    fn new(db: &'a Mutex<Connection>, attempt: &'a str, expected_image_sha256: &'a str) -> Self {
+        Self {
+            db,
+            attempt,
+            expected_image_sha256,
+            started: false,
+            draft: None,
+            status: None,
+            failure: None,
+            error: None,
+        }
+    }
+
+    fn record(&mut self, event: Event) -> Result<(), Failure> {
+        if self.status.is_some() || self.error.is_some() {
+            return Ok(());
+        }
+        match event {
+            Event::Started => self.started = true,
+            Event::OcrDraft(draft) => {
+                self.started = true;
+                if self.draft.is_some()
+                    || draft.origin().attempt_id != self.attempt
+                    || draft.origin().image_sha256 != self.expected_image_sha256
+                {
+                    self.draft = None;
+                    self.status = Some(Status::Failed);
+                    self.failure = Some("invalidStream");
+                    return Ok(());
+                }
+                self.draft = Some(draft);
+            }
+            Event::Usage(usage) => {
+                self.started = true;
+                let json = serde_json::json!({"inputTokens": usage.input_tokens,
+                    "outputTokens": usage.output_tokens, "imageUnits": usage.image_units, "final": usage.final_report});
+                self.db.lock().map_err(|_| Failure::Storage)?.execute(
+                    "UPDATE ai_attempts SET usage = ?1 WHERE id = ?2 AND status = 'running'",
+                    params![json.to_string(), self.attempt],
+                )?;
+            }
+            Event::Finished(reason) => {
+                self.status = Some(match reason {
+                    StopReason::Complete => Status::Complete,
+                    StopReason::OutputLimit => {
+                        self.draft = None;
+                        Status::Limited
+                    }
+                });
+            }
+            Event::Failed(error) => {
+                self.draft = None;
+                self.status = Some(Status::Failed);
+                self.failure = Some(error.code());
+            }
+            Event::Cancelled => {
+                self.draft = None;
+                self.status = Some(Status::Cancelled);
+            }
+            Event::TextDelta { .. } => {
+                self.draft = None;
+                self.status = Some(Status::Failed);
+                self.failure = Some("invalidStream");
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(bool, Option<OcrDraft>), Failure> {
+        if let Some(error) = self.error {
+            if let Ok(db) = self.db.lock() {
+                let _ = db.execute(
+                    "UPDATE ai_attempts SET status = 'interrupted', failure = 'storage'
+                     WHERE id = ?1 AND status = 'running'",
+                    [self.attempt],
+                );
+            }
+            return Err(error);
+        }
+        let mut status = self.status.unwrap_or(Status::Failed);
+        let mut failure = if self.status.is_none() {
+            Some("incompleteStream")
+        } else {
+            self.failure
+        };
+        let mut draft = if status == Status::Complete {
+            self.draft
+        } else {
+            None
+        };
+        if status == Status::Complete && draft.is_none() {
+            status = Status::Failed;
+            failure = Some("malformedResponse");
+        }
+        let rendered = draft
+            .as_ref()
+            .map(OcrDraft::render_latex)
+            .unwrap_or_default();
+        if rendered.len() > MAX_RESPONSE_BYTES {
+            draft = None;
+            status = Status::Failed;
+            failure = Some("invalidStream");
+        }
+        let response = if draft.is_some() {
+            rendered
+        } else {
+            String::new()
+        };
+        let release_reservation = status == Status::Cancelled && !self.started;
+        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            "UPDATE ai_attempts SET status = ?1, failure = ?2, response = ?3,
+             released = CASE WHEN ?4 THEN reserved ELSE released END
+             WHERE id = ?5 AND status = 'running'",
+            params![
+                status.as_str(),
+                failure,
+                response,
+                release_reservation,
+                self.attempt
+            ],
+        )?;
+        let released = release_reservation && changed == 1;
+        if released {
+            release(&tx, self.attempt)?;
+        }
+        tx.commit()?;
+        Ok((released, draft))
     }
 }
 

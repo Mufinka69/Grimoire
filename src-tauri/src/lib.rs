@@ -62,6 +62,7 @@ pub fn run() {
         .manage(jobs::Jobs::default())
         .manage(pdf_commands::PdfImports::default())
         .manage(latex::Compiler::default())
+        .manage(ai::secrets::SystemCredentialStore::default())
         .invoke_handler(tauri::generate_handler![
             library_commands::library_list,
             library_commands::library_list_folders,
@@ -96,6 +97,9 @@ pub fn run() {
             job_commands::job_start_demo,
             job_commands::job_attach,
             job_commands::job_cancel,
+            ai::secrets_commands::ai_credential_status,
+            ai::secrets_commands::ai_credential_set,
+            ai::secrets_commands::ai_credential_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");

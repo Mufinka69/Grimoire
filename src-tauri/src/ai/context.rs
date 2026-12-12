@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::chat::Failure;
+use super::ocr::Image;
 use super::provider::{
     Cancellation, Evidence, EvidenceContent, HistoryRole, HistoryTurn, Input, Request,
 };
@@ -26,6 +27,11 @@ pub enum Source {
         version: String,
         extraction: u32,
         page: u32,
+    },
+    PdfAnchor {
+        document: Uuid,
+        version: String,
+        anchor_id: Uuid,
     },
 }
 
@@ -57,12 +63,12 @@ pub struct EvidenceSlice {
     pub sha256: String,
 }
 
-#[derive(Serialize, Deserialize)]
-struct HistorySlice {
-    attempt: Uuid,
-    question: String,
-    response: String,
-    provenance: Vec<SourceRange>,
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HistorySlice {
+    pub attempt: Uuid,
+    pub question: String,
+    pub response: String,
+    pub provenance: Vec<SourceRange>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +106,11 @@ impl Prepared {
 }
 
 impl Manifest {
+    /// Inspect the exact prior turns included in this manifest before approval.
+    pub fn history(&self) -> &[HistorySlice] {
+        &self.history
+    }
+
     /// Resolve a candidate citation against the exact text approved for this attempt.
     pub fn citation(&self, key: &str, quote: &str) -> Option<&SourceRange> {
         if quote.trim().is_empty() {
@@ -183,11 +194,105 @@ impl Manifest {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrManifest {
+    pub attempt: Uuid,
+    pub conversation: Uuid,
+    pub target: Target,
+    pub policy_version: String,
+    pub schema_version: String,
+    pub image_sha256: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub byte_length: usize,
+    pub output_cap: u32,
+    pub input_tokens_estimate: u32,
+    pub image_units_estimate: Option<u32>,
+    pub cost_estimate_microusd: Option<u64>,
+    pub reserved_microusd: u64,
+    pub price_version: Option<String>,
+}
+
+pub struct PreparedOcr {
+    pub(super) session: Uuid,
+    pub(super) cancel: Arc<Cancellation>,
+    pub(super) manifest: OcrManifest,
+    pub(super) image: Image,
+    pub(super) json: String,
+    pub(super) hash: String,
+}
+
+impl PreparedOcr {
+    pub fn manifest(&self) -> &OcrManifest {
+        &self.manifest
+    }
+
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub(super) fn to_request(&self) -> Request {
+        Request {
+            attempt_id: self.manifest.attempt.to_string(),
+            provider_id: self.manifest.target.provider.clone(),
+            recipient_id: self.manifest.target.recipient.clone(),
+            model_id: self.manifest.target.model.clone(),
+            output_cap: self.manifest.output_cap,
+            input: Input::Transcribe {
+                image: self.image.clone(),
+            },
+        }
+    }
+}
+
+impl OcrManifest {
+    pub(super) fn seal(self, session: Uuid, image: Image) -> Result<PreparedOcr, Failure> {
+        let json = serde_json::to_string(&self).map_err(|_| Failure::Storage)?;
+        let hash = digest(&json);
+        Ok(PreparedOcr {
+            session,
+            cancel: Arc::new(Cancellation::default()),
+            manifest: self,
+            image,
+            json,
+            hash,
+        })
+    }
+}
+
+pub(super) fn read_target(json: &str, hash: &str) -> Result<Target, Failure> {
+    if digest(json) != hash {
+        return Err(Failure::Storage);
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        target: Target,
+    }
+    serde_json::from_str::<Envelope>(json)
+        .map(|envelope| envelope.target)
+        .map_err(|_| Failure::Storage)
+}
+
 pub(super) fn read_manifest(json: &str, hash: &str) -> Result<Manifest, Failure> {
     if digest(json) != hash {
         return Err(Failure::Storage);
     }
     serde_json::from_str(json).map_err(|_| Failure::Storage)
+}
+
+fn read_chat_manifest(json: &str, hash: &str) -> Result<Option<Manifest>, Failure> {
+    if digest(json) != hash {
+        return Err(Failure::Storage);
+    }
+    if let Ok(manifest) = serde_json::from_str::<Manifest>(json) {
+        return Ok(Some(manifest));
+    }
+    if serde_json::from_str::<OcrManifest>(json).is_ok() {
+        return Ok(None);
+    }
+    Err(Failure::Storage)
 }
 
 fn digest(text: &str) -> String {
@@ -270,6 +375,11 @@ fn source_text(db: &Connection, source: &Source) -> Result<String, Failure> {
              JOIN documents d ON d.id = p.document_id
              WHERE p.document_id = ?1 AND d.asset_hash = ?2 AND i.extraction_version = ?3 AND p.page = ?4",
             params![document.to_string(), version, extraction, page], |row| row.get(0)).optional()?,
+        Source::PdfAnchor { document, version, anchor_id } => db.query_row(
+            "SELECT a.quote FROM pdf_anchors a
+             JOIN pdf_anchor_groups g ON g.operation_id = a.group_id
+             WHERE g.document_id = ?1 AND g.asset_hash = ?2 AND a.id = ?3",
+            params![document.to_string(), version, anchor_id.to_string()], |row| row.get(0)).optional()?,
     };
     text.ok_or(Failure::NotFound)
 }
@@ -299,7 +409,10 @@ fn select_history(
             omitted.push(id);
             continue;
         };
-        let prior = read_manifest(&json, &hash)?;
+        let Some(prior) = read_chat_manifest(&json, &hash)? else {
+            omitted.push(id);
+            continue;
+        };
         if prior.permitted_by(selection) {
             candidates.push((ordinal, id, prior, response));
         } else {

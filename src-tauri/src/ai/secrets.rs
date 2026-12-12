@@ -210,8 +210,7 @@ pub(in crate::ai) mod memory {
 
         async fn set(&self, scope: &CredentialScope, key: ApiKey) -> Result<(), CredentialError> {
             self.available()?;
-            self.entries()
-                .insert(scope.clone(), encoding::encode(key));
+            self.entries().insert(scope.clone(), encoding::encode(key));
             Ok(())
         }
 

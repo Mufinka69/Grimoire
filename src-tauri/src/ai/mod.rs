@@ -6,8 +6,11 @@ pub mod provider;
 pub mod secrets;
 pub(crate) mod secrets_commands;
 
-pub use chat::{Attempt, Chat, Consent, Failure, Mode, Status};
-pub use context::{EvidenceSlice, Manifest, Prepared, Source, SourceRange, Target};
+pub use chat::{Attempt, Chat, Consent, Failure, Mode, OcrAttempt, Status};
+pub use context::{
+    EvidenceSlice, HistorySlice, Manifest, OcrManifest, Prepared, PreparedOcr, Source, SourceRange,
+    Target,
+};
 
 /// Close everything that belonged to a previous process. A running attempt may
 /// already have reached the recipient, so its reservation is kept and nothing is

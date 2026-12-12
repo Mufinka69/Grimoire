@@ -11,6 +11,7 @@ pub(super) const POLICY: &str = "Przepisz treść kadru w kolejności czytania. 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_EDGE: u32 = 8192;
 pub(super) const MAX_PIXELS: u64 = 16_000_000;
+const MAX_EXPORT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMediaType {
@@ -118,12 +119,13 @@ impl fmt::Debug for Image {
 pub enum Block {
     Text(String),
     Math(String),
+    Illegible(String),
 }
 
 impl Block {
     pub fn content(&self) -> &str {
         match self {
-            Self::Text(content) | Self::Math(content) => content,
+            Self::Text(content) | Self::Math(content) | Self::Illegible(content) => content,
         }
     }
 }
@@ -183,6 +185,7 @@ pub struct OcrOrigin {
     pub provider_id: String,
     pub recipient_id: String,
     pub model_id: String,
+    pub model_version: Option<String>,
     pub image_sha256: String,
     pub system_policy_version: &'static str,
     pub response_schema_version: &'static str,
@@ -203,6 +206,48 @@ impl OcrDraft {
         &self.origin
     }
 
+    /// Converts the recognized blocks into editable LaTeX without altering author
+    /// notation or mistakes. Illegible spans and uncertainties become single-line
+    /// comments so untrusted labels cannot inject TeX commands.
+    pub fn render_latex(&self) -> String {
+        let mut parts = Vec::new();
+        for block in &self.transcript.blocks {
+            match block {
+                Block::Text(text) => parts.push(text.clone()),
+                Block::Math(math) => {
+                    let trimmed = math.trim();
+                    if trimmed.starts_with(r"\[") || trimmed.starts_with("$$") {
+                        parts.push(math.clone());
+                    } else {
+                        parts.push(format!("\\[\n{math}\n\\]"));
+                    }
+                }
+                Block::Illegible(note) => {
+                    parts.push(format!("% [nieczytelne: {}]", sanitize_comment(note)));
+                }
+            }
+        }
+        for uncertainty in &self.transcript.uncertainties {
+            let label = sanitize_comment(&uncertainty.label);
+            let mut details = Vec::new();
+            if let Some(index) = uncertainty.block_index {
+                details.push(format!("blok {}", index + 1));
+            }
+            if let Some(rect) = uncertainty.bounds {
+                details.push(format!(
+                    "obszar {},{} {}x{}",
+                    rect.x, rect.y, rect.width, rect.height
+                ));
+            }
+            if details.is_empty() {
+                parts.push(format!("% [niepewność: {label}]"));
+            } else {
+                parts.push(format!("% [niepewność ({}): {label}]", details.join(", ")));
+            }
+        }
+        parts.join("\n\n")
+    }
+
     pub fn bind(
         transcript: Transcript,
         request: &AuthorizedRequest,
@@ -215,7 +260,7 @@ impl OcrDraft {
         if request.model_id != model.model_id
             || request.provider_id != model.provider_id
             || request.recipient_id != model.recipient_id
-            || transcript.blocks.is_empty()
+            || (transcript.blocks.is_empty() && transcript.uncertainties.is_empty())
             || transcript
                 .blocks
                 .iter()
@@ -239,12 +284,145 @@ impl OcrDraft {
                 provider_id: model.provider_id.clone(),
                 recipient_id: model.recipient_id.clone(),
                 model_id: model.model_id.clone(),
+                model_version: model.model_version.clone(),
                 image_sha256: image.sha256().to_owned(),
                 system_policy_version: POLICY_VERSION,
                 response_schema_version: SCHEMA_VERSION,
             },
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcrExportError {
+    Empty,
+    InvalidContent,
+    TooLarge,
+}
+
+/// Keeps the source image hash, the immutable model output (when present) and the
+/// user's manual correction separate until explicit approval and `.tex` export.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OcrReview {
+    image_sha256: String,
+    origin: Option<OcrOrigin>,
+    recognized_latex: Option<String>,
+    uncertainties: Vec<Uncertainty>,
+    edited_latex: String,
+    approved: bool,
+}
+
+impl fmt::Debug for OcrReview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OcrReview")
+            .field("image_sha256", &self.image_sha256)
+            .field("origin", &self.origin)
+            .field("uncertainties", &self.uncertainties.len())
+            .field(
+                "recognized_bytes",
+                &self.recognized_latex.as_ref().map(String::len),
+            )
+            .field("edited_bytes", &self.edited_latex.len())
+            .field("approved", &self.approved)
+            .finish()
+    }
+}
+
+impl OcrReview {
+    pub fn from_draft(draft: OcrDraft) -> Self {
+        let rendered = draft.render_latex();
+        Self {
+            image_sha256: draft.origin.image_sha256.clone(),
+            origin: Some(draft.origin),
+            recognized_latex: Some(rendered.clone()),
+            uncertainties: draft.transcript.uncertainties,
+            edited_latex: rendered,
+            approved: false,
+        }
+    }
+
+    pub fn manual(image: &Image) -> Self {
+        Self {
+            image_sha256: image.sha256().to_owned(),
+            origin: None,
+            recognized_latex: None,
+            uncertainties: Vec::new(),
+            edited_latex: String::new(),
+            approved: false,
+        }
+    }
+
+    pub fn image_sha256(&self) -> &str {
+        &self.image_sha256
+    }
+
+    pub fn origin(&self) -> Option<&OcrOrigin> {
+        self.origin.as_ref()
+    }
+
+    pub fn recognized_latex(&self) -> Option<&str> {
+        self.recognized_latex.as_deref()
+    }
+
+    pub fn uncertainties(&self) -> &[Uncertainty] {
+        &self.uncertainties
+    }
+
+    pub fn edited_latex(&self) -> &str {
+        &self.edited_latex
+    }
+
+    pub fn is_approved(&self) -> bool {
+        self.approved
+    }
+
+    pub fn has_manual_changes(&self) -> bool {
+        match &self.recognized_latex {
+            Some(recognized) => recognized != &self.edited_latex,
+            None => !self.edited_latex.is_empty(),
+        }
+    }
+
+    pub fn apply_manual_edit(&mut self, latex: String) {
+        self.edited_latex = latex;
+        self.approved = false;
+    }
+
+    pub fn approve(&mut self) -> Result<(), OcrExportError> {
+        validate_export_source(&self.edited_latex)?;
+        self.approved = true;
+        Ok(())
+    }
+
+    /// Produces a standalone UTF-8 `.tex` document ready for native export while
+    /// preserving the exact edited notation, Polish characters and author mistakes.
+    pub fn export_tex(&self) -> Result<String, OcrExportError> {
+        validate_export_source(&self.edited_latex)?;
+        Ok(crate::latex::standalone(&self.edited_latex))
+    }
+}
+
+fn validate_export_source(source: &str) -> Result<(), OcrExportError> {
+    if source.trim().is_empty() {
+        return Err(OcrExportError::Empty);
+    }
+    if source.contains('\0') {
+        return Err(OcrExportError::InvalidContent);
+    }
+    if source.len() > MAX_EXPORT_BYTES {
+        return Err(OcrExportError::TooLarge);
+    }
+    Ok(())
+}
+
+fn sanitize_comment(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| ch != '\0')
+        .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub(super) fn fixture_transcript(image: &Image) -> Option<Transcript> {

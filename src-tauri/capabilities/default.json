@@ -38,6 +38,9 @@
     "core:window:allow-destroy",
     "allow-job-start-demo",
     "allow-job-attach",
-    "allow-job-cancel"
+    "allow-job-cancel",
+    "allow-ai-credential-status",
+    "allow-ai-credential-set",
+    "allow-ai-credential-remove"
   ]
 }

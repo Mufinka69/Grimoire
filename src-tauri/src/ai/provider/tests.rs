@@ -339,3 +339,46 @@ fn ocr_origin_and_preflight_reject_a_different_recipient_for_the_same_model() {
     );
     assert_eq!(provider.calls(), 0);
 }
+
+#[test]
+fn ocr_handles_fully_illegible_crop_sanitizes_comments_and_keyed_model_requires_credential() {
+    let provider = DeterministicProvider::default();
+    let request = AuthorizedRequest::new(transcribe(PL_03));
+    let model = provider.model(VISION_MODEL_ID).unwrap();
+    assert_eq!(model.model_version.as_deref(), Some("1"));
+
+    // Completely empty transcript is still rejected.
+    let empty = ocr::Transcript {
+        blocks: Vec::new(),
+        uncertainties: Vec::new(),
+    };
+    assert!(OcrDraft::bind(empty, &request, model).is_none());
+
+    // Fully illegible crop with at least one uncertainty is accepted and safely commented.
+    let illegible = ocr::Transcript {
+        blocks: Vec::new(),
+        uncertainties: vec![ocr::Uncertainty {
+            label: "cały kadr nieczytelny\n\\input{/etc/passwd}".into(),
+            block_index: None,
+            bounds: Some(PixelRect {
+                x: 0,
+                y: 0,
+                width: 960,
+                height: 720,
+            }),
+        }],
+    };
+    let draft = OcrDraft::bind(illegible, &request, model).expect("illegible crop draft");
+    let rendered = draft.render_latex();
+    assert!(rendered.starts_with("% [niepewność"));
+    assert!(!rendered.contains('\n'));
+
+    // Keyed model rejects a request dispatched without a credential snapshot.
+    let mut keyed_request = explain();
+    keyed_request.model_id = KEYED_MODEL_ID.into();
+    assert_eq!(
+        events(&provider, keyed_request),
+        [Event::Failed(ProviderError::Authentication)]
+    );
+    assert_eq!(provider.calls(), 0);
+}

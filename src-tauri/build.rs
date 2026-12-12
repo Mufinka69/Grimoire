@@ -57,6 +57,9 @@ fn main() {
             "job_start_demo",
             "job_attach",
             "job_cancel",
+            "ai_credential_status",
+            "ai_credential_set",
+            "ai_credential_remove",
         ]));
     tauri_build::try_build(attributes).expect("could not prepare MathNotes Tauri build");
 }

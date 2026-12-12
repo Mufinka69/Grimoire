@@ -396,3 +396,62 @@ fn ai_migration_preserves_v7_reader_position_and_pdf_backup() {
         assert_eq!(position, (7, 125, 90));
     }
 }
+
+#[test]
+fn ledger_migration_upgrades_v5_and_preserves_ai_attempts_and_backup() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..5].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let conversation = "22222222-2222-4222-8222-222222222222";
+    let attempt = "33333333-3333-4333-8333-333333333333";
+    before
+        .execute(
+            "INSERT INTO ai_conversations (id) VALUES (?1)",
+            [conversation],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval, authorization, reserved, status, response)
+             VALUES (?1, ?2, '{}', ?3, 'manual', '{}', 5, 'running', 'część')",
+            params![attempt, conversation, "c".repeat(64)],
+        )
+        .unwrap();
+    drop(before);
+
+    let profile = Profile::open(&root).unwrap();
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
+    let (status, failure, response): (String, Option<String>, String) = writer
+        .query_row(
+            "SELECT status, failure, response FROM ai_attempts WHERE id = ?1",
+            [attempt],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "interrupted");
+    assert_eq!(failure.as_deref(), Some("processLost"));
+    assert_eq!(response, "część");
+
+    let backup_dir = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&backup), 5);
+}
