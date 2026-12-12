@@ -20,7 +20,9 @@ use sha2::{Digest, Sha256};
 use super::{
     Chat, Consent, Failure, Mode, Status, Target,
     anthropic::{self, AnthropicProvider},
+    gemini::{self, GeminiProvider},
     ocr::{Block, Image, ImageMediaType, OcrReview},
+    ollama::{self, OllamaProvider},
     openai::{self, OpenAiProvider},
     provider::{DeterministicProvider, Provider, ProviderError, ProviderRegistry, TEXT_MODEL_ID},
     secrets::{
@@ -33,6 +35,7 @@ use crate::storage::Profile;
 const PL_03: &[u8] = include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png");
 const SYNTHETIC_OPENAI_KEY: &str = "mn-test-openai-key-synthetic-001";
 const SYNTHETIC_ANTHROPIC_KEY: &str = "mn-test-anthropic-key-synthetic-002";
+const SYNTHETIC_GEMINI_KEY: &str = "mn-test-gemini-key-synthetic-003";
 
 #[derive(Clone, Debug)]
 struct CapturedRequest {
@@ -1187,5 +1190,378 @@ fn r08_total_request_timeout_and_r09_bounded_ocr_response_and_sse_events() {
     assert_eq!(
         super::http_stream::parse_ocr_transcript_json(&too_many_blocks),
         Err(ProviderError::MalformedResponse)
+    );
+}
+
+fn gemini_sse_text(
+    deltas: &[&str],
+    prompt_tokens: u32,
+    cand_tokens: u32,
+    thought_tokens: u32,
+    finish_reason: &str,
+) -> ScriptedResponse {
+    let mut chunks = Vec::new();
+    // Include an internal thought part to prove thought parts are ignored in output text
+    // while still counted in billed output tokens.
+    chunks.push((
+        Duration::ZERO,
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "thought": true, "text": "internal thought" }] }
+                }]
+            })
+        ),
+    ));
+    for (idx, delta) in deltas.iter().enumerate() {
+        let is_last = idx + 1 == deltas.len();
+        let payload = if is_last {
+            serde_json::json!({
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "text": delta }] },
+                    "finishReason": finish_reason
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": prompt_tokens,
+                    "candidatesTokenCount": cand_tokens,
+                    "thoughtsTokenCount": thought_tokens
+                }
+            })
+        } else {
+            serde_json::json!({
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "text": delta }] }
+                }]
+            })
+        };
+        chunks.push((Duration::ZERO, format!("data: {payload}\n\n")));
+    }
+    if deltas.is_empty() {
+        chunks.push((
+            Duration::ZERO,
+            format!(
+                "data: {}\n\n",
+                serde_json::json!({
+                    "candidates": [{ "finishReason": finish_reason }],
+                    "usageMetadata": {
+                        "promptTokenCount": prompt_tokens,
+                        "candidatesTokenCount": cand_tokens,
+                        "thoughtsTokenCount": thought_tokens
+                    }
+                })
+            ),
+        ));
+    }
+    ScriptedResponse::ChunkedSse {
+        chunks,
+        drop_midstream: false,
+    }
+}
+
+fn ollama_ndjson_text(
+    deltas: &[&str],
+    prompt_eval: u32,
+    eval_count: u32,
+    done_reason: &str,
+) -> ScriptedResponse {
+    let mut body = String::new();
+    for delta in deltas {
+        body.push_str(
+            &serde_json::json!({
+                "message": { "role": "assistant", "content": delta },
+                "done": false
+            })
+            .to_string(),
+        );
+        body.push('\n');
+    }
+    body.push_str(
+        &serde_json::json!({
+            "message": { "role": "assistant", "content": "" },
+            "done": true,
+            "done_reason": done_reason,
+            "prompt_eval_count": prompt_eval,
+            "eval_count": eval_count
+        })
+        .to_string(),
+    );
+    body.push('\n');
+    ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/x-ndjson\r\n",
+        body,
+    }
+}
+
+#[test]
+fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_switch() {
+    let server = LoopbackServer::start();
+
+    // 1. T38b discovery: local server returns vision model, text-only model, and 3 cloud/remote stubs.
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "abcdef1234567890" },
+                { "name": "qwen2.5:14b", "size": 8_900_000_000u64, "digest": "1122334455667788" },
+                { "name": "qwen3-vl:cloud", "size": 5_000_000_000u64, "digest": "cloud111" },
+                { "name": "remote-proxy:latest", "size": 1_000u64, "remote_host": "https://ollama.com" },
+                { "name": "empty-stub:latest", "size": 0u64, "digest": "stub000" }
+            ]
+        })
+        .to_string(),
+    });
+    // /api/show for qwen2.5vl:7b -> vision capability present
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "capabilities": ["completion", "vision"],
+            "model_info": { "qwen25vl.context_length": 32768 }
+        })
+        .to_string(),
+    });
+    // /api/show for qwen2.5:14b -> text only (no vision)
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "capabilities": ["completion"],
+            "model_info": { "qwen2.context_length": 32768 }
+        })
+        .to_string(),
+    });
+
+    let discovered = OllamaProvider::discover_loopback(&server.addr).unwrap();
+    assert_eq!(discovered.len(), 2);
+    assert!(
+        discovered
+            .iter()
+            .any(|m| m.model_id == "qwen2.5vl:7b" && m.image_limits.is_some())
+    );
+    assert!(
+        discovered
+            .iter()
+            .any(|m| m.model_id == "qwen2.5:14b" && m.image_limits.is_none())
+    );
+    assert!(!discovered.iter().any(|m| m.model_id.contains("cloud")
+        || m.model_id.contains("remote")
+        || m.model_id.contains("stub")));
+    server.take_requests();
+
+    // Non-loopback Ollama URLs are strictly refused.
+    for forbidden in [
+        "http://192.168.1.50:11434",
+        "https://ollama.com",
+        "http://localhost:11434",
+    ] {
+        assert_eq!(
+            OllamaProvider::discover_loopback(forbidden),
+            Err(ProviderError::InvalidRequest)
+        );
+    }
+
+    // 2. Build 4-provider registry (OpenAI, Anthropic, Gemini, Ollama) + credentials.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+    let profile = Profile::open(&root).unwrap();
+    let store = setup_store();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        store
+            .0
+            .set(
+                &CredentialScope::new(gemini::PROVIDER_ID, gemini::RECIPIENT_ID).unwrap(),
+                ApiKey::new(SYNTHETIC_GEMINI_KEY.into()).unwrap(),
+            )
+            .await
+            .unwrap();
+    });
+
+    let ollama = OllamaProvider::with_models(server.addr.clone(), discovered).unwrap();
+    let registry = ProviderRegistry::new(vec![
+        Box::new(OpenAiProvider::with_test_endpoint(format!(
+            "{}/v1/responses",
+            server.addr
+        ))),
+        Box::new(AnthropicProvider::with_test_endpoint(format!(
+            "{}/v1/messages",
+            server.addr
+        ))),
+        Box::new(GeminiProvider::with_test_base_url(format!(
+            "{}/v1beta",
+            server.addr
+        ))),
+        Box::new(ollama),
+    ])
+    .unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        500_000,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+
+    // 3. Gemini chat: key ONLY in x-goog-api-key header (never query), thought parts stripped,
+    // thinking tokens billed in output, exact settlement refund.
+    let gem = target(gemini::PROVIDER_ID, gemini::RECIPIENT_ID, "gemini-4-neon");
+    server.push(gemini_sse_text(
+        &["Granica ", "wynosi 0."],
+        200,
+        30,
+        20,
+        "STOP",
+    ));
+    let prep_g = chat
+        .prepare_target(conv, &gem, "Policz granicę.".into(), vec![], &[], 400)
+        .unwrap();
+    let reserved_g = prep_g.manifest().reserved_microusd;
+    let appr_g = chat.approve(&prep_g).unwrap();
+    let att_g = chat
+        .send(&prep_g, Mode::Manual { approval: appr_g })
+        .unwrap();
+    assert_eq!(att_g.status, Status::Complete);
+    assert_eq!(att_g.response, "Granica wynosi 0.");
+    // Gemini 4 Neon ($3/1M in, $15/1M out): 200*3 + (30+20)*15 = 600 + 750 = 1350 microUSD.
+    assert_eq!(att_g.released_microusd, reserved_g - 1_350);
+    let req_g = server.take_requests().pop().unwrap();
+    assert!(req_g.headers.contains(SYNTHETIC_GEMINI_KEY));
+    assert!(!req_g.headers.contains("?key="));
+    assert!(!req_g.headers.contains("&key="));
+    let body_g: Value = serde_json::from_str(&req_g.body).unwrap();
+    assert!(body_g.get("tools").is_none());
+
+    // 4. Gemini OCR + Ollama OCR on exact authorized image bytes + text-only Ollama rejection.
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+    let ocr_json = ocr_json_payload();
+
+    // Text-only Ollama model must reject image pre-send.
+    let ollama_text = target(ollama::PROVIDER_ID, ollama::RECIPIENT_ID, "qwen2.5:14b");
+    assert!(matches!(
+        chat.prepare_ocr_target(conv, &ollama_text, image.clone(), 500),
+        Err(Failure::Provider(ProviderError::UnsupportedImage))
+    ));
+
+    // Gemini OCR
+    server.push(gemini_sse_text(&[&ocr_json], 800, 90, 0, "STOP"));
+    let prep_g_ocr = chat
+        .prepare_ocr_target(conv, &gem, image.clone(), 600)
+        .unwrap();
+    let appr_g_ocr = chat.approve_ocr(&prep_g_ocr).unwrap();
+    let res_g_ocr = chat.send_ocr(&prep_g_ocr, appr_g_ocr).unwrap();
+    assert_eq!(res_g_ocr.attempt.status, Status::Complete);
+    assert_eq!(
+        res_g_ocr.draft.as_ref().unwrap().origin().image_sha256,
+        image.sha256()
+    );
+    let req_g_ocr = server.take_requests().pop().unwrap();
+    let parsed_g_ocr: Value = serde_json::from_str(&req_g_ocr.body).unwrap();
+    let sent_g_b64 = parsed_g_ocr["contents"][0]["parts"][0]["inlineData"]["data"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        crate::storage::hex_digest(&Sha256::digest(BASE64.decode(sent_g_b64).unwrap())),
+        image.sha256()
+    );
+
+    // Ollama vision OCR (zero API cost, zero credentials, NDJSON streaming)
+    let ollama_vis = target(ollama::PROVIDER_ID, ollama::RECIPIENT_ID, "qwen2.5vl:7b");
+    server.push(ollama_ndjson_text(
+        &[&ocr_json[..40], &ocr_json[40..]],
+        700,
+        85,
+        "stop",
+    ));
+    let prep_o_ocr = chat
+        .prepare_ocr_target(conv, &ollama_vis, image.clone(), 600)
+        .unwrap();
+    assert_eq!(prep_o_ocr.manifest().reserved_microusd, 0);
+    let appr_o_ocr = chat.approve_ocr(&prep_o_ocr).unwrap();
+    let res_o_ocr = chat.send_ocr(&prep_o_ocr, appr_o_ocr).unwrap();
+    assert_eq!(res_o_ocr.attempt.status, Status::Complete);
+    let draft_o = res_o_ocr.draft.expect("valid Ollama OCR draft");
+    assert_eq!(draft_o.origin().provider_id, ollama::PROVIDER_ID);
+    assert_eq!(draft_o.origin().image_sha256, image.sha256());
+    let mut rev_o = OcrReview::from_draft(draft_o);
+    rev_o.approve().unwrap();
+    assert!(
+        rev_o
+            .export_tex()
+            .unwrap()
+            .contains(r"\frac{1}{\frac{1}{2}}=3")
+    );
+    let req_o_ocr = server.take_requests().pop().unwrap();
+    let parsed_o_ocr: Value = serde_json::from_str(&req_o_ocr.body).unwrap();
+    let sent_o_b64 = parsed_o_ocr["messages"][1]["images"][0].as_str().unwrap();
+    assert_eq!(
+        crate::storage::hex_digest(&Sha256::digest(BASE64.decode(sent_o_b64).unwrap())),
+        image.sha256()
+    );
+
+    // 5. Ollama unloaded model (HTTP 404) -> UnknownModel; Gemini SAFETY -> Refused;
+    //    Gemini key never persisted in SQLite.
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 404 Not Found",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: r#"{"error":"model 'qwen2.5vl:7b' not found"}"#.into(),
+    });
+    let prep_missing = chat
+        .prepare_target(conv, &ollama_vis, "Brak modelu.".into(), vec![], &[], 200)
+        .unwrap();
+    let appr_missing = chat.approve(&prep_missing).unwrap();
+    let att_missing = chat
+        .send(
+            &prep_missing,
+            Mode::Manual {
+                approval: appr_missing,
+            },
+        )
+        .unwrap();
+    assert_eq!(att_missing.status, Status::Failed);
+    assert_eq!(att_missing.failure.as_deref(), Some("unknown_model"));
+
+    server.push(gemini_sse_text(&[], 50, 0, 0, "SAFETY"));
+    let prep_ref = chat
+        .prepare_target(conv, &gem, "Odmowa.".into(), vec![], &[], 200)
+        .unwrap();
+    let appr_ref = chat.approve(&prep_ref).unwrap();
+    let att_ref = chat
+        .send(&prep_ref, Mode::Manual { approval: appr_ref })
+        .unwrap();
+    assert_eq!(att_ref.status, Status::Failed);
+    assert_eq!(att_ref.failure.as_deref(), Some("refused"));
+    assert_eq!(att_ref.released_microusd, 0);
+
+    // 6. Unavailable Ollama server (closed loopback port) -> Transport.
+    let closed_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_eq!(
+        OllamaProvider::discover_loopback(&format!("http://{closed_port}")),
+        Err(ProviderError::Transport)
+    );
+
+    // 7. Production Gemini endpoint validation + zero key leakage to SQLite.
+    assert!(
+        super::http_stream::validate_endpoint(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+            gemini::RECIPIENT_ID,
+            false
+        )
+        .is_ok()
+    );
+    let sqlite_bytes = std::fs::read(root.join("profile.sqlite3")).unwrap();
+    assert!(
+        !sqlite_bytes
+            .windows(SYNTHETIC_GEMINI_KEY.len())
+            .any(|w| w == SYNTHETIC_GEMINI_KEY.as_bytes())
     );
 }

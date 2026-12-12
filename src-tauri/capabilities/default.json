@@ -44,6 +44,7 @@
     "allow-ai-credential-remove",
     "allow-ai-ocr-catalog",
     "allow-ai-ocr-prepare",
-    "allow-ai-ocr-estimate"
+    "allow-ai-ocr-estimate",
+    "allow-ai-ollama-discover"
   ]
 }

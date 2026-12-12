@@ -1,11 +1,13 @@
-//! Native P4/v9 AI layer: provider contracts, controlled OpenAI/Anthropic
-//! adapters, secrets store, durable consent/budget ledger and OCR preparation.
+//! Native P4/v9.1 AI layer: provider contracts, controlled OpenAI/Anthropic/
+//! Gemini/Ollama adapters, secrets store, durable consent/budget ledger and OCR preparation.
 pub mod anthropic;
 mod chat;
 mod context;
+pub mod gemini;
 mod http_stream;
 pub mod ocr;
 pub(crate) mod ocr_commands;
+pub mod ollama;
 pub mod openai;
 pub mod provider;
 pub mod secrets;

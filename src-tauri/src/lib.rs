@@ -103,6 +103,7 @@ pub fn run() {
             ai::ocr_commands::ai_ocr_catalog,
             ai::ocr_commands::ai_ocr_prepare,
             ai::ocr_commands::ai_ocr_estimate,
+            ai::ocr_commands::ai_ollama_discover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");

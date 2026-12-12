@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     anthropic::AnthropicProvider,
+    gemini::GeminiProvider,
     ocr::{Image, ImageError, ImageMediaType, ImagePrepareOptions, PixelRect, Rotation},
+    ollama::{self, OllamaProvider},
     openai::OpenAiProvider,
     provider::{
-        DeterministicProvider, Execution, Input, ModelSpec, Provider, ProviderError,
+        self, DeterministicProvider, Execution, Input, ModelSpec, Provider, ProviderError,
         ProviderRegistry, Request,
     },
 };
@@ -150,6 +152,8 @@ fn default_registry() -> ProviderRegistry {
         Box::new(DeterministicProvider::default()),
         Box::new(OpenAiProvider::new()),
         Box::new(AnthropicProvider::new()),
+        Box::new(GeminiProvider::new()),
+        Box::new(OllamaProvider::new()),
     ])
     .expect("built-in catalog has unique targets")
 }
@@ -169,7 +173,7 @@ fn map_catalog_entry(spec: &ModelSpec) -> OcrCatalogEntry {
         price_version: spec.price_version.clone(),
         input_microusd_per_million: spec.pricing.map(|p| p.input_microusd_per_million),
         output_microusd_per_million: spec.pricing.map(|p| p.output_microusd_per_million),
-        live_enabled: spec.execution == Execution::Local && !spec.requires_credential,
+        live_enabled: spec.provider_id == provider::PROVIDER_ID && !spec.requires_credential,
     }
 }
 
@@ -285,6 +289,25 @@ pub(crate) async fn ai_ocr_estimate(
         })?
 }
 
+/// Discovers locally installed, strictly non-cloud Ollama models on loopback
+/// `127.0.0.1:11434`. Never downloads models and never contacts remote hosts.
+#[tauri::command]
+pub(crate) async fn ai_ollama_discover() -> Result<Vec<OcrCatalogEntry>, OcrCommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        OllamaProvider::discover_loopback(ollama::DEFAULT_BASE_URL)
+            .map(|models| models.iter().map(map_catalog_entry).collect())
+            .map_err(|_| OcrCommandError {
+                code: "ollamaUnavailable",
+                message: "Lokalny serwer Ollama (127.0.0.1:11434) nie jest dostępny.",
+            })
+    })
+    .await
+    .map_err(|_| OcrCommandError {
+        code: "ollamaUnavailable",
+        message: "Przerwano wykrywanie lokalnych modeli Ollama.",
+    })?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +326,16 @@ mod tests {
             catalog
                 .iter()
                 .any(|m| m.provider_id == "anthropic" && !m.live_enabled)
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|m| m.provider_id == "gemini" && !m.live_enabled)
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|m| m.provider_id == "ollama" && m.execution == "local" && m.supports_vision)
         );
         assert!(
             catalog
@@ -341,7 +374,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "unsupportedImage");
 
-        // Vision model (OpenAI) estimates cost cleanly offline.
+        // Vision models across OpenAI, Gemini, and Ollama estimate accurately offline.
         let est = estimate_ocr_dto(EstimateOcrInput {
             provider_id: "openai".into(),
             recipient_id: "api.openai.com".into(),
@@ -349,13 +382,43 @@ mod tests {
             media_type: prepared.media_type.into(),
             width: prepared.width,
             height: prepared.height,
+            prepared_base64: prepared.preview_base64.clone(),
+            output_cap: 500,
+        })
+        .unwrap();
+        // 300x200 -> 1 OpenAI tile: 85 + 170 = 255 image tokens.
+        assert_eq!(est.image_units, Some(255));
+        assert!(est.cost_estimate_microusd.unwrap() > 0);
+        assert!(est.budget_debit_microusd.unwrap() >= est.cost_estimate_microusd.unwrap());
+        assert_eq!(est.currency.as_deref(), Some("USD"));
+
+        let est_gemini = estimate_ocr_dto(EstimateOcrInput {
+            provider_id: "gemini".into(),
+            recipient_id: "generativelanguage.googleapis.com".into(),
+            model_id: "gemini-3.8-flash".into(),
+            media_type: prepared.media_type.into(),
+            width: prepared.width,
+            height: prepared.height,
+            prepared_base64: prepared.preview_base64.clone(),
+            output_cap: 500,
+        })
+        .unwrap();
+        // 300x200 <= 384x384 -> flat 258 Gemini tokens.
+        assert_eq!(est_gemini.image_units, Some(258));
+        assert!(est_gemini.cost_estimate_microusd.unwrap() > 0);
+
+        let est_ollama = estimate_ocr_dto(EstimateOcrInput {
+            provider_id: "ollama".into(),
+            recipient_id: "127.0.0.1".into(),
+            model_id: "qwen2.5vl:7b".into(),
+            media_type: prepared.media_type.into(),
+            width: prepared.width,
+            height: prepared.height,
             prepared_base64: prepared.preview_base64,
             output_cap: 500,
         })
         .unwrap();
-        assert!(est.image_units.unwrap() > 0);
-        assert!(est.cost_estimate_microusd.unwrap() > 0);
-        assert!(est.budget_debit_microusd.unwrap() >= est.cost_estimate_microusd.unwrap());
-        assert_eq!(est.currency.as_deref(), Some("USD"));
+        assert_eq!(est_ollama.cost_estimate_microusd, Some(0));
+        assert_eq!(est_ollama.budget_debit_microusd, Some(0));
     }
 }
