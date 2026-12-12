@@ -96,9 +96,19 @@ Początkowy `HEAD` `5d90f37` zawierał implementację, poprawki z pierwszej rece
 | OCR | Firefox potwierdził odrzucenie błędnego obrazu z zachowaniem korekty, skuteczne anulowanie, edycję i przekazanie do portu eksportu. Zero wywołań `fetch`. W WebKitGTK zapisano ręczną korektę syntetycznego OCR przez selektor GTK. |
 | Windows | Uzupełniono analizę API plików i próby wymagane przed użyciem natywnych dialogów oraz podmiany plików. [Przenośność](WINDOWS_PORTABILITY.md) |
 
-## Prace v8
+## Prace v8 · 12 grudnia 2026 r.
 
-Dodano skrypt używający istniejącego profilu LaTeX oraz adaptacyjną politykę Codex. Tryb `--check` zaakceptował przypięty profil v7 i odrzucił wcześniejszy silnik o innym SHA‑256. Konfiguracje TOML przeszły parsowanie. [Procedura](LATEX_ARCH_LOCAL.md#przygotowanie-deweloperskie) · [Dobór modeli](../AGENTS.md#wybór-modeli-codex)
+Realizacja fundamentu P4 na gałęzi `review/v8` z zerowym budżetem rzeczywistych wywołań API (oczekuje na niezależną recenzję zewnętrzną i odbiór właściciela). [Fundament P4](P4_FOUNDATION.md) · [Wyniki prób](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+
+| Zakres | Stan na `review/v8` | Dowód |
+|---|---|---|
+| Skład lokalny Arch (skrypt) | Gotowe do odbioru | Skrypt uruchamiania istniejącego profilu LaTeX przeszedł `--check` na przypiętym profilu v7 i odrzucił starsze binarium o innym SHA-256. [Procedura](LATEX_ARCH_LOCAL.md#przygotowanie-deweloperskie) |
+| T22 · Kontrakt dostawców | Gotowe do odbioru | Wspólny port `Provider`, `ModelSpec` (z `model_version`, `image_limits`, `requires_credential`), estymacja, strumień zdarzeń, anulowanie i deterministyczny adapter z pełnym zestawem przypadków awarii. [Port](../src-tauri/src/ai/provider.rs) |
+| T23 · Kontekst i manifest | Gotowe do odbioru | Przypinanie rewizji notatek, stron PDF i zaznaczeń `PdfAnchor`, zakresy UTF-8, skróty SHA-256, publiczny wgląd w historię i usuwanie zależnych tur po odpięciu źródła. [Selektor](../src-tauri/src/ai/context.rs) |
+| T24 · Magazyn kluczy API | Gotowe do odbioru (z otwartym testem żywego demona keyring) | Port `CredentialStore`/`CredentialReader`, adapter Linux Secret Service (Unix socket + UID + `,guid=`), komendy IPC z białą listą katalogu i zerowaniem pamięci, zero wycieków do SQLite/IPC/logów. Przeszedł test prywatnego D-Bus bez demona; test z żywym jednorazowym demonem Secret Service pozostaje do wykonania na środowisku z `gnome-keyring-daemon`. [Port](../src-tauri/src/ai/secrets.rs) · [Komendy](../src-tauri/src/ai/secrets_commands.rs) |
+| T25 i T40 · Historia, zgoda i budżet | Gotowe do odbioru | Migracje v5 i v6 (`ai_conversations`, `ai_attempts`, `ai_sessions`, `ai_consents`), atomowa rezerwacja w transakcji, wiązanie zgody rozmowy z `credential_revision`, serializacja `revoke`/`allow_conversation`, obsługa paniki (`ActiveGuard`), idempotencja i odzyskiwanie po restarcie (`processLost`/`sessionEnd`). [Bramka](../src-tauri/src/ai/chat.rs) |
+| Kontrakt przyszłego OCR | Gotowe do odbioru | Walidacja PNG/JPEG bez metadanych, `Block::Illegible`, obsługa nieczytelnych kadrów, sanitacja komentarzy, `OcrReview` z rozróżnieniem rozpoznania i korekty, wymuszone zatwierdzenie przed eksportem `.tex`, bramka `prepare_ocr`/`send_ocr` (wyłącznie ręczna zgoda O02) i test niezależnego adaptera dla dowolnego obrazu PNG. [OCR](../src-tauri/src/ai/ocr.rs) |
+| Praca wieloagentowa | Gotowe do odbioru | `AGENTS.md` jako nadrzędne źródło zasad, zachowane `.codex/`, dodane `CLAUDE.md` i `GEMINI.md` (z oficjalnym `@AGENTS.md`; AGY odkrywa natywnie). [AGENTS.md](../AGENTS.md) |
 
 ## Aktualizacja po odbiorze
 

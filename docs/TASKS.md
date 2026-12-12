@@ -49,7 +49,7 @@ T16, T17 i T20 odebrano na Arch. T18, T19 i T21 odebrano na Arch. T18 korzysta z
 
 ## P4 · Czat i kontrola przesyłanych danych
 
-Właściciel zatwierdził rozpoczęcie P4 w ramach v8. T07 zachowuje otwartą ocenę jakości i blokuje odbiór jakościowy. Zgoda na fundament T22 dopuszcza próbę na syntetycznych danych. Lokalny prototyp OCR z v7 zachowuje status próby deterministycznego adaptera na syntetycznych zdjęciach. Ocena jakości rozpoznawania pozostaje otwarta. [Stan przekazania](../NEXT_TASK.md) · [Prototyp OCR](OCR_LOCAL_PROTOTYPE.md)
+Właściciel zatwierdził rozpoczęcie P4 w ramach v8. Fundament T22, T23, T24, T25, T40 oraz produkcyjny kontrakt OCR są zaimplementowane i przetestowane na gałęzi `review/v8` (oczekują na niezależną recenzję zewnętrzną i odbiór właściciela). T07 zachowuje otwartą ocenę jakości i blokuje odbiór jakościowy. Zgoda na fundament T22 dopuszcza próbę na syntetycznych danych z zerowym budżetem zewnętrznych wywołań API. Lokalny prototyp OCR z v7 zachowuje status próby deterministycznego adaptera na syntetycznych zdjęciach. Ocena jakości rozpoznawania pozostaje otwarta. [Stan przekazania](../NEXT_TASK.md) · [Fundament P4](P4_FOUNDATION.md) · [Prototyp OCR](OCR_LOCAL_PROTOTYPE.md)
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
