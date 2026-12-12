@@ -7,6 +7,7 @@ import { BookOpen, Download, FilePlus2, FileText, ImagePlus, MessageSquare, Save
 import { libraryMessage, useNoteDraft } from "../features/editor/useNoteDraft";
 import { folderPath } from "../features/library/folderPath";
 import type { DesktopLifecyclePort, Folder, LibraryItem, LibraryPort, Note } from "../platform/contracts/library";
+import type { NativeOcrPreparePort } from "../platform/contracts/ocr";
 import type { PdfIndexPort, PdfInfo, PdfLibraryPort, PdfReadingPort } from "../platform/contracts/pdf";
 import type { TexCompilePort, TexExportPort } from "../platform/contracts/tex";
 import { PdfMetadata } from "../features/library/PdfMetadata";
@@ -24,6 +25,7 @@ interface AppProps {
   pdf?: { library: PdfLibraryPort; reading: PdfReadingPort; index: PdfIndexPort };
   texExport?: TexExportPort;
   compiler?: TexCompilePort;
+  ocrPrepare?: NativeOcrPreparePort;
 }
 
 type Panel = "library" | "chat";
@@ -34,7 +36,7 @@ const sidePanel = {
   chat: { minimum: 224, maximum: 384 },
 };
 
-export default function App({ library, nativeAvailable, desktopLifecycle, pdf, texExport, compiler }: AppProps) {
+export default function App({ library, nativeAvailable, desktopLifecycle, pdf, texExport, compiler, ocrPrepare }: AppProps) {
   const [active, setActive] = useState<LibraryItem>();
   const [folders, setFolders] = useState<readonly Folder[]>([]);
   const [createRequest, setCreateRequest] = useState(0);
@@ -494,7 +496,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
       }}>
         <h2 id="ocr-title">Transkrypcja zdjęcia</h2>
         <Suspense fallback={<p role="status">Wczytywanie transkrypcji…</p>}>
-          <OcrWorkspace onClose={closeOcr} registerCloseGuard={registerOcrGuard} onExport={texExport &&
+          <OcrWorkspace onClose={closeOcr} registerCloseGuard={registerOcrGuard} nativePort={ocrPrepare} onExport={texExport &&
             ((input) => texExport.exportTex({ ...input, source: standaloneTex(input.source) }))} />
         </Suspense>
       </dialog>}

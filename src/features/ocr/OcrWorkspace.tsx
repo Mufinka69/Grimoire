@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, Crop, FileOutput, ImagePlus, RotateCcw, RotateCw } from "lucide-react";
+import { ArrowLeft, Crop, FileOutput, ImagePlus, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
 import sampleImage from "../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png?inline";
 import type {
   LocalOcrAdapter,
+  NativeOcrPreparePort,
+  OcrCostEstimate,
   OcrModelOption,
   OcrPixelRect,
   OcrProposal,
@@ -17,6 +19,7 @@ import {
 import {
   inspectLocalImage,
   prepareLocalTransform,
+  renderPreparedBase64Preview,
   type InspectedLocalImage,
 } from "./localImage";
 import "./ocr.css";
@@ -28,6 +31,7 @@ interface OcrWorkspaceProps {
   onExport?(input: { title: string; source: string }): Promise<"saved" | "cancelled">;
   registerCloseGuard?(guard: (() => boolean) | null, dirty?: boolean): void;
   adapter?: LocalOcrAdapter;
+  nativePort?: NativeOcrPreparePort;
 }
 
 type Status = { message: string; error?: boolean };
@@ -47,7 +51,7 @@ function modelKey(model: OcrModelOption) {
 }
 
 function formatMicroUsd(micro?: number, currency?: string) {
-  if (micro === undefined) return "nieznany";
+  if (micro === undefined) return "nieznany (blokuje wysyłkę w limicie budżetu)";
   if (micro === 0) return "0,0000 USD (lokalnie)";
   const dollars = micro / 1_000_000;
   return `${dollars.toFixed(6).replace(".", ",")} ${currency ?? "USD"}`;
@@ -70,6 +74,7 @@ function OriginalImage({ image, proposal }: { image: InspectedLocalImage; propos
   const transformNote = image.rotation !== 0 || image.crop
     ? ` · obrót ${image.rotation}°${image.crop ? ` · kadr ${image.crop.width}×${image.crop.height}` : ""}`
     : "";
+  const engineNote = image.preparedByNative ? " · Rust" : "";
 
   return <figure className="ocr-original">
     <div className="ocr-raster">
@@ -83,20 +88,22 @@ function OriginalImage({ image, proposal }: { image: InspectedLocalImage; propos
       )}
     </div>
     <figcaption>
-      {image.name} · {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}
+      {image.name} · {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}{engineNote}
     </figcaption>
   </figure>;
 }
 
-export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = fixtureOcr }: OcrWorkspaceProps) {
-  const catalog = useMemo(() => adapter.catalog?.() ?? defaultOcrCatalog, [adapter]);
-  const [selectedKey, setSelectedKey] = useState<string>(() => modelKey(catalog[0]));
+export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = fixtureOcr, nativePort }: OcrWorkspaceProps) {
+  const fallbackCatalog = useMemo(() => adapter.catalog?.() ?? defaultOcrCatalog, [adapter]);
+  const [catalog, setCatalog] = useState<readonly OcrModelOption[]>(fallbackCatalog);
+  const [selectedKey, setSelectedKey] = useState<string>(() => modelKey(fallbackCatalog[0]));
   const selectedModel = useMemo(
     () => catalog.find((item) => modelKey(item) === selectedKey) ?? catalog[0],
     [catalog, selectedKey],
   );
 
   const [image, setImage] = useState<InspectedLocalImage>();
+  const [nativeEstimate, setNativeEstimate] = useState<OcrCostEstimate>();
   const [proposal, setProposal] = useState<OcrProposal>();
   const [source, setSource] = useState("");
   const [exported, setExported] = useState<string>();
@@ -113,11 +120,54 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const currentBinding = image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null;
   const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
 
+  // Load authoritative native Rust model catalog when running inside Tauri desktop.
+  useEffect(() => {
+    if (!nativePort) {
+      setCatalog(fallbackCatalog);
+      return;
+    }
+    let cancelled = false;
+    void nativePort.catalog().then((rows) => {
+      if (!cancelled && rows.length > 0) {
+        setCatalog(rows);
+        setSelectedKey((prev) => rows.some((r) => modelKey(r) === prev) ? prev : modelKey(rows[0]));
+      }
+    }).catch(() => {
+      if (!cancelled) setCatalog(fallbackCatalog);
+    });
+    return () => { cancelled = true; };
+  }, [fallbackCatalog, nativePort]);
+
+  // Request authoritative preflight estimate from Rust when nativePort is wired.
+  useEffect(() => {
+    if (!nativePort || !image || !selectedModel.supportsVision) {
+      setNativeEstimate(undefined);
+      return;
+    }
+    let cancelled = false;
+    void nativePort.estimate({
+      providerId: selectedModel.providerId,
+      recipientId: selectedModel.recipientId,
+      modelId: selectedModel.modelId,
+      mediaType: image.source.mediaType,
+      width: image.source.width,
+      height: image.source.height,
+      preparedBase64: image.preparedBase64,
+      outputCap: DEFAULT_OCR_OUTPUT_CAP,
+    }).then((result) => {
+      if (!cancelled) setNativeEstimate(result);
+    }).catch(() => {
+      if (!cancelled) setNativeEstimate(undefined);
+    });
+    return () => { cancelled = true; };
+  }, [image, nativePort, selectedModel]);
+
   const estimate = useMemo(() => {
     if (!image || !selectedModel.supportsVision) return undefined;
+    if (nativeEstimate) return nativeEstimate;
     const fn = adapter.estimate ?? estimateOcrCostLocally;
     return fn(image.source, selectedModel, DEFAULT_OCR_OUTPUT_CAP);
-  }, [adapter, image, selectedModel]);
+  }, [adapter, image, nativeEstimate, selectedModel]);
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
@@ -153,9 +203,61 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     }
   }
 
+  async function prepareWithNativeOrLocal(
+    base: InspectedLocalImage,
+    rotation: OcrRotation,
+    crop: OcrPixelRect | undefined,
+    signal: AbortSignal,
+  ): Promise<InspectedLocalImage> {
+    if (!nativePort) {
+      return prepareLocalTransform(base, rotation, crop, signal);
+    }
+    if (rotation === 0 && !crop && base.originalSource.mediaType === "image/png" && !base.preparedByNative) {
+      return {
+        ...base,
+        source: base.originalSource,
+        preview: base.originalPreview,
+        preparedBase64: base.originalBase64,
+        rotation: 0,
+        crop: undefined,
+      };
+    }
+    const prepared = await nativePort.prepare({
+      mediaType: base.originalSource.mediaType,
+      dataBase64: base.originalBase64,
+      rotation,
+      crop,
+    });
+    signal.throwIfAborted();
+    const preview = await renderPreparedBase64Preview(prepared.mediaType, prepared.previewBase64, signal);
+    return {
+      ...base,
+      source: {
+        sha256: prepared.sha256,
+        mediaType: prepared.mediaType,
+        width: prepared.width,
+        height: prepared.height,
+        byteLength: prepared.byteLength,
+        exifOrientationApplied: prepared.exifOrientationApplied,
+      },
+      preview,
+      preparedBase64: prepared.previewBase64,
+      preparedByNative: true,
+      rotation,
+      crop,
+    };
+  }
+
   function load(file: File) {
     if (dirty && !window.confirm("Zastąpić zdjęcie i porzucić niewyeksportowaną korektę?")) return;
-    void run("Wczytywanie zdjęcia…", (signal) => inspectLocalImage(file, signal), (opened) => {
+    void run("Wczytywanie zdjęcia…", async (signal) => {
+      const inspected = await inspectLocalImage(file, signal);
+      // In desktop mode, run untrusted JPEGs through native Rust EXIF normalization & metadata stripping immediately.
+      if (nativePort && inspected.originalSource.mediaType === "image/jpeg") {
+        return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
+      }
+      return inspected;
+    }, (opened) => {
       setImage(opened);
       syncCropDraft(opened);
       setProposal(undefined);
@@ -172,11 +274,26 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (file) load(file);
   }
 
+  function discoverOllama() {
+    if (!nativePort?.discoverOllama) return;
+    void run("Wykrywanie lokalnych modeli Ollama (127.0.0.1)…", () => nativePort.discoverOllama!(), (discovered) => {
+      if (discovered.length === 0) {
+        setStatus({ message: "Serwer Ollama działa, ale nie wykryto lokalnych (niechmurowych) modeli." });
+        return;
+      }
+      setCatalog((prev) => {
+        const withoutOldOllama = prev.filter((item) => item.providerId !== "ollama");
+        return [...withoutOldOllama, ...discovered];
+      });
+      setStatus({ message: `Wykryto ${discovered.length} lokalnych modeli Ollama (wyłącznie loopback).` });
+    });
+  }
+
   function applyTransform(rotation: OcrRotation, crop: OcrPixelRect | undefined, label: string) {
     if (!image) return;
     void run(
       "Przygotowywanie kadru bez metadanych…",
-      (signal) => prepareLocalTransform(image, rotation, crop, signal),
+      (signal) => prepareWithNativeOrLocal(image, rotation, crop, signal),
       (prepared) => {
         setImage(prepared);
         syncCropDraft(prepared);
@@ -224,16 +341,16 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       });
       return;
     }
-    if (selectedModel.execution === "remote") {
+    if (selectedModel.execution === "remote" || !selectedModel.liveEnabled) {
       if (!imageApproved) {
         setStatus({
-          message: "Zaznacz jawne zatwierdzenie dokładnie tego przygotowanego obrazu przed wysłaniem do dostawcy.",
+          message: "Zaznacz jawne zatwierdzenie dokładnie tego przygotowanego obrazu przed uruchomieniem modelu.",
           error: true,
         });
         return;
       }
       setStatus({
-        message: `Wysyłka do ${selectedModel.providerId} (${selectedModel.modelId}) jest zablokowana w trybie testowym do czasu zaliczenia R04 i zatwierdzenia budżetu O03. Żadne dane nie zostały wysłane.`,
+        message: `Wysyłka do ${selectedModel.providerId} (${selectedModel.modelId}) jest zablokowana w trybie testowym do czasu zatwierdzenia O03 / uruchomienia produkcyjnego OCR. Żadne dane nie zostały wysłane.`,
         error: true,
       });
       return;
@@ -282,10 +399,11 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   const locked = busy || exporting;
   const illegibleBlocks = proposal?.blocks?.filter((b) => b.kind === "illegible") ?? [];
+  const requiresExplicitApproval = selectedModel.execution === "remote" || !selectedModel.liveEnabled;
 
   return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
     <p className="ocr-notice">
-      Tryb testowy OCR (T30/O05). Obraz jest lokalnie normalizowany i pozbawiany metadanych przed ewentualnym wysłaniem; zdalni dostawcy pozostają zablokowani do odbioru R04 i O03.
+      Tryb testowy OCR (T30/O05 · {nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania produkcyjne pozostają zablokowane do decyzji O03.
     </p>
     <div className="ocr-toolbar">
       <button type="button" disabled={locked} onClick={() => {
@@ -296,12 +414,17 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         <input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" aria-label="Importuj zdjęcie" disabled={locked} onChange={selectFile} />
       </label>
       <button type="button" disabled={locked} onClick={() => load(fixtureFile())}>Wczytaj próbkę</button>
+      {nativePort?.discoverOllama && (
+        <button type="button" disabled={locked} onClick={discoverOllama}>
+          <RefreshCw size={15} aria-hidden="true" /> Wykryj lokalne modele Ollama
+        </button>
+      )}
       {busy && <button type="button" onClick={() => {
         active.current?.abort();
         setStatus({ message: "Anulowanie…" });
       }}>Anuluj operację</button>}
       {image && <button type="button" disabled={locked} onClick={transcribe}>
-        {selectedModel.execution === "remote" ? "Wyślij do wybranego modelu" : "Pokaż transkrypcję testową"}
+        {requiresExplicitApproval ? "Wyślij do wybranego modelu" : "Pokaż transkrypcję testową"}
       </button>}
     </div>
 
@@ -348,14 +471,14 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       <div className="ocr-estimate-row">
         {estimate ? (
           <span>
-            Szacunek przed wysyłką: ~{estimate.inputTokens} tok. wejścia ({estimate.imageUnits ?? 1} kafelk.) + maks. {estimate.outputCap} tok. wyjścia · koszt: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
+            Szacunek przed wysyłką (orientacyjny, nie jest górną granicą tokenizacji): ~{estimate.inputTokens} tok. wejścia (w tym {estimate.imageUnits ?? 0} tok. obrazu) + maks. {estimate.outputCap} tok. wyjścia · koszt bazowy: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong> · rezerwacja (+20%): <strong>{formatMicroUsd(estimate.budgetDebitMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
           </span>
         ) : (
           <span>Wybrany model nie obsługuje wejścia obrazowego — wycena i wysyłka są zablokowane.</span>
         )}
       </div>
 
-      {selectedModel.execution === "remote" && (
+      {requiresExplicitApproval && (
         <label className="ocr-approval-check">
           <input
             type="checkbox"
@@ -364,7 +487,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             onChange={(event) => setApprovedBinding(event.target.checked ? currentBinding : null)}
           />
           <span>
-            Jawnie zatwierdzam wysłanie dokładnie tego przygotowanego obrazu (<code>{image.source.sha256.slice(0, 12)}…</code>, {image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).
+            Jawnie zatwierdzam przekazanie dokładnie tego przygotowanego obrazu (<code>{image.source.sha256.slice(0, 12)}…</code>, {image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).
           </span>
         </label>
       )}

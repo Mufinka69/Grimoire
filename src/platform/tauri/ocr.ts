@@ -16,9 +16,20 @@ interface RawCatalogEntry {
 }
 
 function toOption(entry: RawCatalogEntry): OcrModelOption {
-  const mode = entry.execution === "local"
-    ? (entry.supportsVision ? "lokalny testowy · wizja" : "lokalny testowy · tylko tekst")
-    : (entry.liveEnabled ? "zdalny · wizja" : "wizja · zdalny zablokowany do R04/O03");
+  let mode: string;
+  if (entry.providerId === "deterministic") {
+    mode = entry.supportsVision
+      ? "lokalny testowy · wizja · deterministyczny"
+      : "lokalny testowy · tylko tekst · brak wizji";
+  } else if (entry.providerId === "ollama") {
+    mode = entry.supportsVision
+      ? "lokalny Ollama loopback · wizja · 0 USD"
+      : "lokalny Ollama loopback · tylko tekst · brak wizji";
+  } else {
+    mode = entry.liveEnabled
+      ? "zdalny · wizja"
+      : "wizja · zdalny zablokowany do O03";
+  }
   return {
     providerId: entry.providerId,
     recipientId: entry.recipientId,
@@ -35,10 +46,25 @@ function toOption(entry: RawCatalogEntry): OcrModelOption {
   };
 }
 
+function sortCatalog(entries: OcrModelOption[]): OcrModelOption[] {
+  return [...entries].sort((a, b) => {
+    const score = (m: OcrModelOption) =>
+      m.providerId === "deterministic" && m.supportsVision ? 0
+        : m.providerId === "deterministic" ? 1
+        : m.providerId === "ollama" ? 2
+        : 3;
+    return score(a) - score(b);
+  });
+}
+
 export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
   return {
     async catalog() {
       const rows = await invoke<RawCatalogEntry[]>("ai_ocr_catalog");
+      return sortCatalog(rows.map(toOption));
+    },
+    async discoverOllama() {
+      const rows = await invoke<RawCatalogEntry[]>("ai_ollama_discover");
       return rows.map(toOption);
     },
     prepare: (input) => invoke("ai_ocr_prepare", { input }),

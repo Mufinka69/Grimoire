@@ -21,8 +21,46 @@ export interface InspectedLocalImage {
   readonly originalSource: OcrImageSource;
   readonly originalPreview: HTMLCanvasElement;
   readonly originalBlob: Blob;
+  readonly originalBase64: string;
+  readonly preparedBase64: string;
+  readonly preparedByNative: boolean;
   readonly rotation: OcrRotation;
   readonly crop?: OcrPixelRect;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function renderPreparedBase64Preview(
+  mediaType: OcrImageSource["mediaType"],
+  preparedBase64: string,
+  signal: AbortSignal,
+): Promise<HTMLCanvasElement> {
+  signal.throwIfAborted();
+  const bytes = base64ToBytes(preparedBase64);
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: mediaType }));
+  try {
+    signal.throwIfAborted();
+    checkDimensions(bitmap.width, bitmap.height);
+    return makePreviewCanvas(bitmap, bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
 }
 
 function invalidImage(): never {
@@ -159,9 +197,11 @@ export async function inspectLocalImage(file: File, signal: AbortSignal): Promis
   signal.throwIfAborted();
   const bytes = await file.arrayBuffer();
   signal.throwIfAborted();
-  const header = readImageHeader(new Uint8Array(bytes));
+  const rawView = new Uint8Array(bytes);
+  const header = readImageHeader(rawView);
   const sha256 = await sha256Hex(bytes);
   signal.throwIfAborted();
+  const originalBase64 = bytesToBase64(rawView);
   const originalBlob = new Blob(header.parts, { type: header.mediaType });
   const bitmap = await createImageBitmap(originalBlob);
   try {
@@ -183,6 +223,9 @@ export async function inspectLocalImage(file: File, signal: AbortSignal): Promis
       originalSource: source,
       originalPreview: preview,
       originalBlob,
+      originalBase64,
+      preparedBase64: originalBase64,
+      preparedByNative: false,
       rotation: 0,
       crop: undefined,
     };
@@ -203,6 +246,8 @@ export async function prepareLocalTransform(
       ...image,
       source: image.originalSource,
       preview: image.originalPreview,
+      preparedBase64: image.originalBase64,
+      preparedByNative: false,
       rotation: 0,
       crop: undefined,
     };
@@ -256,6 +301,7 @@ export async function prepareLocalTransform(
       throw new Error("Przygotowany obraz przekracza limit 8 MiB.");
     }
     signal.throwIfAborted();
+    const preparedBase64 = bytesToBase64(new Uint8Array(pngBytes));
     const sha256 = await sha256Hex(pngBytes);
     const preview = makePreviewCanvas(outCanvas, outW, outH);
     const source: OcrImageSource = {
@@ -270,6 +316,8 @@ export async function prepareLocalTransform(
       ...image,
       source,
       preview,
+      preparedBase64,
+      preparedByNative: false,
       rotation,
       crop,
     };

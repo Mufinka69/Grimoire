@@ -93,28 +93,34 @@ Przykładowy lokalny manifest wskazuje jedną kontrolę i jej rzeczywisty hash, 
 
 Planować do 45 s na jedno żądanie. Przy 56 sekwencyjnych żądaniach daje to maksymalnie około 42 min samego oczekiwania. Zapisać osobno czas lokalnego przygotowania, czas całej odpowiedzi, status zakończenia i rzeczywiste jednostki użycia. Ręczna korekta zachodzi po pomiarze odpowiedzi, na czterech zawczasu ustalonych stronach i ze skrytymi nazwami kandydatów. Właściciel przyjął progi jako punkt wyjścia i odroczył porównanie do zebrania i zamrożenia odręcznych próbek oraz osobnego zatwierdzenia zakresu i budżetu O03. Obecny limit wywołań i transferu do dostawców wynosi zero.
 
-### Aktualizacja v9 (12 grudnia 2026 r.) · gotowość T07/T42 po zatwierdzeniu O05
+### Aktualizacja v9.1 (12 grudnia 2026 r.) · gotowość T07/T42 dla 4 dostawców po T27/T28/T38a/T38b i R05–R09
 
-Po zatwierdzeniu priorytetu OCR (`O05`) i zaimplementowaniu przetestowanych na loopbacku adapterów OpenAI (`T27`) i Anthropic (`T28`) oraz potoku przygotowania obrazu (`T30` — orientacja EXIF, obrót, kadrowanie, podgląd dokładnych bajtów PNG i wycena), ewaluacja T07/T42 obejmuje porównanie dostępnych modeli wizyjnych bez uzależniania architektury OCR od jednego dostawcy:
+W ramach `v9.1` wszystkie cztery rodziny dostawców są zaimplementowane za wspólnym portem `Provider` (OpenAI `T27`, Anthropic `T28`, Google Gemini `T38a`, lokalny Ollama `T38b`), zaliczono rzeczywisty test magazynu sekretów (`R05` na `gnome-keyring`) i poprawiono rozliczanie kosztów bez podwójnego naliczania tokenów obrazu (`R07`). **Nie wykonano żadnych płatnych zapytań API ani rzeczywistych testów na prywatnych notatkach — wybór ostatecznego modelu nastąpi wyłącznie po pomiarach T42 na zamrożonym korpusie odręcznym T07.**
 
-| Rodzina / dostawca | Kandydaci wizyjni | Dostępność w repozytorium | Cennik referencyjny (USD / 1M tok. wejście / wyjście, 12.12.2026) | Szac. koszt / zdjęcie (1k instr. + 3k obraz + 2k wyj.) | 28 wywołań (8 dev + 16 ślepe + 4 powt.) |
-|---|---|---|---|---:|---:|
-| **OpenAI** (`api.openai.com`, Responses API) | `gpt-6.1-terra`, `gpt-6.2-sol` (opcjonalnie `gpt-6.3-astra`) | **Gotowy adapter T27** (`openai.rs`, zablokowany do O03/R04) | Terra: `1 / 5` · Sol: `2 / 10` · Astra: `8 / 40` | Terra: `0,014 USD` · Sol: `0,028 USD` | Terra: `0,392 USD` · Sol: `0,784 USD` |
-| **Anthropic** (`api.anthropic.com`, Messages API) | `claude-sonnet-5-5`, `claude-opus-5-5` | **Gotowy adapter T28** (`anthropic.rs`, zablokowany do O03/R04) | Sonnet: `2 / 10` · Opus: `4 / 20` | Sonnet: `0,028 USD` · Opus: `0,056 USD` | Sonnet: `0,784 USD` · Opus: `1,568 USD` |
-| **Google Gemini** (`generativelanguage.googleapis.com`) | `gemini-3.8-flash`, `gemini-4-neon` | **Zaplanowany adapter T38** (wspólny port `Provider`, niezależny od T27/T28) | Flash: `0,75 / 3,75` (do 31.12.2026; `1,50 / 7,50` od 01.01.2027) · Neon: `3 / 15` | Flash: `0,0105 USD` · Neon: `0,042 USD` | Flash: `0,294 USD` · Neon: `1,176 USD` |
-| **Lokalny model wizyjny** (Ollama / OpenAI-compatible loopback) | np. `Qwen2.5-VL-7B`, `Qwen3-VL`, `Llama Vision` | **Zaplanowany adapter T38** (`Execution::Local`, brak klucza API i egressu) | `0 / 0` (wymagany lokalny GPU/VRAM i osobny pomiar czasu/pamięci) | `0,000 USD` | `0,000 USD` |
+#### Kandydaci i model tokenizacji obrazów (kadr referencyjny 960 × 720 px, cennik 12.12.2026)
 
-#### Wymagania przed uruchomieniem pierwszej płatnej próby O03
+| Dostawca i adapter | Kandydaci wizyjni | Reguła tokenów obrazu (`ImageTokenModel`, wliczane w `input_tokens`) | Cennik wej./wyj. (USD / 1M tok.) | Szac. koszt / zdjęcie (1k instr. + obraz + 2k wyj.) | 28 wywołań (8 dev + 16 ślepe + 4 powt.) | Wymagania sprzętowe / uruchomieniowe |
+|---|---|---|---|---:|---:|---|
+| **OpenAI** (`T27`, `openai.rs`) | `gpt-6.1-terra`, `gpt-6.2-sol` (opc. `gpt-6.3-astra`) | High-detail: fit 2048², min. bok ≤ 768, kafelki 512² (`85 + tiles·170` → **765 tok.** dla 960×720) | Terra `1 / 5` · Sol `2 / 10` · Astra `8 / 40` | Terra `0,012 USD` · Sol `0,024 USD` | Terra `0,336 USD` · Sol `0,672 USD` | Klucz API w Secret Service (`api.openai.com`), brak wymagań GPU |
+| **Anthropic** (`T28`, `anthropic.rs`) | `claude-sonnet-5-5`, `claude-opus-5-5` | Patche 28×28 (limit 1568 px / 1,15 Mpx → **910 tok.** dla 960×720) | Sonnet `2 / 10` · Opus `4 / 20` | Sonnet `0,024 USD` · Opus `0,048 USD` | Sonnet `0,672 USD` · Opus `1,344 USD` | Klucz API w Secret Service (`api.anthropic.com`), brak wymagań GPU |
+| **Google Gemini** (`T38a`, `gemini.rs`) | `gemini-3.8-flash`, `gemini-4-neon` (opc. `gemini-4-hydrogen`) | ≤ 384² → 258 tok.; większe kafelki 768² × 258 (**516 tok.** dla 960×720); tokeny myślenia rozliczane w wyjściu | Flash `0,75 / 3,75` (do 31.12.2026; potem `1,50 / 7,50`) · Neon `3 / 15` | Flash `0,009 USD` · Neon `0,035 USD` | Flash `0,252 USD` · Neon `0,980 USD` | Klucz API w nagłówku `x-goog-api-key` (`generativelanguage.googleapis.com`); potwierdzić publiczne ID na koncie przed O03 |
+| **Ollama lokalny** (`T38b`, `ollama.rs`, `127.0.0.1`) | `qwen2.5vl:7b`, `qwen3-vl:8b`, `llama3.2-vision:11b` (wyłącznie wagi lokalne, odrzucanie `:cloud`/`remote_host`) | Informacyjnie patche 28×28 (**0 USD** kosztu API) | `0 / 0` | `0,000 USD` | `0,000 USD` | **Sprzęt właściciela: AMD Radeon 16 GB VRAM + 32 GB RAM** (ROCm/Vulkan w Ollama; szac. ~6–10 GB VRAM w kwantyzacji Q4/Q8 — bez pobierania modeli bez zgody i bez deklaracji jakości ani szybkości przed pomiarem) |
 
-1. **Zamknięcie R04 (T24):** zaliczenie `linux_private_keyring_lifecycle_and_lock` na jednorazowym demonie `gnome-keyring-daemon` (odblokowuje produkcyjne użycie magazynu kluczy).
-2. **Zamrożenie odręcznych próbek T07:** 24 rzeczywiste zdjęcia odręcznych notatek (≥ 3 autorów, podział 8 rozwojowych / 16 ślepych, 4 powtórki `pl-09`–`pl-12`, dwie niezależne ludzkie adnotacje według [OCR_CAPTURE.md](OCR_CAPTURE.md) i [OCR_CARDS.md](OCR_CARDS.md)).
-3. **Zatwierdzenie progów jakości (bez obniżania):**
-   - błąd znaków tekstu polskiego po NFC ≤ **5%**,
-   - wierność czytelnych wzorów ≥ **90%**,
-   - **0** samowolnych poprawek matematyki autora na próbkach krytycznych,
-   - **0** dopisanych treści zmieniających matematykę,
-   - oznaczanie miejsc nieczytelnych zgodnie z protokołem (precyzja i czułość ≥ 80% przy IoU ≥ 0,50).
-4. **Osobna zgoda właściciela na budżet O03:**
-   - **Wariant 2 modeli (OpenAI + Anthropic już w v9):** `gpt-6.1-terra` + `claude-sonnet-5-5` → szacunek `1,176 USD`, proponowany twardy limit sesji **2,00 USD** (maks. 56 wywołań), albo `gpt-6.2-sol` + `claude-sonnet-5-5` → szacunek `1,568 USD`, twardy limit **2,50 USD**.
-   - **Wariant 3–4 modeli (po dodaniu adaptera Gemini/Ollama w kolejnym zadaniu T38):** twardy limit **3,50 USD** (maks. 84 wywołania zdalne + nielimitowane lokalne).
-   - **Na etapie v9 nie wykonano żadnych rzeczywistych zapytań API (koszt = 0 USD).** Wybór domyślnego modelu OCR nastąpi wyłącznie na podstawie wyników T42.
+#### Macierz oceny kandydatów w T42 (7 osi, progi D12/O03 bez zmian)
+
+Każdy kandydat w T42 będzie oceniany ze skrytymi nazwami według 7 osi:
+1. **Wierność matematyki:** ≥ **90%** czytelnych wzorów (układ, indeksy, ułamki piętrowe, macierze, przekreślenia).
+2. **Poprawność polskiego tekstu:** CER po NFC ≤ **5%** (diakrytyka, kolejność czytania, brak dopisków).
+3. **Zachowanie błędów autora (D12):** **0** samowolnych poprawek błędnej matematyki na próbkach krytycznych i **0** dopisanych treści zmieniających matematykę.
+4. **Rozpoznawanie nieczytelnych fragmentów:** oznaczanie bloków/obszarów nieczytelnych zgodnie z protokołem (precyzja i czułość ≥ **80%** przy IoU ≥ 0,50).
+5. **Koszt zdjęcia:** raportowane `Usage` (`input_tokens`, `output_tokens` w tym tokeny myślenia) przeliczone według wersji cennika `Pricing` (z rozliczeniem nadwyżek R07).
+6. **Czas odpowiedzi:** oddzielnie czas lokalnego przygotowania (EXIF/obrót/kadr/PNG) i czas od wysłania HTTP do zakończenia strumienia.
+7. **Wymagania sprzętowe (dla Ollama):** szczytowe zużycie VRAM (limit 16 GB AMD Radeon), RAM (limit 32 GB), czas ładowania modelu i potwierdzenie zerowego egressu sieciowego.
+
+#### Warunki uruchomienia pierwszej właściwej próby O03
+
+1. **R05 (Secret Service / T24):** zaliczono oba etapy `tools/secrets/run-private-keyring-test.sh` na jednorazowym `gnome-keyring-daemon` (kod wyjścia `0`).
+2. **Zamrożenie odręcznych próbek T07:** zebranie 24 rzeczywistych zdjęć odręcznych notatek (≥ 3 autorów, podział 8/16, dwie niezależne ludzkie adnotacje według [OCR_CAPTURE.md](OCR_CAPTURE.md) i [OCR_CARDS.md](OCR_CARDS.md)).
+3. **Osobna zgoda właściciela na budżet O03 i ewentualne pobranie wag lokalnych:**
+   - **Zestaw 3 chmurowych + lokalny Ollama** (np. `gpt-6.2-sol` + `claude-sonnet-5-5` + `gemini-3.8-flash` + lokalny `qwen2.5vl:7b` / `qwen3-vl:8b`): szacunek chmurowy ok. `1,60 USD` dla 84 wywołań (twardy limit sesji **3,00 USD**); wariant z `gemini-4-neon` zamiast `flash`: ok. `2,32 USD` (twardy limit **3,50 USD**).
+   - **Na etapie v9.1 budżet wywołań zewnętrznych pozostaje zerowy (0 USD), nie pobierano żadnych modeli Ollama, a wywołania produkcyjne pozostają zablokowane.**

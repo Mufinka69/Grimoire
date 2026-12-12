@@ -56,9 +56,94 @@ async function checkT05() {
   log("OK kanał, migawka, anulowanie, jeden stan końcowy");
 }
 
+async function checkOcrNativeIpc() {
+  const catalog = await invoke("ai_ocr_catalog");
+  assert(catalog.some((m) => m.providerId === "openai" && !m.liveEnabled), "catalog openai");
+  assert(catalog.some((m) => m.providerId === "anthropic" && !m.liveEnabled), "catalog anthropic");
+  assert(catalog.some((m) => m.providerId === "gemini" && !m.liveEnabled), "catalog gemini");
+  assert(catalog.some((m) => m.providerId === "ollama" && m.execution === "local"), "catalog ollama");
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 30;
+  canvas.height = 20;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#2244cc";
+  ctx.fillRect(0, 0, 30, 20);
+  const dataBase64 = canvas.toDataURL("image/png").split(",")[1];
+
+  const prepared = await invoke("ai_ocr_prepare", {
+    input: {
+      mediaType: "image/png",
+      dataBase64,
+      rotation: 90,
+      crop: { x: 2, y: 4, width: 16, height: 12 },
+    },
+  });
+  assert(prepared.width === 16 && prepared.height === 12, `prepare dims: ${prepared.width}x${prepared.height}`);
+  assert(prepared.sha256.length === 64, "prepare sha256");
+
+  const estOpenAi = await invoke("ai_ocr_estimate", {
+    input: {
+      providerId: "openai",
+      recipientId: "api.openai.com",
+      modelId: "gpt-6.2-sol",
+      mediaType: prepared.mediaType,
+      width: prepared.width,
+      height: prepared.height,
+      preparedBase64: prepared.previewBase64,
+      outputCap: 500,
+    },
+  });
+  assert(estOpenAi.imageUnits === 255 && estOpenAi.costEstimateMicrousd > 0, "estimate openai");
+
+  const estGemini = await invoke("ai_ocr_estimate", {
+    input: {
+      providerId: "gemini",
+      recipientId: "generativelanguage.googleapis.com",
+      modelId: "gemini-3.8-flash",
+      mediaType: prepared.mediaType,
+      width: prepared.width,
+      height: prepared.height,
+      preparedBase64: prepared.previewBase64,
+      outputCap: 500,
+    },
+  });
+  assert(estGemini.imageUnits === 258 && estGemini.costEstimateMicrousd > 0, "estimate gemini");
+
+  const estOllama = await invoke("ai_ocr_estimate", {
+    input: {
+      providerId: "ollama",
+      recipientId: "127.0.0.1",
+      modelId: "qwen2.5vl:7b",
+      mediaType: prepared.mediaType,
+      width: prepared.width,
+      height: prepared.height,
+      preparedBase64: prepared.previewBase64,
+      outputCap: 500,
+    },
+  });
+  assert(estOllama.costEstimateMicrousd === 0 && estOllama.budgetDebitMicrousd === 0, "estimate ollama");
+
+  const textRejected = await invoke("ai_ocr_estimate", {
+    input: {
+      providerId: "deterministic",
+      recipientId: "local-test-fixture",
+      modelId: "scripted-text-v1",
+      mediaType: prepared.mediaType,
+      width: prepared.width,
+      height: prepared.height,
+      preparedBase64: prepared.previewBase64,
+      outputCap: 500,
+    },
+  }).then(() => "", (err) => err?.code ?? String(err));
+  assert(textRejected === "unsupportedImage", `text-only estimate: ${textRejected}`);
+  log("OK natywne IPC OCR: catalog (4 dostawców), prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama) i odrzucenie modelu tekstowego");
+}
+
 try {
   await checkT02();
   await checkT05();
+  await checkOcrNativeIpc();
   log("PASS P1");
 } catch (error) {
   log(`FAIL ${String(error)}`);

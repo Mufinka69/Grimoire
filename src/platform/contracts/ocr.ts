@@ -82,6 +82,7 @@ export interface LocalOcrAdapter {
 
 export interface NativeOcrPreparePort {
   catalog(): Promise<OcrModelOption[]>;
+  discoverOllama?(): Promise<OcrModelOption[]>;
   prepare(input: {
     mediaType: "image/png" | "image/jpeg";
     dataBase64: string;

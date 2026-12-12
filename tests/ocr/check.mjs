@@ -108,13 +108,29 @@ try {
   // Switch to text-only model -> pre-send rejection.
   await evaluate(`(() => {
     const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
-    sel.value = 'local-deterministic::local.test::deterministic-text-v1';
+    sel.value = 'deterministic::local-test-fixture::scripted-text-v1';
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await click("Pokaż transkrypcję testową");
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('nie obsługuje wejścia obrazowego')");
 
-  // Switch to remote vision model -> requires explicit per-image approval, then stays gated pending R04/O03.
+  // Switch to Google Gemini model -> exact Gemini 258-token estimate & cennik displayed.
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
+    sel.value = 'gemini::generativelanguage.googleapis.com::gemini-3.8-flash';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('.ocr-estimate-row')?.textContent.includes('2026-12-12-intro')");
+
+  // Switch to local Ollama model -> 0 USD estimate displayed.
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
+    sel.value = 'ollama::127.0.0.1::qwen2.5vl:7b';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('.ocr-estimate-row')?.textContent.includes('0,0000 USD')");
+
+  // Switch to remote OpenAI vision model -> requires explicit per-image approval, then stays gated pending O03.
   await evaluate(`(() => {
     const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
     sel.value = 'openai::api.openai.com::gpt-6.2-sol';
@@ -128,7 +144,7 @@ try {
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('zablokowana w trybie testowym')");
 
   assert.equal(await evaluate("ocrScenario.fetchAttempts()"), 0);
-  console.log("PASS OCR T30 local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, model selector, cost estimate, text-only rejection & remote approval gate. Runtime fetch attempts: 0.");
+  console.log("PASS OCR T30/T38 local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, 4-provider catalog (OpenAI/Anthropic/Gemini/Ollama), R07 cost estimate, text-only rejection & approval gate. Runtime fetch attempts: 0.");
 } finally {
   await send("browsingContext.close", { context });
   await send("session.end");
