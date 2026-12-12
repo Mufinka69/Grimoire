@@ -178,6 +178,30 @@ async fn read_bounded_error_body(mut response: Response, deadline: Instant) -> S
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Reads an entire HTTP response body strictly bounded by `max_bytes` and `deadline`.
+/// Fails closed with `MalformedResponse` if the body exceeds `max_bytes`.
+pub(super) async fn read_bounded_body(
+    mut response: Response,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut bytes = Vec::new();
+    loop {
+        let next = tokio::time::timeout_at(deadline, response.chunk())
+            .await
+            .map_err(|_| ProviderError::Transport)?
+            .map_err(|_| ProviderError::Transport)?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProviderError::MalformedResponse);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 pub(super) async fn race_cancel<T, F: Future<Output = T>>(
     cancel: &Cancellation,
     future: F,

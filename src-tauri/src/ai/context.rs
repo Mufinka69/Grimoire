@@ -76,6 +76,8 @@ pub struct Manifest {
     pub attempt: Uuid,
     pub conversation: Uuid,
     pub target: Target,
+    #[serde(default)]
+    pub model_version: Option<String>,
     pub policy_version: String,
     pub question: String,
     pub evidence: Vec<EvidenceSlice>,
@@ -200,6 +202,8 @@ pub struct OcrManifest {
     pub attempt: Uuid,
     pub conversation: Uuid,
     pub target: Target,
+    #[serde(default)]
+    pub model_version: Option<String>,
     pub policy_version: String,
     pub schema_version: String,
     pub image_sha256: String,
@@ -352,6 +356,7 @@ pub(super) fn select(
         attempt: Uuid::new_v4(),
         conversation,
         target,
+        model_version: None,
         policy_version: String::new(),
         question,
         evidence,

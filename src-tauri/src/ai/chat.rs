@@ -396,6 +396,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         if estimate.currency.as_deref() != Some("USD") {
             return Err(Failure::Budget);
         }
+        manifest.model_version = model.model_version.clone();
         manifest.input_tokens_estimate = estimate.input_tokens;
         manifest.cost_estimate_microusd = estimate.cost_estimate;
         manifest.reserved_microusd = estimate.budget_debit.ok_or(Failure::Budget)?;
@@ -471,6 +472,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             attempt,
             conversation,
             target,
+            model_version: model.model_version.clone(),
             policy_version: request.system_policy().version().into(),
             schema_version: ocr::SCHEMA_VERSION.into(),
             image_sha256: image.sha256().to_owned(),

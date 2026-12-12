@@ -1471,8 +1471,28 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
         image.sha256()
     );
 
-    // Ollama vision OCR (zero API cost, zero credentials, NDJSON streaming)
+    // Ollama vision OCR (zero API cost, zero credentials, R12 pre-inference verification + NDJSON streaming)
     let ollama_vis = target(ollama::PROVIDER_ID, ollama::RECIPIENT_ID, "qwen2.5vl:7b");
+    // R12: Live pre-inference check fetches /api/tags + /api/show directly before /api/chat.
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "abcdef1234567890" }
+            ]
+        })
+        .to_string(),
+    });
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "capabilities": ["completion", "vision"],
+            "model_info": { "qwen25vl.context_length": 32768 }
+        })
+        .to_string(),
+    });
     server.push(ollama_ndjson_text(
         &[&ocr_json[..40], &ocr_json[40..]],
         700,
@@ -1483,11 +1503,19 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
         .prepare_ocr_target(conv, &ollama_vis, image.clone(), 600)
         .unwrap();
     assert_eq!(prep_o_ocr.manifest().reserved_microusd, 0);
+    assert_eq!(
+        prep_o_ocr.manifest().model_version.as_deref(),
+        Some("abcdef1234567890")
+    );
     let appr_o_ocr = chat.approve_ocr(&prep_o_ocr).unwrap();
     let res_o_ocr = chat.send_ocr(&prep_o_ocr, appr_o_ocr).unwrap();
     assert_eq!(res_o_ocr.attempt.status, Status::Complete);
     let draft_o = res_o_ocr.draft.expect("valid Ollama OCR draft");
     assert_eq!(draft_o.origin().provider_id, ollama::PROVIDER_ID);
+    assert_eq!(
+        draft_o.origin().model_version.as_deref(),
+        Some("abcdef1234567890")
+    );
     assert_eq!(draft_o.origin().image_sha256, image.sha256());
     let mut rev_o = OcrReview::from_draft(draft_o);
     rev_o.approve().unwrap();
@@ -1505,12 +1533,12 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
         image.sha256()
     );
 
-    // 5. Ollama unloaded model (HTTP 404) -> UnknownModel; Gemini SAFETY -> Refused;
+    // 5. Ollama unloaded model (missing from live /api/tags -> UnknownModel); Gemini SAFETY -> Refused;
     //    Gemini key never persisted in SQLite.
     server.push(ScriptedResponse::Raw {
-        status_line: "HTTP/1.1 404 Not Found",
+        status_line: "HTTP/1.1 200 OK",
         extra_headers: "Content-Type: application/json\r\n",
-        body: r#"{"error":"model 'qwen2.5vl:7b' not found"}"#.into(),
+        body: serde_json::json!({ "models": [] }).to_string(),
     });
     let prep_missing = chat
         .prepare_target(conv, &ollama_vis, "Brak modelu.".into(), vec![], &[], 200)
@@ -1753,4 +1781,176 @@ fn r10_conversation_overrun_no_panic_and_r11_concurrent_refund_never_resurrects_
             .unwrap();
         assert_eq!(reopened_spent, 20_400);
     }
+}
+
+#[test]
+fn r12_ollama_pre_inference_verification_blocks_remote_swap_digest_change_and_oversized_metadata() {
+    let server = LoopbackServer::start();
+
+    // 1. Initial discovery sees a valid local vision model with pinned digest.
+    let pinned_digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": pinned_digest }
+            ]
+        })
+        .to_string(),
+    });
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "capabilities": ["completion", "vision"],
+            "modelfile": "FROM /var/lib/ollama/blobs/sha256-local",
+            "model_info": { "qwen25vl.context_length": 32768 }
+        })
+        .to_string(),
+    });
+    let discovered = OllamaProvider::discover_loopback(&server.addr).unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].model_version.as_deref(), Some(pinned_digest));
+    server.take_requests();
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    let ollama = OllamaProvider::with_models(server.addr.clone(), discovered).unwrap();
+    let registry = ProviderRegistry::new(vec![Box::new(ollama)]).unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        100_000,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+    let tgt = target(ollama::PROVIDER_ID, ollama::RECIPIENT_ID, "qwen2.5vl:7b");
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+
+    // 2. SWAP-TO-REMOTE AFTER DISCOVERY: /api/tags still matches digest, but /api/show
+    //    reveals the model was replaced with a cloud/remote proxy (remote_host / FROM https://).
+    //    Inference MUST abort before /api/chat receives any user image!
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": pinned_digest }
+            ]
+        })
+        .to_string(),
+    });
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "capabilities": ["completion", "vision"],
+            "remote_host": "https://api.ollama.com",
+            "modelfile": "FROM https://ollama.com/library/qwen2.5vl:cloud"
+        })
+        .to_string(),
+    });
+    let prep1 = chat
+        .prepare_ocr_target(conv, &tgt, image.clone(), 500)
+        .unwrap();
+    assert_eq!(
+        prep1.manifest().model_version.as_deref(),
+        Some(pinned_digest)
+    );
+    let appr1 = chat.approve_ocr(&prep1).unwrap();
+    let res1 = chat.send_ocr(&prep1, appr1).unwrap();
+    assert_eq!(res1.attempt.status, Status::Failed);
+    assert_eq!(res1.attempt.failure.as_deref(), Some("invalid_request"));
+    assert!(res1.draft.is_none());
+    let reqs1 = server.take_requests();
+    assert_eq!(reqs1.len(), 2);
+    assert!(reqs1.iter().all(|r| !r.headers.contains("/api/chat")));
+
+    // 3. DIGEST SWAP AFTER DISCOVERY: /api/tags returns a different digest for the same tag.
+    //    Inference MUST abort before /api/chat!
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "ffffffffffffffffffffffffffffffff" }
+            ]
+        })
+        .to_string(),
+    });
+    let prep2 = chat
+        .prepare_ocr_target(conv, &tgt, image.clone(), 500)
+        .unwrap();
+    let appr2 = chat.approve_ocr(&prep2).unwrap();
+    let res2 = chat.send_ocr(&prep2, appr2).unwrap();
+    assert_eq!(res2.attempt.status, Status::Failed);
+    assert_eq!(res2.attempt.failure.as_deref(), Some("invalid_request"));
+    let reqs2 = server.take_requests();
+    assert_eq!(reqs2.len(), 1);
+    assert!(reqs2.iter().all(|r| !r.headers.contains("/api/chat")));
+
+    // 4. METADATA READ ERROR (/api/show 500): fail closed, zero /api/chat calls.
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": pinned_digest }
+            ]
+        })
+        .to_string(),
+    });
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 500 Internal Server Error",
+        extra_headers: "",
+        body: "err".into(),
+    });
+    let prep3 = chat
+        .prepare_ocr_target(conv, &tgt, image.clone(), 500)
+        .unwrap();
+    let appr3 = chat.approve_ocr(&prep3).unwrap();
+    let res3 = chat.send_ocr(&prep3, appr3).unwrap();
+    assert_eq!(res3.attempt.status, Status::Failed);
+    assert_eq!(res3.attempt.failure.as_deref(), Some("transport"));
+    let reqs3 = server.take_requests();
+    assert!(reqs3.iter().all(|r| !r.headers.contains("/api/chat")));
+
+    // 5. OVERSIZED /api/tags (> 1 MiB) is rejected before parsing.
+    let huge_tags = format!(
+        "{{\"models\":[{{\"name\":\"{}\"}}]}}",
+        "a".repeat(ollama::MAX_TAGS_BYTES + 128)
+    );
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: huge_tags,
+    });
+    assert_eq!(
+        OllamaProvider::discover_loopback(&server.addr),
+        Err(ProviderError::MalformedResponse)
+    );
+    server.take_requests();
+
+    // 6. UNVERIFIED STATIC MODEL (OllamaProvider::new() with model_version: None) refuses inference.
+    let unverified_reg = ProviderRegistry::new(vec![Box::new(OllamaProvider::new())]).unwrap();
+    let chat_unv = Chat::with_registry(
+        &profile.writer,
+        unverified_reg,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        100_000,
+    )
+    .unwrap();
+    let conv_u = chat_unv.create_conversation().unwrap();
+    let prep_u = chat_unv
+        .prepare_ocr_target(conv_u, &tgt, image, 500)
+        .unwrap();
+    assert_eq!(prep_u.manifest().model_version, None);
+    let appr_u = chat_unv.approve_ocr(&prep_u).unwrap();
+    let res_u = chat_unv.send_ocr(&prep_u, appr_u).unwrap();
+    assert_eq!(res_u.attempt.status, Status::Failed);
+    assert_eq!(res_u.attempt.failure.as_deref(), Some("invalid_request"));
+    assert_eq!(server.take_requests().len(), 0);
 }

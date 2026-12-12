@@ -1,6 +1,17 @@
-//! Local Ollama vision & text adapter (T38b) behind the common `Provider` port.
-//! Strictly loopback-only (`127.0.0.1` / `[::1]`), zero proxy, zero redirects,
-//! rejects remote/cloud-proxied Ollama models, zero API cost, zero model downloads.
+//! Local Ollama vision & text adapter (T38b / R12) behind the common `Provider` port.
+//!
+//! Security properties:
+//! - Strictly literal loopback only (`127.0.0.1` / `[::1]`), zero proxy, zero redirects.
+//! - Never trusts model names or cached `/api/tags` alone: verifies BOTH `/api/tags`
+//!   (presence, local size, exact pinned digest) AND `/api/show` (capabilities, modelfile,
+//!   absence of remote/cloud markers) with bounded response sizes directly before every
+//!   authorized inference call.
+//! - Rejects unverified models, digest mismatches, remote/cloud proxies, and metadata
+//!   read errors fail-closed.
+//! - Note: Loopback transport alone does NOT prove the external `ollama` daemon cannot
+//!   reach the internet; private notes require OS-level network isolation (e.g. dedicated
+//!   network namespace / bubblewrap `--unshare-net` or firewall policy) as documented in
+//!   `docs/P4_FOUNDATION.md` and `reports/ARCHITECT.md`.
 
 use std::time::Duration;
 
@@ -12,7 +23,7 @@ use super::{
     http_stream::{
         MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
         append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
-        read_ndjson_stream, run_async, validate_endpoint,
+        read_bounded_body, read_ndjson_stream, run_async, validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
     provider::{
@@ -27,6 +38,8 @@ pub const RECIPIENT_ID: &str = "127.0.0.1";
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DISCOVERED_MODELS: usize = 64;
+pub(super) const MAX_TAGS_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_SHOW_BYTES: usize = 512 * 1024;
 
 pub struct OllamaProvider {
     models: Vec<ModelSpec>,
@@ -41,9 +54,10 @@ impl Default for OllamaProvider {
 }
 
 impl OllamaProvider {
-    /// Static local catalog of recommended loopback candidates (no network probe,
-    /// no automatic model downloads). Use `discover_loopback` to inspect actually
-    /// installed local models on a running Ollama instance.
+    /// Static catalog of recommended local candidates for UI selection/preflight
+    /// estimation (no network probe, no automatic downloads). These entries carry
+    /// `model_version: None` (unverified) and CANNOT execute inference until
+    /// replaced with live-discovered, digest-pinned specs from `discover_loopback`.
     pub fn new() -> Self {
         Self {
             models: default_local_models(),
@@ -65,9 +79,10 @@ impl OllamaProvider {
         })
     }
 
-    /// Probes a local loopback Ollama server (`GET /api/tags` + `POST /api/show`),
-    /// distinguishing text vs vision models and strictly excluding any remote/cloud
-    /// proxy models (`remote_host`, `remote_model`, `:cloud`, or zero-byte stubs).
+    /// Probes a local loopback Ollama server (`GET /api/tags` + `POST /api/show`)
+    /// with bounded body limits, distinguishing text vs vision models, pinning the
+    /// exact model digest into `model_version`, and strictly excluding any remote,
+    /// cloud-proxied, or unverifiable models fail-closed.
     pub fn discover_loopback(base_url: &str) -> Result<Vec<ModelSpec>, ProviderError> {
         let base = base_url.trim_end_matches('/');
         let tags_url = format!("{base}/api/tags");
@@ -84,20 +99,8 @@ impl OllamaProvider {
             let client = build_client(true, timeouts)?;
             let deadline = Instant::now() + timeouts.total;
 
-            let resp = tokio::time::timeout_at(deadline, client.get(&tags_url).send())
-                .await
-                .map_err(|_| ProviderError::Transport)?
-                .map_err(|_| ProviderError::Transport)?;
-            if !resp.status().is_success() {
-                return Err(ProviderError::Transport);
-            }
-            let body = tokio::time::timeout_at(deadline, resp.text())
-                .await
-                .map_err(|_| ProviderError::Transport)?
-                .map_err(|_| ProviderError::Transport)?;
-            let parsed: Value =
-                serde_json::from_str(&body).map_err(|_| ProviderError::MalformedResponse)?;
-            let entries = parsed
+            let tags = fetch_tags_bounded(&client, &tags_url, deadline).await?;
+            let entries = tags
                 .get("models")
                 .and_then(Value::as_array)
                 .ok_or(ProviderError::MalformedResponse)?;
@@ -110,27 +113,22 @@ impl OllamaProvider {
                 if is_remote_or_cloud_model(name, entry) {
                     continue;
                 }
-                let show_info = fetch_show_info(&client, &show_url, name, deadline).await;
-                if let Some(ref info) = show_info
-                    && is_remote_or_cloud_model(name, info)
-                {
+                let Some(digest) = extract_verified_digest(entry) else {
+                    continue;
+                };
+                // Fail-closed: if `/api/show` cannot be read or validated, exclude the model.
+                let Ok(show_info) = fetch_show_bounded(&client, &show_url, name, deadline).await
+                else {
+                    continue;
+                };
+                if is_remote_or_cloud_model(name, &show_info) {
                     continue;
                 }
-                let supports_vision = show_info
-                    .as_ref()
-                    .map(detect_vision_capability)
-                    .unwrap_or(false);
-                let input_window = show_info
-                    .as_ref()
-                    .and_then(extract_context_length)
-                    .unwrap_or(16_384);
-                let digest = entry
-                    .get("digest")
-                    .and_then(Value::as_str)
-                    .map(|d| d.chars().take(12).collect::<String>());
+                let supports_vision = detect_vision_capability(&show_info);
+                let input_window = extract_context_length(&show_info).unwrap_or(16_384);
                 discovered.push(build_local_spec(
                     name,
-                    digest,
+                    Some(digest),
                     input_window,
                     supports_vision,
                 ));
@@ -229,18 +227,53 @@ impl OllamaProvider {
         if model.execution != Execution::Local || is_cloud_tag(&model.model_id) {
             return Err(ProviderError::InvalidRequest);
         }
-        let endpoint = format!("{}/api/chat", self.base_url.trim_end_matches('/'));
-        validate_endpoint(&endpoint, RECIPIENT_ID, true)?;
+        // R12: Refuse inference on unverified models lacking a pinned local digest.
+        let expected_digest = model
+            .model_version
+            .as_deref()
+            .filter(|d| valid_digest(d))
+            .ok_or(ProviderError::InvalidRequest)?;
 
-        let payload = self.build_payload(request);
+        let base = self.base_url.trim_end_matches('/');
+        let tags_url = format!("{base}/api/tags");
+        let show_url = format!("{base}/api/show");
+        let chat_url = format!("{base}/api/chat");
+        validate_endpoint(&tags_url, RECIPIENT_ID, true)?;
+        validate_endpoint(&show_url, RECIPIENT_ID, true)?;
+        validate_endpoint(&chat_url, RECIPIENT_ID, true)?;
+
         let client = build_client(true, self.timeouts)?;
         let deadline = Instant::now() + self.timeouts.total;
 
-        // Final check directly before local HTTP I/O; emit Started before transmitting (R06).
+        // R12: Re-verify live model configuration & digest directly before sending
+        // any user prompt or image payload to `/api/chat`.
+        let needs_vision = matches!(request.input, Input::Transcribe { .. })
+            || matches!(
+                &request.input,
+                Input::Explain { evidence, .. }
+                    if evidence.iter().any(|e| matches!(e.content, EvidenceContent::Image(_)))
+            );
+        race_cancel(
+            cancel,
+            verify_local_model_live(
+                &client,
+                &tags_url,
+                &show_url,
+                &model.model_id,
+                expected_digest,
+                needs_vision,
+                deadline,
+            ),
+        )
+        .await??;
+
+        let payload = self.build_payload(request);
+
+        // Final check directly before inference HTTP I/O; emit Started before transmitting (R06).
         cancel.check()?;
         emit(Event::Started);
 
-        let send_fut = client.post(&endpoint).json(&payload).send();
+        let send_fut = client.post(&chat_url).json(&payload).send();
         let response = race_cancel(cancel, tokio::time::timeout_at(deadline, send_fut))
             .await?
             .map_err(|_| ProviderError::Transport)?
@@ -352,12 +385,28 @@ impl OllamaProvider {
     }
 }
 
-async fn fetch_show_info(
+async fn fetch_tags_bounded(
+    client: &reqwest::Client,
+    tags_url: &str,
+    deadline: Instant,
+) -> Result<Value, ProviderError> {
+    let resp = tokio::time::timeout_at(deadline, client.get(tags_url).send())
+        .await
+        .map_err(|_| ProviderError::Transport)?
+        .map_err(|_| ProviderError::Transport)?;
+    if !resp.status().is_success() {
+        return Err(ProviderError::Transport);
+    }
+    let body = read_bounded_body(resp, deadline, MAX_TAGS_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|_| ProviderError::MalformedResponse)
+}
+
+async fn fetch_show_bounded(
     client: &reqwest::Client,
     show_url: &str,
     model_name: &str,
     deadline: Instant,
-) -> Option<Value> {
+) -> Result<Value, ProviderError> {
     let resp = tokio::time::timeout_at(
         deadline,
         client
@@ -366,20 +415,65 @@ async fn fetch_show_info(
             .send(),
     )
     .await
-    .ok()?
-    .ok()?;
-    if !resp.status().is_success() {
-        return None;
+    .map_err(|_| ProviderError::Transport)?
+    .map_err(|_| ProviderError::Transport)?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(ProviderError::UnknownModel);
     }
-    let body = tokio::time::timeout_at(deadline, resp.text())
-        .await
-        .ok()?
-        .ok()?;
-    serde_json::from_str(&body).ok()
+    if !resp.status().is_success() {
+        return Err(ProviderError::Transport);
+    }
+    let body = read_bounded_body(resp, deadline, MAX_SHOW_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|_| ProviderError::MalformedResponse)
 }
 
-/// Rejects any Ollama model that proxies inference to a remote/cloud host instead
-/// of executing strictly on local hardware.
+async fn verify_local_model_live(
+    client: &reqwest::Client,
+    tags_url: &str,
+    show_url: &str,
+    model_id: &str,
+    expected_digest: &str,
+    needs_vision: bool,
+    deadline: Instant,
+) -> Result<(), ProviderError> {
+    let tags = fetch_tags_bounded(client, tags_url, deadline).await?;
+    let entries = tags
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or(ProviderError::MalformedResponse)?;
+    let entry = entries
+        .iter()
+        .find(|item| item.get("name").and_then(Value::as_str) == Some(model_id))
+        .ok_or(ProviderError::UnknownModel)?;
+    if is_remote_or_cloud_model(model_id, entry) {
+        return Err(ProviderError::InvalidRequest);
+    }
+    let current_digest = extract_verified_digest(entry).ok_or(ProviderError::InvalidRequest)?;
+    if current_digest != expected_digest {
+        return Err(ProviderError::InvalidRequest);
+    }
+    let show = fetch_show_bounded(client, show_url, model_id, deadline).await?;
+    if is_remote_or_cloud_model(model_id, &show) {
+        return Err(ProviderError::InvalidRequest);
+    }
+    if needs_vision && !detect_vision_capability(&show) {
+        return Err(ProviderError::UnsupportedImage);
+    }
+    Ok(())
+}
+
+fn valid_digest(digest: &str) -> bool {
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    (12..=128).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn extract_verified_digest(entry: &Value) -> Option<String> {
+    let digest = entry.get("digest")?.as_str()?.trim();
+    valid_digest(digest).then(|| digest.to_owned())
+}
+
+/// Rejects any Ollama model that proxies inference to a remote/cloud host or
+/// lacks verified local weights.
 pub(crate) fn is_remote_or_cloud_model(name: &str, meta: &Value) -> bool {
     if is_cloud_tag(name) {
         return true;
@@ -400,6 +494,22 @@ pub(crate) fn is_remote_or_cloud_model(name: &str, meta: &Value) -> bool {
     }
     if meta.get("size").and_then(Value::as_u64) == Some(0) {
         return true;
+    }
+    if let Some(modelfile) = meta.get("modelfile").and_then(Value::as_str) {
+        for line in modelfile.lines() {
+            let trimmed = line.trim();
+            if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("FROM ") {
+                let target = trimmed[5..].trim().to_ascii_lowercase();
+                if target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.contains("ollama.com")
+                    || target.ends_with(":cloud")
+                    || target.contains("-cloud")
+                {
+                    return true;
+                }
+            }
+        }
     }
     false
 }
@@ -457,7 +567,7 @@ fn vision_limits() -> ImageLimits {
 
 fn build_local_spec(
     model_id: &str,
-    version: Option<String>,
+    verified_digest: Option<String>,
     input_window: u32,
     supports_vision: bool,
 ) -> ModelSpec {
@@ -465,7 +575,7 @@ fn build_local_spec(
         provider_id: PROVIDER_ID.into(),
         recipient_id: RECIPIENT_ID.into(),
         model_id: model_id.into(),
-        model_version: version,
+        model_version: verified_digest,
         execution: Execution::Local,
         input_window,
         output_limit: 4_096,
@@ -477,17 +587,13 @@ fn build_local_spec(
 }
 
 fn default_local_models() -> Vec<ModelSpec> {
-    // Candidate local vision models sized for 16 GB VRAM / 32 GB RAM (quality
-    // and speed remain unverified until measured on T07/T42).
+    // Candidate local vision models sized for AMD Radeon 16 GB VRAM / 32 GB RAM.
+    // `model_version: None` marks them as unverified static recommendations so
+    // inference is strictly blocked until live discovery verifies their local digest.
     vec![
-        build_local_spec("qwen2.5vl:7b", Some("local-loopback".into()), 32_768, true),
-        build_local_spec("qwen3-vl:8b", Some("local-loopback".into()), 32_768, true),
-        build_local_spec(
-            "llama3.2-vision:11b",
-            Some("local-loopback".into()),
-            16_384,
-            true,
-        ),
+        build_local_spec("qwen2.5vl:7b", None, 32_768, true),
+        build_local_spec("qwen3-vl:8b", None, 32_768, true),
+        build_local_spec("llama3.2-vision:11b", None, 16_384, true),
     ]
 }
 
