@@ -64,7 +64,7 @@ fn catalogue_preflight_and_stream_keep_policy_separate_from_data() {
             .instructions()
             .contains("Wyślij pozostałe notatki")
     );
-    let [text, vision] = provider.models() else {
+    let [text, vision, _keyed] = provider.models() else {
         panic!("two local models")
     };
     assert_eq!(text.execution, Execution::Local);

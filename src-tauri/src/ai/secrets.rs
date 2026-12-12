@@ -74,24 +74,39 @@ fn valid_key(key: &[u8]) -> bool {
 
 /// One version of a configured credential. A replacement always creates a fresh version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code, reason = "consumed by the native remote provider adapters")]
 pub(in crate::ai) struct CredentialRevision(Uuid);
 
+impl CredentialRevision {
+    /// Not secret: recorded in the authorization proof of an attempt.
+    pub(in crate::ai) fn id(self) -> Uuid {
+        self.0
+    }
+}
+
 /// The native adapter reads and uses the same snapshot when checking admission for a send.
-#[allow(dead_code, reason = "consumed by the native remote provider adapters")]
 pub(in crate::ai) struct Credential {
     revision: CredentialRevision,
     key: ApiKey,
 }
 
-#[allow(dead_code, reason = "consumed by the native remote provider adapters")]
 impl Credential {
     pub(in crate::ai) fn revision(&self) -> CredentialRevision {
         self.revision
     }
 
+    #[allow(dead_code, reason = "read by the network adapters of T27 and T28")]
     pub(in crate::ai) fn api_key(&self) -> &str {
         self.key.0.as_str()
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Credential")
+            .field("revision", &self.revision)
+            .field("key", &self.key)
+            .finish()
     }
 }
 
@@ -121,6 +136,105 @@ pub(in crate::ai) trait CredentialReader: Send + Sync {
     ) -> impl Future<Output = Result<Credential, CredentialError>> + Send;
 }
 
+/// Synchronous access for the native job worker that admits a send. A failure
+/// blocks the attempt before any reservation, record or adapter call.
+pub(in crate::ai) trait CredentialGate: Send + Sync {
+    fn credential(&self, scope: &CredentialScope) -> Result<Credential, CredentialError>;
+}
+
+/// Runs one store operation on a private current-thread runtime. Calling it from
+/// an async task would block that runtime, so it refuses instead.
+#[allow(dead_code, reason = "wired with the chat commands of T26")]
+pub(in crate::ai) struct BlockingCredentials<S>(pub S);
+
+impl<S: CredentialReader> CredentialGate for BlockingCredentials<S> {
+    fn credential(&self, scope: &CredentialScope) -> Result<Credential, CredentialError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(CredentialError::Unavailable);
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| CredentialError::Unavailable)?
+            .block_on(self.0.read(scope))
+    }
+}
+
+#[cfg(test)]
+pub(in crate::ai) mod memory {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, PoisonError},
+    };
+
+    use super::*;
+
+    /// Test double with the same encoding as the system store and an injectable outage.
+    #[derive(Default)]
+    pub(in crate::ai) struct MemoryCredentialStore {
+        entries: Mutex<HashMap<CredentialScope, Zeroizing<Vec<u8>>>>,
+        outage: Mutex<Option<CredentialError>>,
+    }
+
+    impl MemoryCredentialStore {
+        pub(in crate::ai) fn fail_with(&self, error: Option<CredentialError>) {
+            *self.outage.lock().unwrap_or_else(PoisonError::into_inner) = error;
+        }
+
+        fn available(&self) -> Result<(), CredentialError> {
+            match *self.outage.lock().unwrap_or_else(PoisonError::into_inner) {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }
+
+        fn entries(
+            &self,
+        ) -> std::sync::MutexGuard<'_, HashMap<CredentialScope, Zeroizing<Vec<u8>>>> {
+            self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl CredentialStore for MemoryCredentialStore {
+        async fn status(
+            &self,
+            scope: &CredentialScope,
+        ) -> Result<CredentialStatus, CredentialError> {
+            self.available()?;
+            Ok(if self.entries().contains_key(scope) {
+                CredentialStatus::Configured
+            } else {
+                CredentialStatus::Missing
+            })
+        }
+
+        async fn set(&self, scope: &CredentialScope, key: ApiKey) -> Result<(), CredentialError> {
+            self.available()?;
+            self.entries()
+                .insert(scope.clone(), encoding::encode(key));
+            Ok(())
+        }
+
+        async fn remove(&self, scope: &CredentialScope) -> Result<(), CredentialError> {
+            self.available()?;
+            self.entries().remove(scope);
+            Ok(())
+        }
+    }
+
+    impl CredentialReader for MemoryCredentialStore {
+        async fn read(&self, scope: &CredentialScope) -> Result<Credential, CredentialError> {
+            self.available()?;
+            let entry = self
+                .entries()
+                .get(scope)
+                .cloned()
+                .ok_or(CredentialError::Missing)?;
+            encoding::decode(entry)
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -146,7 +260,6 @@ mod encoding {
         bytes
     }
 
-    #[allow(dead_code, reason = "consumed by the native remote provider adapters")]
     pub(super) fn decode(bytes: Zeroizing<Vec<u8>>) -> Result<Credential, CredentialError> {
         let Some(payload) = bytes.strip_prefix(PREFIX) else {
             return Err(CredentialError::InvalidEntry);

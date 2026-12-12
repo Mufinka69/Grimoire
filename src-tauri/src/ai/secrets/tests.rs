@@ -1,47 +1,6 @@
-use std::{collections::HashMap, sync::Mutex};
-
-use super::*;
-
-type TestEntries = HashMap<CredentialScope, Zeroizing<Vec<u8>>>;
+use super::{memory::MemoryCredentialStore, *};
 
 const MARKER: &str = "mathnotes-t24-synthetic-api-key";
-
-#[derive(Default)]
-struct MemoryCredentialStore {
-    entries: Mutex<TestEntries>,
-}
-
-impl CredentialStore for MemoryCredentialStore {
-    async fn status(&self, scope: &CredentialScope) -> Result<CredentialStatus, CredentialError> {
-        let entries = self.entries.lock().unwrap();
-        Ok(if entries.contains_key(scope) {
-            CredentialStatus::Configured
-        } else {
-            CredentialStatus::Missing
-        })
-    }
-
-    async fn set(&self, scope: &CredentialScope, key: ApiKey) -> Result<(), CredentialError> {
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(scope.clone(), encoding::encode(key));
-        Ok(())
-    }
-
-    async fn remove(&self, scope: &CredentialScope) -> Result<(), CredentialError> {
-        self.entries.lock().unwrap().remove(scope);
-        Ok(())
-    }
-}
-
-impl CredentialReader for MemoryCredentialStore {
-    async fn read(&self, scope: &CredentialScope) -> Result<Credential, CredentialError> {
-        let entries = self.entries.lock().unwrap();
-        let entry = entries.get(scope).ok_or(CredentialError::Missing)?;
-        encoding::decode(entry.clone())
-    }
-}
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -106,6 +65,28 @@ async fn lifecycle(store: &(impl CredentialStore + CredentialReader)) {
 #[test]
 fn memory_store_replaces_and_removes_only_the_selected_scope() {
     runtime().block_on(lifecycle(&MemoryCredentialStore::default()));
+}
+
+#[test]
+fn blocking_gate_reads_one_snapshot_and_reports_outages_without_the_key() {
+    let gate = BlockingCredentials(MemoryCredentialStore::default());
+    let scope = scope();
+    assert!(matches!(
+        gate.credential(&scope),
+        Err(CredentialError::Missing)
+    ));
+    runtime().block_on(gate.0.set(&scope, key(MARKER))).unwrap();
+    let snapshot = gate.credential(&scope).unwrap();
+    assert!(snapshot.api_key() == MARKER);
+    assert!(!format!("{snapshot:?}").contains(MARKER));
+    for outage in [CredentialError::Locked, CredentialError::Unavailable] {
+        gate.0.fail_with(Some(outage));
+        assert_eq!(gate.credential(&scope).unwrap_err(), outage);
+    }
+    gate.0.fail_with(None);
+    // Never block an async runtime thread: refuse instead.
+    let refused = runtime().block_on(async { gate.credential(&scope).map(|_| ()) });
+    assert_eq!(refused, Err(CredentialError::Unavailable));
 }
 
 #[test]

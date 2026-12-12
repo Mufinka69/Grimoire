@@ -3,20 +3,23 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::context::{self, Prepared, SourceRange, Target};
 use super::provider::{
-    AuthorizedRequest, Cancellation, DeterministicProvider, Event, Execution, Provider,
+    AuthorizedRequest, Cancellation, DeterministicProvider, Event, Execution, ModelSpec, Provider,
     ProviderError, StopReason,
 };
+use super::secrets::{Credential, CredentialError, CredentialGate, CredentialScope};
 
 const MAX_PENDING_APPROVALS: usize = 64;
 const MAX_CONSENTS: usize = 64;
 const MAX_ACTIVE: usize = 16;
+const MAX_SCOPE_SOURCES: usize = 32;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 #[derive(Debug)]
 pub enum Failure {
@@ -29,6 +32,7 @@ pub enum Failure {
     Budget,
     Duplicate,
     Busy,
+    Credential(CredentialError),
     Provider(ProviderError),
 }
 
@@ -44,7 +48,7 @@ pub enum Mode {
     Conversation { consent: Uuid },
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Consent {
     pub conversation: Uuid,
     pub target: Target,
@@ -96,9 +100,12 @@ impl Status {
     }
 }
 
+/// A stored attempt. `response` is partial unless the status is complete or limited.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Attempt {
     pub id: Uuid,
+    pub target: Target,
     pub status: Status,
     pub approved_manifest_hash: String,
     pub reserved_microusd: u64,
@@ -128,32 +135,55 @@ struct Gate {
     active: HashMap<Uuid, Active>,
 }
 
+struct Authorization {
+    approval: &'static str,
+    proof: serde_json::Value,
+    consent: Option<Uuid>,
+}
+
 /// One gate per active profile session. Only the controlled adapter is accepted
-/// until the real transport and credential checks have their own integration.
+/// until the real transports have their own integration (T27/T28).
+///
+/// Lock order: `gate`, then `db`. The ledger in SQLite is the durable record of
+/// every approved budget and reservation; the in-memory gate serializes them.
 pub struct Chat<'db> {
     db: &'db Mutex<Connection>,
     provider: DeterministicProvider,
+    credentials: Option<Arc<dyn CredentialGate>>,
     session: Uuid,
     gate: Mutex<Gate>,
 }
 
 impl<'db> Chat<'db> {
+    /// Opens a budget session. Its limit is recorded before any reservation.
     pub fn new(
         db: &'db Mutex<Connection>,
         provider: DeterministicProvider,
         budget_microusd: u64,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Failure> {
+        let session = Uuid::new_v4();
+        db.lock().map_err(|_| Failure::Storage)?.execute(
+            "INSERT INTO ai_sessions (id, budget) VALUES (?1, ?2)",
+            params![session.to_string(), to_sql(budget_microusd)?],
+        )?;
+        Ok(Self {
             db,
             provider,
-            session: Uuid::new_v4(),
+            credentials: None,
+            session,
             gate: Mutex::new(Gate {
                 remaining: budget_microusd,
                 manual: HashMap::new(),
                 grants: HashMap::new(),
                 active: HashMap::new(),
             }),
-        }
+        })
+    }
+
+    #[allow(dead_code, reason = "wired with the chat commands of T26")]
+    pub(in crate::ai) fn with_credentials(mut self, credentials: Arc<dyn CredentialGate>) -> Self {
+        self.credentials = Some(credentials);
+        self
     }
 
     pub fn create_conversation(&self) -> Result<Uuid, Failure> {
@@ -163,6 +193,19 @@ impl<'db> Chat<'db> {
             [id.to_string()],
         )?;
         Ok(id)
+    }
+
+    fn model(&self, target: &Target) -> Result<&ModelSpec, Failure> {
+        self.provider
+            .models()
+            .iter()
+            .find(|model| {
+                model.provider_id == target.provider
+                    && model.recipient_id == target.recipient
+                    && model.model_id == target.model
+                    && model.execution == Execution::Local
+            })
+            .ok_or(Failure::InvalidInput)
     }
 
     pub fn prepare(
@@ -216,9 +259,7 @@ impl<'db> Chat<'db> {
         manifest.input_tokens_estimate = estimate.input_tokens;
         manifest.cost_estimate_microusd = estimate.cost_estimate;
         manifest.reserved_microusd = estimate.budget_debit.ok_or(Failure::Budget)?;
-        if manifest.reserved_microusd > i64::MAX as u64 {
-            return Err(Failure::Budget);
-        }
+        to_sql(manifest.reserved_microusd).map_err(|_| Failure::Budget)?;
         manifest.price_version = estimate.price_version;
         manifest.seal(self.session)
     }
@@ -255,19 +296,50 @@ impl<'db> Chat<'db> {
     }
 
     /// The caller explicitly replaces any previous consent for this conversation.
+    /// The scope and both limits are durable before the consent can be used.
     pub fn allow_conversation(&self, scope: Consent) -> Result<Uuid, Failure> {
-        if scope.sources.len() > 32
-            || scope.sources.iter().any(|range| range.start >= range.end)
-            || scope.per_attempt_microusd > scope.total_microusd
-        {
+        if !valid_sources(&scope.sources) || scope.per_attempt_microusd > scope.total_microusd {
             return Err(Failure::InvalidInput);
         }
+        self.model(&scope.target)?;
+        let per_attempt = to_sql(scope.per_attempt_microusd)?;
+        let total = to_sql(scope.total_microusd)?;
+        let target = serde_json::to_string(&scope.target).map_err(|_| Failure::Storage)?;
+        let sources = serde_json::to_string(&scope.sources).map_err(|_| Failure::Storage)?;
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if !gate.grants.contains_key(&scope.conversation) && gate.grants.len() >= MAX_CONSENTS {
             return Err(Failure::Busy);
         }
-        gate.revoke(scope.conversation);
         let id = Uuid::new_v4();
+        {
+            let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+            let tx = db.transaction()?;
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = ?1)",
+                [scope.conversation.to_string()],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(Failure::NotFound);
+            }
+            end_consents(&tx, scope.conversation, "replaced")?;
+            tx.execute(
+                "INSERT INTO ai_consents (id, conversation_id, session_id, target,
+                     authorized_sources, effective_sources, per_attempt, total)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+                params![
+                    id.to_string(),
+                    scope.conversation.to_string(),
+                    self.session.to_string(),
+                    target,
+                    sources,
+                    per_attempt,
+                    total
+                ],
+            )?;
+            tx.commit()?;
+        }
+        gate.revoke(scope.conversation);
         gate.grants.insert(
             scope.conversation,
             Grant {
@@ -287,13 +359,14 @@ impl<'db> Chat<'db> {
         consent: Uuid,
         sources: Vec<SourceRange>,
     ) -> Result<(), Failure> {
-        if sources.len() > 32 || sources.iter().any(|range| range.start >= range.end) {
+        if !valid_sources(&sources) {
             return Err(Failure::InvalidInput);
         }
+        let json = serde_json::to_string(&sources).map_err(|_| Failure::Storage)?;
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         let grant = gate
             .grants
-            .get_mut(&conversation)
+            .get(&conversation)
             .filter(|grant| grant.id == consent)
             .ok_or(Failure::Unapproved)?;
         if sources
@@ -302,6 +375,7 @@ impl<'db> Chat<'db> {
         {
             return Err(Failure::Unapproved);
         }
+        // Stop broader work first; a storage failure must not leave it running.
         for active in gate
             .active
             .values()
@@ -315,22 +389,39 @@ impl<'db> Chat<'db> {
                 active.cancel.cancel();
             }
         }
+        gate.manual
+            .retain(|_, approval| approval.conversation != conversation);
+        let stored = self.db.lock().map_err(|_| Failure::Storage)?.execute(
+            "UPDATE ai_consents SET effective_sources = ?1 WHERE id = ?2 AND ended_at IS NULL",
+            params![json, consent.to_string()],
+        );
+        if !matches!(stored, Ok(1)) {
+            // Without a durable narrower scope the consent cannot stay usable.
+            gate.revoke(conversation);
+            let _ = self.end_stored_consents(conversation, "revoked");
+            return Err(Failure::Storage);
+        }
         gate.grants
             .get_mut(&conversation)
             .expect("grant under gate")
             .scope
             .sources = sources;
-        gate.manual
-            .retain(|_, approval| approval.conversation != conversation);
         Ok(())
     }
 
     /// Revoke pending sends, end conversation consent, and cancel active streams.
     pub fn revoke(&self, conversation: Uuid) -> Result<(), Failure> {
+        // The in-memory gate is revoked even when the durable record fails.
         self.gate
             .lock()
             .map_err(|_| Failure::Storage)?
             .revoke(conversation);
+        self.end_stored_consents(conversation, "revoked")
+    }
+
+    fn end_stored_consents(&self, conversation: Uuid, reason: &str) -> Result<(), Failure> {
+        let db = self.db.lock().map_err(|_| Failure::Storage)?;
+        end_consents(&db, conversation, reason)?;
         Ok(())
     }
 
@@ -343,14 +434,38 @@ impl<'db> Chat<'db> {
         Ok(())
     }
 
+    /// Reads the credential only for an otherwise admissible attempt, then admits
+    /// it with that exact snapshot. A store failure leaves no attempt or reservation.
     pub fn send(&self, prepared: &Prepared, mode: Mode) -> Result<Attempt, Failure> {
-        let cancel = self.admit(prepared, mode)?;
-        self.execute(prepared, &cancel)
+        self.precheck(prepared, mode)?;
+        let credential = self.credential_for(&prepared.manifest.target)?;
+        let cancel = self.admit(prepared, mode, credential.as_ref())?;
+        self.execute(prepared, &cancel, credential)
     }
 
-    fn execute(&self, prepared: &Prepared, cancel: &Cancellation) -> Result<Attempt, Failure> {
+    fn credential_for(&self, target: &Target) -> Result<Option<Credential>, Failure> {
+        if !self.model(target)?.requires_credential {
+            return Ok(None);
+        }
+        let scope =
+            CredentialScope::new(&target.provider, &target.recipient).map_err(Failure::Credential)?;
+        let gate = self
+            .credentials
+            .as_ref()
+            .ok_or(Failure::Credential(CredentialError::Unavailable))?;
+        gate.credential(&scope)
+            .map(Some)
+            .map_err(Failure::Credential)
+    }
+
+    fn execute(
+        &self,
+        prepared: &Prepared,
+        cancel: &Cancellation,
+        credential: Option<Credential>,
+    ) -> Result<Attempt, Failure> {
         let id = prepared.manifest.attempt;
-        let result = self.stream(prepared, cancel);
+        let result = self.stream(prepared, cancel, credential);
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if let Some(active) = gate.active.remove(&id)
             && matches!(result, Ok(true))
@@ -373,41 +488,37 @@ impl<'db> Chat<'db> {
         let db = self.db.lock().map_err(|_| Failure::Storage)?;
         let row = db
             .query_row(
-                "SELECT status, manifest_hash, reserved, released, response, usage, failure
-             FROM ai_attempts WHERE id = ?1 AND conversation_id = ?2",
+                "SELECT status, manifest, manifest_hash, reserved, released, response, usage, failure
+                 FROM ai_attempts WHERE id = ?1 AND conversation_id = ?2",
                 params![id.to_string(), conversation.to_string()],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get(1)?,
-                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
                         row.get::<_, i64>(3)?,
-                        row.get(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get(6)?,
+                        row.get::<_, i64>(4)?,
+                        row.get(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get(7)?,
                     ))
                 },
             )
             .optional()?;
-        let (
-            status,
-            approved_manifest_hash,
-            reserved_microusd,
-            released_microusd,
-            response,
-            usage,
-            failure,
-        ) = row.ok_or(Failure::NotFound)?;
+        let (status, manifest, hash, reserved, released, response, usage, failure) =
+            row.ok_or(Failure::NotFound)?;
+        let target = context::read_manifest(&manifest, &hash)?.target;
         let usage = usage
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .map_err(|_| Failure::Storage)?;
         Ok(Attempt {
             id,
+            target,
             status: Status::read(&status)?,
-            approved_manifest_hash,
-            reserved_microusd: u64::try_from(reserved_microusd).map_err(|_| Failure::Storage)?,
-            released_microusd: u64::try_from(released_microusd).map_err(|_| Failure::Storage)?,
+            approved_manifest_hash: hash,
+            reserved_microusd: u64::try_from(reserved).map_err(|_| Failure::Storage)?,
+            released_microusd: u64::try_from(released).map_err(|_| Failure::Storage)?,
             response,
             usage,
             failure,
@@ -471,22 +582,30 @@ impl<'db> Chat<'db> {
         Ok(())
     }
 
-    fn admit(&self, prepared: &Prepared, mode: Mode) -> Result<Arc<Cancellation>, Failure> {
+    /// The same checks as admission, without reserving anything.
+    fn precheck(&self, prepared: &Prepared, mode: Mode) -> Result<(), Failure> {
         self.check_session(prepared)?;
-        let manifest = &prepared.manifest;
-        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        let gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if prepared.cancel.is_cancelled() {
             return Err(Failure::Cancelled);
         }
+        self.authorize(&gate, prepared, mode)?;
         let db = self.db.lock().map_err(|_| Failure::Storage)?;
-        if already_admitted(&db, manifest.attempt)? {
+        if already_admitted(&db, prepared.manifest.attempt)? {
             return Err(Failure::Duplicate);
         }
-        if gate.active.len() >= MAX_ACTIVE {
-            return Err(Failure::Busy);
-        }
+        Ok(())
+    }
+
+    fn authorize(
+        &self,
+        gate: &Gate,
+        prepared: &Prepared,
+        mode: Mode,
+    ) -> Result<Authorization, Failure> {
+        let manifest = &prepared.manifest;
         let debit = manifest.reserved_microusd;
-        let (approval, proof, consent) = match mode {
+        match mode {
             Mode::Manual { approval } => {
                 if !gate
                     .manual
@@ -495,11 +614,11 @@ impl<'db> Chat<'db> {
                 {
                     return Err(Failure::Unapproved);
                 }
-                (
-                    "manual",
-                    serde_json::json!({ "mode": "manual", "id": approval }),
-                    None,
-                )
+                Ok(Authorization {
+                    approval: "manual",
+                    proof: serde_json::json!({ "mode": "manual", "id": approval }),
+                    consent: None,
+                })
             }
             Mode::Conversation { consent } => {
                 let grant = gate
@@ -517,26 +636,103 @@ impl<'db> Chat<'db> {
                 {
                     return Err(Failure::Budget);
                 }
-                let proof = serde_json::json!({ "mode": "conversation", "id": consent,
-                    "authorizedSources": grant.authorized_sources, "effectiveScope": grant.scope });
-                ("conversation", proof, Some(consent))
+                Ok(Authorization {
+                    approval: "conversation",
+                    proof: serde_json::json!({ "mode": "conversation", "id": consent,
+                        "authorizedSources": grant.authorized_sources,
+                        "effectiveScope": grant.scope,
+                        "consentDebitedBeforeMicrousd": grant.debited }),
+                    consent: Some(consent),
+                })
             }
-        };
+        }
+    }
+
+    fn admit(
+        &self,
+        prepared: &Prepared,
+        mode: Mode,
+        credential: Option<&Credential>,
+    ) -> Result<Arc<Cancellation>, Failure> {
+        self.check_session(prepared)?;
+        let manifest = &prepared.manifest;
+        if self.model(&manifest.target)?.requires_credential != credential.is_some() {
+            return Err(Failure::Credential(CredentialError::Missing));
+        }
+        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        if prepared.cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        let Authorization {
+            approval,
+            mut proof,
+            consent,
+        } = self.authorize(&gate, prepared, mode)?;
+        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+        if already_admitted(&db, manifest.attempt)? {
+            return Err(Failure::Duplicate);
+        }
+        if gate.active.len() >= MAX_ACTIVE {
+            return Err(Failure::Busy);
+        }
+        let debit = manifest.reserved_microusd;
         let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
-        // Serialize revocation, the durable attempt, and reservation before invoking any adapter.
-        db.execute(
-            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval, authorization, reserved, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running')",
-            params![manifest.attempt.to_string(), manifest.conversation.to_string(),
-                prepared.json, prepared.hash, approval, proof.to_string(), i64::try_from(debit).map_err(|_| Failure::Budget)?],
+        proof["sessionId"] = self.session.to_string().into();
+        proof["reservedMicrousd"] = debit.into();
+        proof["credentialRevision"] = credential
+            .map(|credential| credential.revision().id().to_string())
+            .into();
+        // One transaction records the attempt, its proof and both ledger debits
+        // before any adapter call. A failed condition rolls everything back.
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, status, session_id, consent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9)",
+            params![
+                manifest.attempt.to_string(),
+                manifest.conversation.to_string(),
+                prepared.json,
+                prepared.hash,
+                approval,
+                proof.to_string(),
+                to_sql(debit)?,
+                self.session.to_string(),
+                consent.map(|id| id.to_string()),
+            ],
         )?;
+        if tx.execute(
+            "UPDATE ai_sessions SET debited = debited + ?1
+             WHERE id = ?2 AND ended_at IS NULL AND budget - debited >= ?1",
+            params![to_sql(debit)?, self.session.to_string()],
+        )? != 1
+        {
+            return Err(Failure::Budget);
+        }
+        if let Some(consent) = consent
+            && tx.execute(
+                "UPDATE ai_consents SET debited = debited + ?1
+                 WHERE id = ?2 AND conversation_id = ?3 AND ended_at IS NULL
+                   AND per_attempt >= ?1 AND total - debited >= ?1",
+                params![
+                    to_sql(debit)?,
+                    consent.to_string(),
+                    manifest.conversation.to_string()
+                ],
+            )? != 1
+        {
+            return Err(Failure::Budget);
+        }
+        tx.commit()?;
         gate.remaining = remaining;
         gate.manual.retain(|_, entry| entry.hash != prepared.hash);
-        if matches!(mode, Mode::Conversation { .. }) {
-            gate.grants
+        if let Some(consent) = consent {
+            let grant = gate
+                .grants
                 .get_mut(&manifest.conversation)
-                .expect("grant under gate")
-                .debited += debit;
+                .filter(|grant| grant.id == consent)
+                .expect("grant under gate");
+            grant.debited += debit;
         }
         let cancel = Arc::clone(&prepared.cancel);
         gate.active.insert(
@@ -552,11 +748,16 @@ impl<'db> Chat<'db> {
         Ok(cancel)
     }
 
-    fn stream(&self, prepared: &Prepared, cancel: &Cancellation) -> Result<bool, Failure> {
+    fn stream(
+        &self,
+        prepared: &Prepared,
+        cancel: &Cancellation,
+        credential: Option<Credential>,
+    ) -> Result<bool, Failure> {
         let attempt = prepared.manifest.attempt.to_string();
         let mut sink = Sink::new(self.db, &attempt);
         self.provider.generate(
-            &AuthorizedRequest::new(prepared.manifest.to_request()),
+            &AuthorizedRequest::with_credential(prepared.manifest.to_request(), credential),
             cancel,
             &mut |event| {
                 if let Err(error) = sink.record(event) {
@@ -569,12 +770,45 @@ impl<'db> Chat<'db> {
     }
 }
 
+fn to_sql(amount: u64) -> Result<i64, Failure> {
+    i64::try_from(amount).map_err(|_| Failure::InvalidInput)
+}
+
+fn valid_sources(sources: &[SourceRange]) -> bool {
+    sources.len() <= MAX_SCOPE_SOURCES && sources.iter().all(|range| range.start < range.end)
+}
+
+fn end_consents(db: &Connection, conversation: Uuid, reason: &str) -> rusqlite::Result<usize> {
+    db.execute(
+        &format!(
+            "UPDATE ai_consents SET ended_at = {NOW}, end_reason = ?2
+             WHERE conversation_id = ?1 AND ended_at IS NULL"
+        ),
+        params![conversation.to_string(), reason],
+    )
+}
+
 fn already_admitted(db: &Connection, attempt: Uuid) -> Result<bool, Failure> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM ai_attempts WHERE id = ?1)",
         [attempt.to_string()],
         |row| row.get(0),
     )?)
+}
+
+/// Returns an unused reservation to the session and consent ledgers.
+fn release(tx: &Transaction<'_>, attempt: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE ai_sessions SET debited = debited - (SELECT reserved FROM ai_attempts WHERE id = ?1)
+         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?1)",
+        [attempt],
+    )?;
+    tx.execute(
+        "UPDATE ai_consents SET debited = debited - (SELECT reserved FROM ai_attempts WHERE id = ?1)
+         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?1)",
+        [attempt],
+    )?;
+    Ok(())
 }
 
 impl Gate {
@@ -624,6 +858,7 @@ impl<'a> Sink<'a> {
         match event {
             Event::Started => self.started = true,
             Event::TextDelta { seq, text } => {
+                self.started = true;
                 if self.sequence.is_some_and(|previous| seq <= previous)
                     || text.len() > MAX_RESPONSE_BYTES - self.bytes
                 {
@@ -665,6 +900,8 @@ impl<'a> Sink<'a> {
         Ok(())
     }
 
+    /// Returns whether the unused reservation went back to the ledgers. Only an
+    /// attempt cancelled before the adapter started is released.
     fn finish(self) -> Result<bool, Failure> {
         if let Some(error) = self.error {
             if let Ok(db) = self.db.lock() {
@@ -682,14 +919,21 @@ impl<'a> Sink<'a> {
         } else {
             self.failure
         };
-        let release = status == Status::Cancelled && !self.started && self.bytes == 0;
-        self.db.lock().map_err(|_| Failure::Storage)?.execute(
+        let release_reservation = status == Status::Cancelled && !self.started && self.bytes == 0;
+        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE ai_attempts SET status = ?1, failure = ?2,
              released = CASE WHEN ?3 THEN reserved ELSE released END
              WHERE id = ?4 AND status = 'running'",
-            params![status.as_str(), failure, release, self.attempt],
+            params![status.as_str(), failure, release_reservation, self.attempt],
         )?;
-        Ok(release)
+        let released = release_reservation && changed == 1;
+        if released {
+            release(&tx, self.attempt)?;
+        }
+        tx.commit()?;
+        Ok(released)
     }
 }
 

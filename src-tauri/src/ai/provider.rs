@@ -5,11 +5,14 @@ use std::{
 
 use super::ocr::{self, OcrDraft};
 pub use super::ocr::{Image, ImageMediaType};
+use super::secrets::Credential;
 
 pub const PROVIDER_ID: &str = "deterministic";
 pub const RECIPIENT_ID: &str = "local-test-fixture";
 pub const TEXT_MODEL_ID: &str = "scripted-text-v1";
 pub const VISION_MODEL_ID: &str = "scripted-reference-v1";
+/// Exercises the credential path of a remote adapter without any network access.
+pub const KEYED_MODEL_ID: &str = "scripted-keyed-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Execution {
@@ -36,6 +39,8 @@ pub struct ModelSpec {
     pub output_limit: u32,
     pub image_limits: Option<ImageLimits>,
     pub price_version: Option<String>,
+    /// The adapter needs the user's key for `(provider_id, recipient_id)` from the system store.
+    pub requires_credential: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,16 +163,47 @@ impl Request {
     }
 }
 
-/// A request frozen after the native manifest and consent gate succeeds.
-pub struct AuthorizedRequest(Request);
+/// A request frozen after the native manifest and consent gate succeeds. It carries
+/// the exact credential snapshot whose revision was recorded in the authorization.
+pub struct AuthorizedRequest {
+    request: Request,
+    credential: Option<Credential>,
+}
 
 impl AuthorizedRequest {
     pub(super) fn new(request: Request) -> Self {
-        Self(request)
+        Self {
+            request,
+            credential: None,
+        }
+    }
+
+    pub(super) fn with_credential(request: Request, credential: Option<Credential>) -> Self {
+        Self {
+            request,
+            credential,
+        }
     }
 
     pub fn as_request(&self) -> &Request {
-        &self.0
+        &self.request
+    }
+
+    pub(super) fn credential(&self) -> Option<&Credential> {
+        self.credential.as_ref()
+    }
+}
+
+impl fmt::Debug for AuthorizedRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedRequest")
+            .field("request", &self.request)
+            .field(
+                "credential_revision",
+                &self.credential.as_ref().map(Credential::revision),
+            )
+            .finish()
     }
 }
 
@@ -289,7 +325,7 @@ pub enum Scenario {
 }
 
 pub struct DeterministicProvider {
-    models: [ModelSpec; 2],
+    models: [ModelSpec; 3],
     scenario: Scenario,
     budget_debit: u64,
     calls: AtomicUsize,
@@ -314,7 +350,11 @@ impl DeterministicProvider {
             output_limit: 2_000,
             image_limits: None,
             price_version: Some("scripted-cost-v1".into()),
+            requires_credential: false,
         };
+        let mut keyed = text.clone();
+        keyed.model_id = KEYED_MODEL_ID.into();
+        keyed.requires_credential = true;
         let mut vision = text.clone();
         vision.model_id = VISION_MODEL_ID.into();
         vision.image_limits = Some(ImageLimits {
@@ -325,7 +365,7 @@ impl DeterministicProvider {
             media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
         });
         Self {
-            models: [text, vision],
+            models: [text, vision, keyed],
             scenario,
             budget_debit: 0,
             calls: AtomicUsize::new(0),
@@ -364,6 +404,13 @@ impl DeterministicProvider {
         cancel.check()?;
         let request = authorized.as_request();
         let estimate = self.estimate(request)?;
+        if self.model(&request.model_id)?.requires_credential
+            && authorized
+                .credential()
+                .is_none_or(|credential| credential.api_key().is_empty())
+        {
+            return Err(ProviderError::Authentication);
+        }
         cancel.check()?;
         self.calls.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]

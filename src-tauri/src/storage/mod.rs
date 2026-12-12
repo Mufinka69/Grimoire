@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
     concat!(
@@ -21,6 +21,7 @@ const MIGRATIONS: [&str; 5] = [
     ),
     include_str!("../../migrations/0004_pdf_reader.sql"),
     include_str!("../../migrations/0005_ai_attempts.sql"),
+    include_str!("../../migrations/0006_ai_ledger.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -112,7 +113,7 @@ impl Profile {
         }
         let pdf = crate::pdf::PdfStore::open(root, &connection)?;
         crate::pdf_index::interrupt_runs(&connection)?;
-        crate::ai::interrupt_attempts(&connection)?;
+        crate::ai::recover_after_restart(&connection)?;
         Ok(Self {
             writer: Mutex::new(connection),
             pdf,

@@ -372,7 +372,7 @@ fn ai_migration_preserves_v7_reader_position_and_pdf_backup() {
 
     let profile = Profile::open(&root).unwrap();
     let writer = profile.writer.lock().unwrap();
-    assert_eq!(schema(&writer), 5);
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
     let backup_dir = fs::read_dir(root.join("migration-backups"))
         .unwrap()
         .next()
