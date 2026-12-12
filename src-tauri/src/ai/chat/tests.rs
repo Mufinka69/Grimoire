@@ -886,6 +886,7 @@ impl ArbitraryOcrAdapter {
                     max_edge: 8192,
                     max_pixels: 16_000_000,
                     media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
+                    token_model: crate::ai::provider::ImageTokenModel::LocalPatches28,
                 }),
                 price_version: Some("harness-v1".into()),
                 pricing: None,

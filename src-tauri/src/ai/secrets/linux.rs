@@ -12,6 +12,8 @@ use tokio::{net::UnixStream, sync::Mutex};
 use super::{encoding, *};
 
 const APPLICATION: &str = "com.mathnotes.app";
+const GENERIC_XDG_SCHEMA_KEY: &str = "xdg:schema";
+const GENERIC_XDG_SCHEMA_VALUE: &str = "org.freedesktop.Secret.Generic";
 const ITEM_LABEL: &str = "MathNotes API key";
 const CONTENT_TYPE: &str = "application/octet-stream";
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -215,10 +217,13 @@ async fn find_item<'collection>(
 }
 
 fn exact_attributes(actual: &HashMap<String, String>, expected: &HashMap<&str, &str>) -> bool {
-    actual.len() == expected.len()
-        && expected
-            .iter()
-            .all(|(name, value)| actual.get(*name).map(String::as_str) == Some(*value))
+    expected
+        .iter()
+        .all(|(name, value)| actual.get(*name).map(String::as_str) == Some(*value))
+        && actual.iter().all(|(name, value)| {
+            expected.contains_key(name.as_str())
+                || (name == GENERIC_XDG_SCHEMA_KEY && value == GENERIC_XDG_SCHEMA_VALUE)
+        })
 }
 
 fn safe_error(error: Error) -> CredentialError {
@@ -261,4 +266,39 @@ fn address_validation_refuses_other_transports_and_alternate_sockets() {
         Ok(()),
     );
     assert_eq!(validate_address(path, None), Ok(()));
+}
+
+#[cfg(test)]
+#[test]
+fn attribute_matching_allows_only_generic_xdg_schema_alongside_exact_scope() {
+    let scope = CredentialScope::new("openai", "api.openai.com").unwrap();
+    let expected = attributes(&scope);
+
+    let exact: HashMap<String, String> = expected
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    assert!(exact_attributes(&exact, &expected));
+
+    let mut with_generic_schema = exact.clone();
+    with_generic_schema.insert(
+        GENERIC_XDG_SCHEMA_KEY.to_owned(),
+        GENERIC_XDG_SCHEMA_VALUE.to_owned(),
+    );
+    assert!(exact_attributes(&with_generic_schema, &expected));
+
+    let mut foreign_schema = exact.clone();
+    foreign_schema.insert(
+        GENERIC_XDG_SCHEMA_KEY.to_owned(),
+        "org.example.ForeignApp".to_owned(),
+    );
+    assert!(!exact_attributes(&foreign_schema, &expected));
+
+    let mut extra_attr = exact.clone();
+    extra_attr.insert("account".to_owned(), "other".to_owned());
+    assert!(!exact_attributes(&extra_attr, &expected));
+
+    let mut wrong_recipient = exact;
+    wrong_recipient.insert("recipient-id".to_owned(), "evil.example".to_owned());
+    assert!(!exact_attributes(&wrong_recipient, &expected));
 }

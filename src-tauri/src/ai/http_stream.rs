@@ -1,17 +1,42 @@
-use std::{future::Future, pin::pin, task::Poll, time::Duration};
+use std::{future::Future, net::IpAddr, pin::pin, task::Poll, time::Duration};
 
-use reqwest::{Client, Response, StatusCode, header::HeaderMap, redirect::Policy};
+use reqwest::{Client, Response, StatusCode, Url, header::HeaderMap, redirect::Policy};
 use serde::Deserialize;
+use tokio::time::Instant;
 
 use super::{
-    ocr::{Block, PixelRect, Transcript, Uncertainty},
+    ocr::{self, Block, PixelRect, Transcript, Uncertainty},
     provider::{Cancellation, ProviderError},
 };
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
+pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub(super) const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_SSE_EVENTS: usize = 8_192;
+pub(super) const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_OCR_RESPONSE_BYTES: usize = ocr::MAX_TRANSCRIPT_BYTES;
+pub(super) const MAX_TEXT_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Timeouts {
+    pub connect: Duration,
+    pub chunk: Duration,
+    pub total: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: DEFAULT_CONNECT_TIMEOUT,
+            chunk: DEFAULT_CHUNK_TIMEOUT,
+            total: DEFAULT_TOTAL_TIMEOUT,
+        }
+    }
+}
 
 pub(super) const OCR_JSON_FORMAT_INSTRUCTION: &str = r#"Zwróć wyłącznie poprawny obiekt JSON (bez dodatkowego komentarza) o strukturze:
 {"blocks":[{"kind":"text"|"math"|"illegible","content":"..."}],"uncertainties":[{"label":"...","blockIndex":0,"bounds":{"x":0,"y":0,"width":10,"height":10}}]}.
@@ -22,39 +47,69 @@ pub(super) struct SseEvent {
     pub data: String,
 }
 
-pub(super) fn build_client(allow_loopback_http: bool) -> Result<Client, ProviderError> {
-    let mut builder = Client::builder()
+/// Builds a hardened HTTP client for provider adapters:
+/// - No redirects (`Policy::none()`),
+/// - No system proxy (`no_proxy()`), so `HTTP_PROXY`/`HTTPS_PROXY` cannot divert
+///   credentials or local loopback traffic to an unapproved third party,
+/// - No automatic retries,
+/// - Strict `https_only(true)` outside loopback tests/local Ollama,
+/// - Explicit connect timeout (paired with total deadline on every await).
+pub(super) fn build_client(
+    allow_loopback_http: bool,
+    timeouts: Timeouts,
+) -> Result<Client, ProviderError> {
+    Client::builder()
         .redirect(Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .https_only(!allow_loopback_http);
-    if allow_loopback_http {
-        builder = builder.no_proxy();
-    }
-    builder.build().map_err(|_| ProviderError::Transport)
+        .no_proxy()
+        .connect_timeout(timeouts.connect)
+        .https_only(!allow_loopback_http)
+        .build()
+        .map_err(|_| ProviderError::Transport)
 }
 
+/// Validates an endpoint URL using the standard `url` parser (`reqwest::Url`):
+/// - Rejects control characters, credentials (`username`/`password`), and fragments.
+/// - Production remote endpoints require `https`, exact `expected_host`, and default
+///   HTTPS port (`None` or `443`).
+/// - Loopback HTTP endpoints (tests and local Ollama) require `http`, a literal
+///   loopback IP (`127.0.0.1` or `[::1]`, never `localhost` DNS or LAN/WAN IPs),
+///   and an explicit port.
 pub(super) fn validate_endpoint(
-    url: &str,
+    raw_url: &str,
     expected_host: &str,
     allow_loopback_http: bool,
-) -> Result<(), ProviderError> {
-    if url.contains('@') || url.contains('\r') || url.contains('\n') {
+) -> Result<Url, ProviderError> {
+    if raw_url.is_empty() || raw_url.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err(ProviderError::InvalidRequest);
     }
-    if let Some(rest) = url.strip_prefix("https://") {
-        let host = rest.split('/').next().unwrap_or("");
-        if host == expected_host {
-            return Ok(());
-        }
+    let url = Url::parse(raw_url).map_err(|_| ProviderError::InvalidRequest)?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return Err(ProviderError::InvalidRequest);
     }
-    if allow_loopback_http && let Some(rest) = url.strip_prefix("http://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        if authority.starts_with("127.0.0.1:") || authority.starts_with("[::1]:") {
-            return Ok(());
+    match url.scheme() {
+        "https" if !allow_loopback_http => {
+            if url.host_str() != Some(expected_host) {
+                return Err(ProviderError::InvalidRequest);
+            }
+            if !matches!(url.port(), None | Some(443)) {
+                return Err(ProviderError::InvalidRequest);
+            }
+            Ok(url)
         }
+        "http" if allow_loopback_http => {
+            let host_str = url.host_str().ok_or(ProviderError::InvalidRequest)?;
+            let ip: IpAddr = host_str
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse()
+                .map_err(|_| ProviderError::InvalidRequest)?;
+            if !ip.is_loopback() || url.port().is_none() {
+                return Err(ProviderError::InvalidRequest);
+            }
+            Ok(url)
+        }
+        _ => Err(ProviderError::InvalidRequest),
     }
-    Err(ProviderError::InvalidRequest)
 }
 
 pub(super) fn parse_retry_after(headers: &HeaderMap) -> Option<u32> {
@@ -68,6 +123,7 @@ pub(super) async fn map_http_error(
     status: StatusCode,
     headers: &HeaderMap,
     response: Response,
+    deadline: Instant,
 ) -> ProviderError {
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return ProviderError::Authentication;
@@ -80,12 +136,15 @@ pub(super) async fn map_http_error(
     if status.is_redirection() || status.is_server_error() {
         return ProviderError::Transport;
     }
-    let body = read_bounded_error_body(response).await.to_ascii_lowercase();
+    let body = read_bounded_error_body(response, deadline)
+        .await
+        .to_ascii_lowercase();
     if status == StatusCode::PAYLOAD_TOO_LARGE
         || body.contains("context_length")
         || body.contains("maximum context")
         || body.contains("prompt is too long")
         || body.contains("too many tokens")
+        || body.contains("exceeds the maximum number of tokens")
     {
         return ProviderError::ContextLimit;
     }
@@ -101,10 +160,11 @@ pub(super) async fn map_http_error(
     ProviderError::Transport
 }
 
-async fn read_bounded_error_body(mut response: Response) -> String {
+async fn read_bounded_error_body(mut response: Response, deadline: Instant) -> String {
     let mut bytes = Vec::new();
+    let cap_deadline = deadline.min(Instant::now() + ERROR_BODY_TIMEOUT);
     while bytes.len() < MAX_ERROR_BODY_BYTES {
-        match tokio::time::timeout(Duration::from_secs(5), response.chunk()).await {
+        match tokio::time::timeout_at(cap_deadline, response.chunk()).await {
             Ok(Ok(Some(chunk))) => {
                 let take = (MAX_ERROR_BODY_BYTES - bytes.len()).min(chunk.len());
                 bytes.extend_from_slice(&chunk[..take]);
@@ -139,9 +199,28 @@ pub(super) async fn race_cancel<T, F: Future<Output = T>>(
     .await
 }
 
+/// Appends a text delta to a bounded buffer, failing with `MalformedResponse`
+/// before allocating beyond `max_bytes`.
+pub(super) fn append_bounded(
+    buf: &mut String,
+    delta: &str,
+    max_bytes: usize,
+) -> Result<(), ProviderError> {
+    if buf.len().saturating_add(delta.len()) > max_bytes {
+        return Err(ProviderError::MalformedResponse);
+    }
+    buf.push_str(delta);
+    Ok(())
+}
+
+/// Reads an SSE stream with per-chunk timeout, total request deadline, total byte
+/// cap (`MAX_STREAM_BYTES`), single-event byte cap (`MAX_SSE_EVENT_BYTES`), and
+/// event count cap (`MAX_SSE_EVENTS`).
 pub(super) async fn read_sse_stream<F>(
     mut response: Response,
     cancel: &Cancellation,
+    deadline: Instant,
+    chunk_timeout: Duration,
     mut on_event: F,
 ) -> Result<(), ProviderError>
 where
@@ -149,12 +228,15 @@ where
 {
     let mut buffer = Vec::<u8>::new();
     let mut saw_any_frame = false;
+    let mut total_bytes: usize = 0;
+    let mut event_count: usize = 0;
 
     loop {
         cancel.check()?;
+        let step_deadline = deadline.min(Instant::now() + chunk_timeout);
         let next = race_cancel(
             cancel,
-            tokio::time::timeout(CHUNK_TIMEOUT, response.chunk()),
+            tokio::time::timeout_at(step_deadline, response.chunk()),
         )
         .await?;
         let chunk = match next {
@@ -168,7 +250,10 @@ where
                 });
             }
         };
-        if buffer.len().saturating_add(chunk.len()) > MAX_SSE_EVENT_BYTES {
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes > MAX_STREAM_BYTES
+            || buffer.len().saturating_add(chunk.len()) > MAX_SSE_EVENT_BYTES
+        {
             return Err(ProviderError::MalformedResponse);
         }
         buffer.extend_from_slice(&chunk);
@@ -179,6 +264,10 @@ where
                 std::str::from_utf8(&raw[..end]).map_err(|_| ProviderError::MalformedResponse)?;
             if let Some(event) = parse_sse_frame(frame) {
                 saw_any_frame = true;
+                event_count += 1;
+                if event_count > MAX_SSE_EVENTS {
+                    return Err(ProviderError::MalformedResponse);
+                }
                 cancel.check()?;
                 let keep_going = on_event(event)?;
                 if !keep_going {
@@ -191,8 +280,92 @@ where
     if !buffer.is_empty() {
         let frame = std::str::from_utf8(&buffer).map_err(|_| ProviderError::MalformedResponse)?;
         if let Some(event) = parse_sse_frame(frame) {
+            event_count += 1;
+            if event_count > MAX_SSE_EVENTS {
+                return Err(ProviderError::MalformedResponse);
+            }
             cancel.check()?;
             let _ = on_event(event)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads an NDJSON stream (used by Ollama `/api/chat`) under the exact same
+/// deadline, byte cap, and line/event count cap as SSE.
+pub(super) async fn read_ndjson_stream<F>(
+    mut response: Response,
+    cancel: &Cancellation,
+    deadline: Instant,
+    chunk_timeout: Duration,
+    mut on_line: F,
+) -> Result<(), ProviderError>
+where
+    F: FnMut(&str) -> Result<bool, ProviderError>,
+{
+    let mut buffer = Vec::<u8>::new();
+    let mut saw_any_line = false;
+    let mut total_bytes: usize = 0;
+    let mut line_count: usize = 0;
+
+    loop {
+        cancel.check()?;
+        let step_deadline = deadline.min(Instant::now() + chunk_timeout);
+        let next = race_cancel(
+            cancel,
+            tokio::time::timeout_at(step_deadline, response.chunk()),
+        )
+        .await?;
+        let chunk = match next {
+            Ok(Ok(Some(bytes))) => bytes,
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) => {
+                return Err(if saw_any_line {
+                    ProviderError::IncompleteResponse
+                } else {
+                    ProviderError::Transport
+                });
+            }
+        };
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes > MAX_STREAM_BYTES
+            || buffer.len().saturating_add(chunk.len()) > MAX_SSE_EVENT_BYTES
+        {
+            return Err(ProviderError::MalformedResponse);
+        }
+        buffer.extend_from_slice(&chunk);
+
+        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+            let raw = buffer.drain(..=pos).collect::<Vec<u8>>();
+            let line = std::str::from_utf8(&raw[..pos])
+                .map_err(|_| ProviderError::MalformedResponse)?
+                .trim();
+            if line.is_empty() {
+                continue;
+            }
+            saw_any_line = true;
+            line_count += 1;
+            if line_count > MAX_SSE_EVENTS {
+                return Err(ProviderError::MalformedResponse);
+            }
+            cancel.check()?;
+            if !on_line(line)? {
+                return Ok(());
+            }
+        }
+    }
+
+    if !buffer.is_empty() {
+        let line = std::str::from_utf8(&buffer)
+            .map_err(|_| ProviderError::MalformedResponse)?
+            .trim();
+        if !line.is_empty() {
+            line_count += 1;
+            if line_count > MAX_SSE_EVENTS {
+                return Err(ProviderError::MalformedResponse);
+            }
+            cancel.check()?;
+            let _ = on_line(line)?;
         }
     }
     Ok(())
@@ -287,8 +460,12 @@ struct RawPixelRect {
 }
 
 /// Parses provider OCR JSON (stripping optional markdown code fences) into a
-/// `Transcript` ready for strict validation by `OcrDraft::bind`.
+/// `Transcript` with strict size and block/uncertainty count bounds prior to
+/// provenance & pixel-rect validation in `OcrDraft::bind`.
 pub(super) fn parse_ocr_transcript_json(raw: &str) -> Result<Transcript, ProviderError> {
+    if raw.len() > MAX_OCR_RESPONSE_BYTES {
+        return Err(ProviderError::MalformedResponse);
+    }
     let trimmed = raw.trim();
     let json_str = if let Some(rest) = trimmed.strip_prefix("```") {
         let rest = rest
@@ -302,6 +479,10 @@ pub(super) fn parse_ocr_transcript_json(raw: &str) -> Result<Transcript, Provide
     };
     let parsed: RawOcrTranscript =
         serde_json::from_str(json_str).map_err(|_| ProviderError::MalformedResponse)?;
+    if parsed.blocks.len() > ocr::MAX_BLOCKS || parsed.uncertainties.len() > ocr::MAX_UNCERTAINTIES
+    {
+        return Err(ProviderError::MalformedResponse);
+    }
     let mut blocks = Vec::with_capacity(parsed.blocks.len());
     for block in parsed.blocks {
         let mapped = match block.kind.as_str() {

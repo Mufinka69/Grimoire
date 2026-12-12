@@ -138,6 +138,7 @@ struct Active {
 
 struct Gate {
     remaining: u64,
+    budget_exceeded: bool,
     manual: HashMap<Uuid, Approval>,
     grants: HashMap<Uuid, Grant>,
     active: HashMap<Uuid, Active>,
@@ -209,6 +210,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             session,
             gate: Mutex::new(Gate {
                 remaining: budget_microusd,
+                budget_exceeded: false,
                 manual: HashMap::new(),
                 grants: HashMap::new(),
                 active: HashMap::new(),
@@ -705,20 +707,10 @@ impl<'db, P: Provider> Chat<'db, P> {
         let id = prepared.manifest.attempt;
         let mut guard = ActiveGuard::new(&self.gate, self.db, id);
         match self.stream(prepared, cancel, credential) {
-            Ok(released_microusd) => {
+            Ok(settlement) => {
                 let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-                if let Some(active) = gate.active.remove(&id)
-                    && released_microusd > 0
-                {
-                    let refund = released_microusd.min(active.debit);
-                    gate.remaining = gate.remaining.saturating_add(refund);
-                    if let Some(grant) = gate
-                        .grants
-                        .get_mut(&active.conversation)
-                        .filter(|grant| Some(grant.id) == active.consent)
-                    {
-                        grant.debited = grant.debited.saturating_sub(refund);
-                    }
+                if let Some(active) = gate.active.remove(&id) {
+                    apply_gate_settlement(&mut gate, &active, settlement);
                 }
                 guard.disarm();
                 drop(gate);
@@ -864,7 +856,10 @@ impl<'db, P: Provider> Chat<'db, P> {
             }
         }
         self.authorize(&gate, prepared, mode, None)?;
-        if prepared.manifest.reserved_microusd > gate.remaining {
+        let is_remote = self.model(&prepared.manifest.target)?.execution == Execution::Remote;
+        if (prepared.manifest.reserved_microusd > 0 || is_remote)
+            && (gate.budget_exceeded || prepared.manifest.reserved_microusd > gate.remaining)
+        {
             return Err(Failure::Budget);
         }
         if gate.active.len() >= MAX_ACTIVE {
@@ -894,7 +889,10 @@ impl<'db, P: Provider> Chat<'db, P> {
         {
             return Err(Failure::Unapproved);
         }
-        if prepared.manifest.reserved_microusd > gate.remaining {
+        let is_remote = self.model(&prepared.manifest.target)?.execution == Execution::Remote;
+        if (prepared.manifest.reserved_microusd > 0 || is_remote)
+            && (gate.budget_exceeded || prepared.manifest.reserved_microusd > gate.remaining)
+        {
             return Err(Failure::Budget);
         }
         if gate.active.len() >= MAX_ACTIVE {
@@ -934,6 +932,10 @@ impl<'db, P: Provider> Chat<'db, P> {
             return Err(Failure::Busy);
         }
         let debit = manifest.reserved_microusd;
+        let is_remote = self.model(&manifest.target)?.execution == Execution::Remote;
+        if (debit > 0 || is_remote) && gate.budget_exceeded {
+            return Err(Failure::Budget);
+        }
         let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
         let proof = serde_json::json!({
             "mode": "manual",
@@ -1015,13 +1017,10 @@ impl<'db, P: Provider> Chat<'db, P> {
             )
         });
         match sink.finish(prepared.manifest.reserved_microusd, settled) {
-            Ok((released_microusd, draft)) => {
+            Ok((settlement, draft)) => {
                 let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-                if let Some(active) = gate.active.remove(&id)
-                    && released_microusd > 0
-                {
-                    let refund = released_microusd.min(active.debit);
-                    gate.remaining = gate.remaining.saturating_add(refund);
+                if let Some(active) = gate.active.remove(&id) {
+                    apply_gate_settlement(&mut gate, &active, settlement);
                 }
                 guard.disarm();
                 drop(gate);
@@ -1132,6 +1131,10 @@ impl<'db, P: Provider> Chat<'db, P> {
             return Err(Failure::Busy);
         }
         let debit = manifest.reserved_microusd;
+        let is_remote = self.model(&manifest.target)?.execution == Execution::Remote;
+        if (debit > 0 || is_remote) && gate.budget_exceeded {
+            return Err(Failure::Budget);
+        }
         let remaining = gate.remaining.checked_sub(debit).ok_or(Failure::Budget)?;
         proof["sessionId"] = self.session.to_string().into();
         proof["reservedMicrousd"] = debit.into();
@@ -1209,7 +1212,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         prepared: &Prepared,
         cancel: &Cancellation,
         credential: Option<Credential>,
-    ) -> Result<u64, Failure> {
+    ) -> Result<BudgetSettlement, Failure> {
         let attempt = prepared.manifest.attempt.to_string();
         let mut sink = Sink::new(self.db, &attempt);
         self.provider.generate(
@@ -1279,6 +1282,61 @@ fn release_amount(tx: &Transaction<'_>, attempt: &str, amount: i64) -> rusqlite:
         params![amount, attempt],
     )?;
     Ok(())
+}
+
+/// Charges an authoritative usage overrun (when actual provider cost exceeded
+/// the initial reservation) against the session and consent ledgers, clamping
+/// to the schema ceiling so subsequent attempts are blocked cleanly.
+fn charge_overrun(tx: &Transaction<'_>, attempt: &str, overrun: i64) -> rusqlite::Result<()> {
+    if overrun <= 0 {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE ai_sessions SET debited = MIN(budget, debited + ?1)
+         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?2)",
+        params![overrun, attempt],
+    )?;
+    tx.execute(
+        "UPDATE ai_consents SET debited = MIN(total, debited + ?1)
+         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?2)",
+        params![overrun, attempt],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct BudgetSettlement {
+    refund: u64,
+    overrun: u64,
+}
+
+fn apply_gate_settlement(gate: &mut Gate, active: &Active, settlement: BudgetSettlement) {
+    if settlement.refund > 0 {
+        let refund = settlement.refund.min(active.debit);
+        gate.remaining = gate.remaining.saturating_add(refund);
+        if let Some(grant) = gate
+            .grants
+            .get_mut(&active.conversation)
+            .filter(|grant| Some(grant.id) == active.consent)
+        {
+            grant.debited = grant.debited.saturating_sub(refund);
+        }
+    }
+    if settlement.overrun > 0 {
+        if settlement.overrun > gate.remaining {
+            gate.remaining = 0;
+            gate.budget_exceeded = true;
+        } else {
+            gate.remaining -= settlement.overrun;
+        }
+        if let Some(grant) = gate
+            .grants
+            .get_mut(&active.conversation)
+            .filter(|grant| Some(grant.id) == active.consent)
+        {
+            grant.debited = grant.debited.saturating_add(settlement.overrun);
+        }
+    }
 }
 
 impl Gate {
@@ -1426,12 +1484,18 @@ impl<'a> Sink<'a> {
         Ok(())
     }
 
-    /// Returns the micro-USD amount released back to the ledgers:
-    /// - full `reserved` only when cancelled before the adapter started,
-    /// - surplus `reserved - settled` only on `Complete`/`Limited` with an
+    /// Settles the final reservation:
+    /// - full `reserved` refund only when cancelled before HTTP/adapter start,
+    /// - surplus `reserved - actual` refund only on `Complete`/`Limited` with an
     ///   authoritative final usage report,
-    /// - `0` on any failure, interruption or uncertain usage.
-    fn finish(self, reserved: u64, settled_microusd: Option<u64>) -> Result<u64, Failure> {
+    /// - additional `actual - reserved` overrun debit whenever authoritative
+    ///   reported usage exceeds the reservation (even if it exhausts budget),
+    /// - zero refund on any failure, interruption or uncertain usage.
+    fn finish(
+        self,
+        reserved: u64,
+        settled_microusd: Option<u64>,
+    ) -> Result<BudgetSettlement, Failure> {
         if let Some(error) = self.error {
             mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
@@ -1442,14 +1506,15 @@ impl<'a> Sink<'a> {
         } else {
             self.failure
         };
-        let refund = compute_refund(
+        let settlement = compute_settlement(
             status,
             self.started || self.bytes > 0,
             reserved,
             settled_microusd,
         );
-        let refund_sql = to_sql(refund)?;
-        let outcome: Result<u64, Failure> = (|| {
+        let refund_sql = to_sql(settlement.refund)?;
+        let overrun_sql = to_sql(settlement.overrun)?;
+        let outcome: Result<BudgetSettlement, Failure> = (|| {
             let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
             let tx = db.transaction()?;
             let changed = tx.execute(
@@ -1458,12 +1523,19 @@ impl<'a> Sink<'a> {
                  WHERE id = ?4 AND status = 'running'",
                 params![status.as_str(), failure, refund_sql, self.attempt],
             )?;
-            let released = if changed == 1 { refund } else { 0 };
-            if released > 0 {
+            let applied = if changed == 1 {
+                settlement
+            } else {
+                BudgetSettlement::default()
+            };
+            if applied.refund > 0 {
                 release_amount(&tx, self.attempt, refund_sql)?;
             }
+            if applied.overrun > 0 {
+                charge_overrun(&tx, self.attempt, overrun_sql)?;
+            }
             tx.commit()?;
-            Ok(released)
+            Ok(applied)
         })();
         if outcome.is_err() {
             mark_interrupted(self.db, self.attempt, "storage");
@@ -1472,21 +1544,33 @@ impl<'a> Sink<'a> {
     }
 }
 
-fn compute_refund(
+fn compute_settlement(
     status: Status,
     started: bool,
     reserved: u64,
     settled_microusd: Option<u64>,
-) -> u64 {
+) -> BudgetSettlement {
     if status == Status::Cancelled && !started {
-        return reserved;
+        return BudgetSettlement {
+            refund: reserved,
+            overrun: 0,
+        };
     }
-    if matches!(status, Status::Complete | Status::Limited)
-        && let Some(actual) = settled_microusd
-    {
-        return reserved.saturating_sub(actual);
+    if let Some(actual) = settled_microusd {
+        if actual > reserved {
+            return BudgetSettlement {
+                refund: 0,
+                overrun: actual - reserved,
+            };
+        }
+        if matches!(status, Status::Complete | Status::Limited) {
+            return BudgetSettlement {
+                refund: reserved - actual,
+                overrun: 0,
+            };
+        }
     }
-    0
+    BudgetSettlement::default()
 }
 
 struct OcrSink<'a> {
@@ -1576,7 +1660,7 @@ impl<'a> OcrSink<'a> {
         self,
         reserved: u64,
         settled_microusd: Option<u64>,
-    ) -> Result<(u64, Option<OcrDraft>), Failure> {
+    ) -> Result<(BudgetSettlement, Option<OcrDraft>), Failure> {
         if let Some(error) = self.error {
             mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
@@ -1610,9 +1694,10 @@ impl<'a> OcrSink<'a> {
         } else {
             String::new()
         };
-        let refund = compute_refund(status, self.started, reserved, settled_microusd);
-        let refund_sql = to_sql(refund)?;
-        let outcome: Result<u64, Failure> = (|| {
+        let settlement = compute_settlement(status, self.started, reserved, settled_microusd);
+        let refund_sql = to_sql(settlement.refund)?;
+        let overrun_sql = to_sql(settlement.overrun)?;
+        let outcome: Result<BudgetSettlement, Failure> = (|| {
             let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
             let tx = db.transaction()?;
             let changed = tx.execute(
@@ -1621,15 +1706,22 @@ impl<'a> OcrSink<'a> {
                  WHERE id = ?5 AND status = 'running'",
                 params![status.as_str(), failure, response, refund_sql, self.attempt],
             )?;
-            let released = if changed == 1 { refund } else { 0 };
-            if released > 0 {
+            let applied = if changed == 1 {
+                settlement
+            } else {
+                BudgetSettlement::default()
+            };
+            if applied.refund > 0 {
                 release_amount(&tx, self.attempt, refund_sql)?;
             }
+            if applied.overrun > 0 {
+                charge_overrun(&tx, self.attempt, overrun_sql)?;
+            }
             tx.commit()?;
-            Ok(released)
+            Ok(applied)
         })();
         match outcome {
-            Ok(released) => Ok((released, draft)),
+            Ok(applied) => Ok((applied, draft)),
             Err(error) => {
                 mark_interrupted(self.db, self.attempt, "storage");
                 Err(error)

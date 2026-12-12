@@ -3,17 +3,19 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{
     http_stream::{
-        OCR_JSON_FORMAT_INSTRUCTION, build_client, map_http_error, parse_ocr_transcript_json,
-        race_cancel, read_sse_stream, run_async, validate_endpoint,
+        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
+        append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
+        read_sse_stream, run_async, validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
     provider::{
         AuthorizedRequest, Cancellation, Estimate, Event, EvidenceContent, Execution, HistoryRole,
-        ImageLimits, Input, ModelSpec, Pricing, Provider, ProviderError, Request, StopReason,
-        Usage, estimate_with_pricing,
+        ImageBilling, ImageLimits, ImageTokenModel, Input, ModelSpec, Pricing, Provider,
+        ProviderError, Request, StopReason, Usage, estimate_with_pricing,
     },
 };
 
@@ -27,6 +29,7 @@ pub struct AnthropicProvider {
     models: Vec<ModelSpec>,
     endpoint: String,
     allow_loopback_http: bool,
+    timeouts: Timeouts,
 }
 
 impl Default for AnthropicProvider {
@@ -41,6 +44,7 @@ impl AnthropicProvider {
             models: catalog_models(),
             endpoint: DEFAULT_ENDPOINT.to_owned(),
             allow_loopback_http: false,
+            timeouts: Timeouts::default(),
         }
     }
 
@@ -50,7 +54,14 @@ impl AnthropicProvider {
             models: catalog_models(),
             endpoint,
             allow_loopback_http: true,
+            timeouts: Timeouts::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_timeouts(mut self, timeouts: Timeouts) -> Self {
+        self.timeouts = timeouts;
+        self
     }
 
     fn model(&self, request: &Request) -> Result<&ModelSpec, ProviderError> {
@@ -173,10 +184,16 @@ impl AnthropicProvider {
             .ok_or(ProviderError::Authentication)?;
 
         let payload = self.build_payload(request);
-        let client = build_client(self.allow_loopback_http)?;
+        let client = build_client(self.allow_loopback_http, self.timeouts)?;
+        let deadline = Instant::now() + self.timeouts.total;
 
-        // Final check directly before initiating any HTTP I/O.
+        // Final check directly before initiating any HTTP I/O. Cancellation before
+        // this point guarantees zero network traffic and permits full budget refund.
         cancel.check()?;
+        // R06: Mark started immediately before transmitting HTTP bytes so cancelling
+        // while awaiting response headers never refunds a request the server may process.
+        emit(Event::Started);
+
         let send_fut = client
             .post(&self.endpoint)
             .header("x-api-key", api_key)
@@ -185,21 +202,22 @@ impl AnthropicProvider {
             .json(&payload)
             .send();
 
-        let response = race_cancel(cancel, send_fut)
+        let response = race_cancel(cancel, tokio::time::timeout_at(deadline, send_fut))
             .await?
+            .map_err(|_| ProviderError::Transport)?
             .map_err(|_| ProviderError::Transport)?;
 
         let status = response.status();
         let headers = response.headers().clone();
         if !status.is_success() {
-            return Err(map_http_error(status, &headers, response).await);
+            return Err(map_http_error(status, &headers, response, deadline).await);
         }
 
-        emit(Event::Started);
         cancel.check()?;
 
         let is_ocr = matches!(request.input, Input::Transcribe { .. });
         let mut seq: u32 = 0;
+        let mut text_bytes: usize = 0;
         let mut ocr_buffer = String::new();
         let mut input_tokens: Option<u32> = None;
         let mut output_tokens: Option<u32> = None;
@@ -207,96 +225,101 @@ impl AnthropicProvider {
         let mut message_stopped = false;
         let mut saw_delta = false;
 
-        let stream_result = read_sse_stream(response, cancel, |sse| {
-            let value: Value = serde_json::from_str(sse.data.trim())
-                .map_err(|_| ProviderError::MalformedResponse)?;
-            let kind = sse
-                .event
-                .as_deref()
-                .or_else(|| value.get("type").and_then(Value::as_str))
-                .unwrap_or("");
+        let stream_result =
+            read_sse_stream(response, cancel, deadline, self.timeouts.chunk, |sse| {
+                let value: Value = serde_json::from_str(sse.data.trim())
+                    .map_err(|_| ProviderError::MalformedResponse)?;
+                let kind = sse
+                    .event
+                    .as_deref()
+                    .or_else(|| value.get("type").and_then(Value::as_str))
+                    .unwrap_or("");
 
-            match kind {
-                "message_start" => {
-                    if let Some(tokens) = value
-                        .pointer("/message/usage/input_tokens")
-                        .and_then(Value::as_u64)
-                        .and_then(|v| u32::try_from(v).ok())
-                    {
-                        input_tokens = Some(tokens);
+                match kind {
+                    "message_start" => {
+                        if let Some(tokens) = value
+                            .pointer("/message/usage/input_tokens")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                        {
+                            input_tokens = Some(tokens);
+                        }
                     }
-                }
-                "content_block_delta" => {
-                    let delta_type = value
-                        .pointer("/delta/type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if delta_type == "text_delta" {
-                        let text = value
-                            .pointer("/delta/text")
+                    "content_block_delta" => {
+                        let delta_type = value
+                            .pointer("/delta/type")
                             .and_then(Value::as_str)
-                            .ok_or(ProviderError::MalformedResponse)?;
-                        if !text.is_empty() {
-                            saw_delta = true;
-                            if is_ocr {
-                                ocr_buffer.push_str(text);
-                            } else {
-                                emit(Event::TextDelta {
-                                    seq,
-                                    text: text.to_owned(),
-                                });
-                                seq = seq.saturating_add(1);
+                            .unwrap_or("");
+                        if delta_type == "text_delta" {
+                            let text = value
+                                .pointer("/delta/text")
+                                .and_then(Value::as_str)
+                                .ok_or(ProviderError::MalformedResponse)?;
+                            if !text.is_empty() {
+                                saw_delta = true;
+                                if is_ocr {
+                                    append_bounded(&mut ocr_buffer, text, MAX_OCR_RESPONSE_BYTES)?;
+                                } else {
+                                    text_bytes = text_bytes.saturating_add(text.len());
+                                    if text_bytes > MAX_TEXT_RESPONSE_BYTES {
+                                        return Err(ProviderError::MalformedResponse);
+                                    }
+                                    emit(Event::TextDelta {
+                                        seq,
+                                        text: text.to_owned(),
+                                    });
+                                    seq = seq.saturating_add(1);
+                                }
                             }
                         }
                     }
-                }
-                "message_delta" => {
-                    if let Some(tokens) = value
-                        .pointer("/usage/output_tokens")
-                        .and_then(Value::as_u64)
-                        .and_then(|v| u32::try_from(v).ok())
-                    {
-                        output_tokens = Some(tokens);
+                    "message_delta" => {
+                        if let Some(tokens) = value
+                            .pointer("/usage/output_tokens")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                        {
+                            output_tokens = Some(tokens);
+                        }
+                        if let Some(reason) =
+                            value.pointer("/delta/stop_reason").and_then(Value::as_str)
+                        {
+                            stop_reason = Some(match reason {
+                                "end_turn" | "stop_sequence" => StopReason::Complete,
+                                "max_tokens" => StopReason::OutputLimit,
+                                "refusal" => return Err(ProviderError::Refused),
+                                _ => return Err(ProviderError::MalformedResponse),
+                            });
+                        }
                     }
-                    if let Some(reason) =
-                        value.pointer("/delta/stop_reason").and_then(Value::as_str)
-                    {
-                        stop_reason = Some(match reason {
-                            "end_turn" | "stop_sequence" => StopReason::Complete,
-                            "max_tokens" => StopReason::OutputLimit,
-                            "refusal" => return Err(ProviderError::Refused),
-                            _ => return Err(ProviderError::MalformedResponse),
+                    "message_stop" => {
+                        message_stopped = true;
+                        return Ok(false);
+                    }
+                    "error" => {
+                        let err_type = value
+                            .pointer("/error/type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if err_type == "rate_limit_error" {
+                            return Err(ProviderError::RateLimited {
+                                retry_after_seconds: None,
+                            });
+                        }
+                        if err_type == "authentication_error" {
+                            return Err(ProviderError::Authentication);
+                        }
+                        return Err(if saw_delta {
+                            ProviderError::IncompleteResponse
+                        } else {
+                            ProviderError::Transport
                         });
                     }
+                    _ => {}
                 }
-                "message_stop" => {
-                    message_stopped = true;
-                    return Ok(false);
-                }
-                "error" => {
-                    let err_type = value
-                        .pointer("/error/type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if err_type == "rate_limit_error" {
-                        return Err(ProviderError::RateLimited {
-                            retry_after_seconds: None,
-                        });
-                    }
-                    if err_type == "authentication_error" {
-                        return Err(ProviderError::Authentication);
-                    }
-                    return Err(if saw_delta {
-                        ProviderError::IncompleteResponse
-                    } else {
-                        ProviderError::Transport
-                    });
-                }
-                _ => {}
-            }
-            Ok(true)
-        })
-        .await;
+                Ok(true)
+            })
+            .await;
 
         stream_result?;
         if !message_stopped {
@@ -340,6 +363,7 @@ fn vision_limits() -> ImageLimits {
         max_edge: ocr::MAX_EDGE,
         max_pixels: ocr::MAX_PIXELS,
         media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
+        token_model: ImageTokenModel::AnthropicPatches28,
     }
 }
 
@@ -357,7 +381,7 @@ fn catalog_models() -> Vec<ModelSpec> {
         pricing: Some(Pricing {
             input_microusd_per_million: input_m,
             output_microusd_per_million: output_m,
-            image_microusd_per_million: input_m,
+            image_billing: ImageBilling::IncludedInInputTokens,
         }),
         requires_credential: true,
     };

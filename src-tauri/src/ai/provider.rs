@@ -22,6 +22,81 @@ pub enum Execution {
     Remote,
 }
 
+/// Provider-specific image tokenization rule used for local preflight estimation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageTokenModel {
+    /// OpenAI Responses API high-detail tiling: fit inside 2048x2048, scale
+    /// shortest side to <= 768, then `base_tokens + ceil(w/512)*ceil(h/512)*tile_tokens`.
+    OpenAiHighDetail { base_tokens: u32, tile_tokens: u32 },
+    /// Anthropic Messages API vision patches: fit inside 1568px long edge / 1.15Mpx,
+    /// then `ceil(w/28) * ceil(h/28)` visual tokens.
+    AnthropicPatches28,
+    /// Google Gemini API vision tiling: `<= 384x384` => 258 tokens, otherwise
+    /// `ceil(w/768) * ceil(h/768) * 258` tokens.
+    GeminiTiles768,
+    /// Informational patch estimate for local vision models (Ollama / zero API cost).
+    LocalPatches28,
+}
+
+impl ImageTokenModel {
+    pub fn estimate_tokens(self, width: u32, height: u32) -> u32 {
+        let (w, h) = (width.max(1), height.max(1));
+        match self {
+            Self::OpenAiHighDetail {
+                base_tokens,
+                tile_tokens,
+            } => {
+                let mut sw = f64::from(w);
+                let mut sh = f64::from(h);
+                if sw > 2048.0 || sh > 2048.0 {
+                    let scale = (2048.0 / sw).min(2048.0 / sh);
+                    sw *= scale;
+                    sh *= scale;
+                }
+                let shortest = sw.min(sh);
+                if shortest > 768.0 {
+                    let scale = 768.0 / shortest;
+                    sw *= scale;
+                    sh *= scale;
+                }
+                let tiles_x = (sw / 512.0).ceil().max(1.0) as u32;
+                let tiles_y = (sh / 512.0).ceil().max(1.0) as u32;
+                base_tokens
+                    .saturating_add(tiles_x.saturating_mul(tiles_y).saturating_mul(tile_tokens))
+            }
+            Self::AnthropicPatches28 => {
+                let mut sw = f64::from(w);
+                let mut sh = f64::from(h);
+                let max_edge = sw.max(sh);
+                if max_edge > 1568.0 {
+                    let scale = 1568.0 / max_edge;
+                    sw *= scale;
+                    sh *= scale;
+                }
+                let pixels = sw * sh;
+                if pixels > 1_150_000.0 {
+                    let scale = (1_150_000.0 / pixels).sqrt();
+                    sw *= scale;
+                    sh *= scale;
+                }
+                let px_w = sw.ceil().max(1.0) as u32;
+                let px_h = sh.ceil().max(1.0) as u32;
+                px_w.div_ceil(28).saturating_mul(px_h.div_ceil(28))
+            }
+            Self::GeminiTiles768 => {
+                if w <= 384 && h <= 384 {
+                    258
+                } else {
+                    w.div_ceil(768)
+                        .saturating_mul(h.div_ceil(768))
+                        .saturating_mul(258)
+                }
+            }
+            Self::LocalPatches28 => w.div_ceil(28).saturating_mul(h.div_ceil(28)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageLimits {
     pub max_images: usize,
@@ -29,6 +104,19 @@ pub struct ImageLimits {
     pub max_edge: u32,
     pub max_pixels: u64,
     pub media_types: Vec<ImageMediaType>,
+    pub token_model: ImageTokenModel,
+}
+
+/// Explicitly models whether image inputs are already counted inside `input_tokens`
+/// (preventing double billing) or billed as separate image units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageBilling {
+    /// Image tokens are billed inside `input_tokens` at `input_microusd_per_million`
+    /// (OpenAI, Anthropic, Google Gemini). Never billed a second time via `image_units`.
+    IncludedInInputTokens,
+    /// Image units are billed separately from text `input_tokens`.
+    #[allow(dead_code, reason = "supported by the common pricing contract")]
+    SeparateUnits { microusd_per_million: u64 },
 }
 
 /// Token and image pricing rates in micro-USD per 1,000,000 units
@@ -37,20 +125,28 @@ pub struct ImageLimits {
 pub struct Pricing {
     pub input_microusd_per_million: u64,
     pub output_microusd_per_million: u64,
-    pub image_microusd_per_million: u64,
+    pub image_billing: ImageBilling,
 }
 
 impl Pricing {
     /// Calculates estimated or reported cost in micro-USD, rounding up conservatively.
+    /// Never double-counts images when `image_billing == IncludedInInputTokens`.
     pub fn cost_microusd(self, input_tokens: u32, output_tokens: u32, image_units: u32) -> u64 {
         let input = u128::from(input_tokens) * u128::from(self.input_microusd_per_million);
         let output = u128::from(output_tokens) * u128::from(self.output_microusd_per_million);
-        let image = u128::from(image_units) * u128::from(self.image_microusd_per_million);
+        let image = match self.image_billing {
+            ImageBilling::IncludedInInputTokens => 0,
+            ImageBilling::SeparateUnits {
+                microusd_per_million,
+            } => u128::from(image_units) * u128::from(microusd_per_million),
+        };
         let total = input.saturating_add(output).saturating_add(image);
         total.div_ceil(1_000_000).min(u128::from(u64::MAX)) as u64
     }
 
-    /// Conservative reservation debit (base estimate + 20% tokenization headroom, rounded up).
+    /// Conservative reservation debit (base preflight estimate + 20% headroom, rounded up).
+    /// Note: UTF-8 byte heuristics are not a guaranteed upper bound on provider tokenization;
+    /// final settlement reconciles actual reported usage and records any overrun.
     pub fn conservative_debit(self, input_tokens: u32, output_cap: u32, image_units: u32) -> u64 {
         let base = self.cost_microusd(input_tokens, output_cap, image_units);
         u128::from(base)
@@ -495,8 +591,9 @@ pub(super) fn estimate_with_pricing(
         return Err(ProviderError::ContextLimit);
     }
 
-    // Conservative UTF-8 byte-to-token approximation (~2.5 bytes/token for Polish + LaTeX)
-    // plus framing allowance so preflight never under-estimates input context.
+    // Conservative UTF-8 preflight heuristic (~2 bytes/token for Polish + LaTeX)
+    // plus protocol framing overhead. This is a preflight estimate, NOT a guaranteed
+    // upper bound on provider tokenization; actual usage is reconciled after completion.
     let bytes_to_tokens = |len: usize| -> u32 { (len.div_ceil(2)).min(u32::MAX as usize) as u32 };
     let mut input_tokens =
         bytes_to_tokens(request.system_policy().instructions().len()).saturating_add(64);
@@ -529,9 +626,15 @@ pub(super) fn estimate_with_pricing(
             }
         }
         Input::Transcribe { image } => {
+            // Account for the real JSON schema instruction and user turn prompt sent on the wire.
+            let ocr_user_prompt_bytes =
+                "Przepisz ten przygotowany obraz (schemat ).".len() + ocr::SCHEMA_VERSION.len();
             input_tokens = input_tokens
-                .saturating_add(bytes_to_tokens(ocr::SCHEMA_VERSION.len()))
-                .saturating_add(128);
+                .saturating_add(bytes_to_tokens(
+                    super::http_stream::OCR_JSON_FORMAT_INSTRUCTION.len(),
+                ))
+                .saturating_add(bytes_to_tokens(ocr_user_prompt_bytes))
+                .saturating_add(32);
             images.push(image);
         }
     }
@@ -559,9 +662,15 @@ pub(super) fn estimate_with_pricing(
             {
                 return Err(ProviderError::ImageLimit);
             }
-            units = units.saturating_add(width.div_ceil(28).saturating_mul(height.div_ceil(28)));
+            units = units.saturating_add(limits.token_model.estimate_tokens(width, height));
         }
-        input_tokens = input_tokens.saturating_add(units);
+        let include_in_input = match model.pricing {
+            Some(pricing) => pricing.image_billing == ImageBilling::IncludedInInputTokens,
+            None => true,
+        };
+        if include_in_input {
+            input_tokens = input_tokens.saturating_add(units);
+        }
         Some(units)
     };
 
@@ -569,7 +678,9 @@ pub(super) fn estimate_with_pricing(
         return Err(ProviderError::ContextLimit);
     }
 
-    let (cost_estimate, budget_debit, currency) = match model.pricing {
+    // Remote models without known pricing return `None` so budget gates block dispatch.
+    // Local zero-cost models (`Execution::Local`) explicitly report 0 USD.
+    let (cost_estimate, budget_debit, currency, price_version) = match model.pricing {
         Some(pricing) => (
             Some(pricing.cost_microusd(input_tokens, request.output_cap, image_units.unwrap_or(0))),
             Some(pricing.conservative_debit(
@@ -578,8 +689,18 @@ pub(super) fn estimate_with_pricing(
                 image_units.unwrap_or(0),
             )),
             Some("USD".to_owned()),
+            model.price_version.clone(),
         ),
-        None => (None, None, None),
+        None if model.execution == Execution::Local => (
+            Some(0),
+            Some(0),
+            Some("USD".to_owned()),
+            model
+                .price_version
+                .clone()
+                .or_else(|| Some("local-free".to_owned())),
+        ),
+        None => (None, None, None, model.price_version.clone()),
     };
 
     Ok(Estimate {
@@ -589,7 +710,7 @@ pub(super) fn estimate_with_pricing(
         cost_estimate,
         budget_debit,
         currency,
-        price_version: model.price_version.clone(),
+        price_version,
     })
 }
 
@@ -643,6 +764,7 @@ impl DeterministicProvider {
             max_edge: ocr::MAX_EDGE,
             max_pixels: ocr::MAX_PIXELS,
             media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
+            token_model: ImageTokenModel::LocalPatches28,
         });
         Self {
             models: [text, vision, keyed],

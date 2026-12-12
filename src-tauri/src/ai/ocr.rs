@@ -18,9 +18,9 @@ pub(super) const MAX_PIXELS: u64 = 16_000_000;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_JPEG_SCANS: usize = 64;
 const MAX_EXPORT_BYTES: usize = 1024 * 1024;
-const MAX_BLOCKS: usize = 256;
-const MAX_UNCERTAINTIES: usize = 256;
-const MAX_TRANSCRIPT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_BLOCKS: usize = 256;
+pub(super) const MAX_UNCERTAINTIES: usize = 256;
+pub(super) const MAX_TRANSCRIPT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMediaType {

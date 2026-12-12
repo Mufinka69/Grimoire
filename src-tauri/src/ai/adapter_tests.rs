@@ -50,6 +50,20 @@ enum ScriptedResponse {
         chunks: Vec<(Duration, String)>,
         drop_midstream: bool,
     },
+    /// Receives the full HTTP request, signals `arrived`, then waits `header_delay`
+    /// before sending response headers (used to test R06 header-wait cancellation).
+    DelayedHeaders {
+        arrived: std::sync::mpsc::Sender<()>,
+        header_delay: Duration,
+        body: String,
+    },
+    /// Sends 200 OK text/event-stream and drips `count` small frames separated by `interval`
+    /// (used to test R08 total request timeout vs per-chunk timeout).
+    SlowDripSse {
+        count: usize,
+        interval: Duration,
+        frame: String,
+    },
 }
 
 struct LoopbackServer {
@@ -167,6 +181,49 @@ impl LoopbackServer {
                         }
                         if !failed && !drop_midstream {
                             let _ = stream.write_all(b"0\r\n\r\n");
+                            let _ = stream.flush();
+                        }
+                    }
+                    ScriptedResponse::DelayedHeaders {
+                        arrived,
+                        header_delay,
+                        body,
+                    } => {
+                        let _ = arrived.send(());
+                        let mut waited = Duration::ZERO;
+                        while waited < header_delay && !stop_clone.load(Ordering::Acquire) {
+                            let step = (header_delay - waited).min(Duration::from_millis(25));
+                            thread::sleep(step);
+                            waited += step;
+                        }
+                        if !stop_clone.load(Ordering::Acquire) {
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                    }
+                    ScriptedResponse::SlowDripSse {
+                        count,
+                        interval,
+                        frame,
+                    } => {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        if stream.write_all(header.as_bytes()).is_err() {
+                            continue;
+                        }
+                        let _ = stream.flush();
+                        for _ in 0..count {
+                            if stop_clone.load(Ordering::Acquire) {
+                                break;
+                            }
+                            thread::sleep(interval);
+                            let chunk = format!("{:x}\r\n{}\r\n", frame.len(), frame);
+                            if stream.write_all(chunk.as_bytes()).is_err() {
+                                break;
+                            }
                             let _ = stream.flush();
                         }
                     }
@@ -762,5 +819,373 @@ fn production_endpoints_require_https_and_exact_recipient_host() {
             false
         ),
         Err(ProviderError::InvalidRequest)
+    );
+    // R08: Standard URL parser rejects userinfo, non-443 ports, fragments, and non-literal loopback.
+    for bad in [
+        "https://user:pass@api.openai.com/v1/responses",
+        "https://api.openai.com:8443/v1/responses",
+        "https://api.openai.com/v1/responses#frag",
+        "https://api.openai.com/v1/responses\r\nX-Inject: 1",
+    ] {
+        assert_eq!(
+            super::http_stream::validate_endpoint(bad, openai::RECIPIENT_ID, false),
+            Err(ProviderError::InvalidRequest)
+        );
+    }
+    assert!(
+        super::http_stream::validate_endpoint(
+            "https://api.openai.com:443/v1/responses",
+            openai::RECIPIENT_ID,
+            false
+        )
+        .is_ok()
+    );
+    for bad_loopback in [
+        "http://localhost:11434/api/chat",
+        "http://0.0.0.0:11434/api/chat",
+        "http://192.168.1.10:11434/api/chat",
+        "http://127.0.0.1/api/chat",
+        "https://127.0.0.1:11434/api/chat",
+    ] {
+        assert_eq!(
+            super::http_stream::validate_endpoint(bad_loopback, "127.0.0.1", true),
+            Err(ProviderError::InvalidRequest)
+        );
+    }
+    assert!(
+        super::http_stream::validate_endpoint("http://127.0.0.1:11434/api/chat", "127.0.0.1", true)
+            .is_ok()
+    );
+    assert!(
+        super::http_stream::validate_endpoint("http://[::1]:11434/api/chat", "::1", true).is_ok()
+    );
+}
+
+#[test]
+fn r06_cancel_while_waiting_for_http_headers_preserves_reservation_on_openai_and_anthropic() {
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    let chat = Arc::new(
+        Chat::with_registry(
+            &profile.writer,
+            build_registry(&server),
+            Arc::clone(&store) as Arc<dyn CredentialGate>,
+            200_000,
+        )
+        .unwrap(),
+    );
+    let conv = chat.create_conversation().unwrap();
+
+    for tgt in [
+        target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6-luna"),
+        target(
+            anthropic::PROVIDER_ID,
+            anthropic::RECIPIENT_ID,
+            "claude-haiku-5-5",
+        ),
+    ] {
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        server.push(ScriptedResponse::DelayedHeaders {
+            arrived: arrived_tx,
+            header_delay: Duration::from_secs(2),
+            body: String::new(),
+        });
+        let prep = chat
+            .prepare_target(conv, &tgt, "Opóźnione nagłówki.".into(), vec![], &[], 200)
+            .unwrap();
+        let reserved = prep.manifest().reserved_microusd;
+        assert!(reserved > 0);
+        let appr = chat.approve(&prep).unwrap();
+        let cancel_handle = Arc::clone(&prep.cancel);
+
+        let waiter = thread::spawn(move || {
+            arrived_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("server received HTTP request");
+            cancel_handle.cancel();
+        });
+
+        let attempt = chat.send(&prep, Mode::Manual { approval: appr }).unwrap();
+        waiter.join().unwrap();
+
+        assert_eq!(attempt.status, Status::Cancelled);
+        // R06: HTTP request was already sent to the provider -> NEVER refund reservation.
+        assert_eq!(attempt.released_microusd, 0);
+        let debited: i64 = profile
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("SELECT debited FROM ai_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert!(debited >= reserved as i64);
+    }
+}
+
+#[test]
+fn r07_pricing_reference_values_no_double_counting_overrun_and_unpriceable_blocking() {
+    use super::provider::{ImageBilling, ImageTokenModel, Pricing};
+
+    // 1. Hand-calculated image token reference values for 960x720 (PL_03):
+    assert_eq!(
+        ImageTokenModel::OpenAiHighDetail {
+            base_tokens: 85,
+            tile_tokens: 170
+        }
+        .estimate_tokens(960, 720),
+        765
+    );
+    assert_eq!(
+        ImageTokenModel::OpenAiHighDetail {
+            base_tokens: 85,
+            tile_tokens: 170
+        }
+        .estimate_tokens(4000, 2000),
+        1105
+    );
+    assert_eq!(
+        ImageTokenModel::AnthropicPatches28.estimate_tokens(960, 720),
+        910
+    );
+    assert_eq!(
+        ImageTokenModel::GeminiTiles768.estimate_tokens(300, 300),
+        258
+    );
+    assert_eq!(
+        ImageTokenModel::GeminiTiles768.estimate_tokens(960, 720),
+        516
+    );
+
+    // 2. Zero double counting: IncludedInInputTokens ignores image_units in cost_microusd.
+    let pricing = Pricing {
+        input_microusd_per_million: 2_000_000,
+        output_microusd_per_million: 10_000_000,
+        image_billing: ImageBilling::IncludedInInputTokens,
+    };
+    assert_eq!(pricing.cost_microusd(1_000, 500, 765), 7_000);
+    assert_eq!(pricing.conservative_debit(1_000, 500, 765), 8_400);
+
+    // 3. Unpriceable remote model is blocked by budget gate.
+    struct UnpricedRemote {
+        models: [super::provider::ModelSpec; 1],
+    }
+    impl Provider for UnpricedRemote {
+        fn models(&self) -> &[super::provider::ModelSpec] {
+            &self.models
+        }
+        fn estimate(
+            &self,
+            request: &super::provider::Request,
+        ) -> Result<super::provider::Estimate, ProviderError> {
+            super::provider::estimate_with_pricing(&self.models, request)
+        }
+        fn generate(
+            &self,
+            _: &super::provider::AuthorizedRequest,
+            _: &super::provider::Cancellation,
+            emit: &mut dyn FnMut(super::provider::Event),
+        ) {
+            emit(super::provider::Event::Failed(
+                ProviderError::InvalidRequest,
+            ));
+        }
+    }
+    let unpriced = UnpricedRemote {
+        models: [super::provider::ModelSpec {
+            provider_id: "unpriced".into(),
+            recipient_id: "unpriced.example".into(),
+            model_id: "unknown-cost-v1".into(),
+            model_version: None,
+            execution: super::provider::Execution::Remote,
+            input_window: 16_000,
+            output_limit: 1_000,
+            image_limits: None,
+            price_version: None,
+            pricing: None,
+            requires_credential: true,
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    let reg = ProviderRegistry::new(vec![Box::new(unpriced)]).unwrap();
+    let chat_unpriced = Chat::with_registry(
+        &profile.writer,
+        reg,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        100_000,
+    )
+    .unwrap();
+    let conv_u = chat_unpriced.create_conversation().unwrap();
+    assert!(matches!(
+        chat_unpriced.prepare_target(
+            conv_u,
+            &target("unpriced", "unpriced.example", "unknown-cost-v1"),
+            "Test".into(),
+            vec![],
+            &[],
+            100,
+        ),
+        Err(Failure::Budget)
+    ));
+
+    // 4. Actual provider usage exceeding initial reservation charges overrun and blocks next send.
+    let server = LoopbackServer::start();
+    let dir2 = tempfile::tempdir().unwrap();
+    let profile2 = Profile::open(&dir2.path().join("profile")).unwrap();
+    let budget: u64 = 10_000;
+    let chat = Chat::with_registry(
+        &profile2.writer,
+        build_registry(&server),
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        budget,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+    let oai = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6.2-sol");
+
+    server.push(openai_sse_text(&["Odpowiedź."], 5_000, 1_000));
+    let prep1 = chat
+        .prepare_target(conv, &oai, "Krótkie.".into(), vec![], &[], 200)
+        .unwrap();
+    assert!(prep1.manifest().reserved_microusd < budget);
+    let appr1 = chat.approve(&prep1).unwrap();
+    let att1 = chat.send(&prep1, Mode::Manual { approval: appr1 }).unwrap();
+    assert_eq!(att1.status, Status::Complete);
+    assert_eq!(att1.released_microusd, 0);
+
+    let debited: i64 = profile2
+        .writer
+        .lock()
+        .unwrap()
+        .query_row("SELECT debited FROM ai_sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(debited, budget as i64);
+
+    let prep2 = chat
+        .prepare_target(
+            conv,
+            &oai,
+            "Kolejne po przekroczeniu.".into(),
+            vec![],
+            &[],
+            100,
+        )
+        .unwrap();
+    let appr2 = chat.approve(&prep2).unwrap();
+    assert!(matches!(
+        chat.send(&prep2, Mode::Manual { approval: appr2 }),
+        Err(Failure::Budget)
+    ));
+    assert_eq!(server.hits(), 1);
+}
+
+#[test]
+fn r08_total_request_timeout_and_r09_bounded_ocr_response_and_sse_events() {
+    use super::http_stream::Timeouts;
+
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+
+    let fast_timeouts = Timeouts {
+        connect: Duration::from_secs(2),
+        chunk: Duration::from_secs(1),
+        total: Duration::from_millis(200),
+    };
+    let registry = ProviderRegistry::new(vec![
+        Box::new(
+            OpenAiProvider::with_test_endpoint(format!("{}/v1/responses", server.addr))
+                .with_test_timeouts(fast_timeouts),
+        ),
+        Box::new(
+            AnthropicProvider::with_test_endpoint(format!("{}/v1/messages", server.addr))
+                .with_test_timeouts(Timeouts::default()),
+        ),
+    ])
+    .unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        500_000,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+    let oai = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6-luna");
+    let ant = target(
+        anthropic::PROVIDER_ID,
+        anthropic::RECIPIENT_ID,
+        "claude-haiku-5-5",
+    );
+
+    // R08: Slow-drip SSE frames every 30ms beat 1s chunk timeout but hit 200ms total deadline.
+    server.push(ScriptedResponse::SlowDripSse {
+        count: 30,
+        interval: Duration::from_millis(30),
+        frame: "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n".into(),
+    });
+    let prep_slow = chat
+        .prepare_target(conv, &oai, "Wolny strumień.".into(), vec![], &[], 200)
+        .unwrap();
+    let appr_slow = chat.approve(&prep_slow).unwrap();
+    let att_slow = chat
+        .send(
+            &prep_slow,
+            Mode::Manual {
+                approval: appr_slow,
+            },
+        )
+        .unwrap();
+    assert_eq!(att_slow.status, Status::Failed);
+    assert_eq!(att_slow.failure.as_deref(), Some("incomplete_response"));
+    assert_eq!(att_slow.released_microusd, 0);
+
+    // R09: Many small SSE deltas exceeding MAX_OCR_RESPONSE_BYTES (256 KiB) abort OCR safely.
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+    let piece = "x".repeat(1024);
+    let mut chunks = Vec::new();
+    chunks.push((
+        Duration::ZERO,
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":500}}}\n\n".to_owned(),
+    ));
+    for _ in 0..270 {
+        chunks.push((
+            Duration::ZERO,
+            format!(
+                "event: content_block_delta\ndata: {}\n\n",
+                serde_json::json!({
+                    "type": "content_block_delta",
+                    "delta": { "type": "text_delta", "text": piece }
+                })
+            ),
+        ));
+    }
+    server.push(ScriptedResponse::ChunkedSse {
+        chunks,
+        drop_midstream: false,
+    });
+    let prep_ocr = chat.prepare_ocr_target(conv, &ant, image, 600).unwrap();
+    let appr_ocr = chat.approve_ocr(&prep_ocr).unwrap();
+    let ocr_outcome = chat.send_ocr(&prep_ocr, appr_ocr).unwrap();
+    assert_eq!(ocr_outcome.attempt.status, Status::Failed);
+    assert_eq!(
+        ocr_outcome.attempt.failure.as_deref(),
+        Some("malformed_response")
+    );
+    assert!(ocr_outcome.draft.is_none());
+    assert_eq!(ocr_outcome.attempt.released_microusd, 0);
+
+    // R09: JSON with > MAX_BLOCKS (256) is rejected before allocating.
+    let too_many_blocks = serde_json::json!({
+        "blocks": (0..260).map(|_| serde_json::json!({"kind": "text", "content": "a"})).collect::<Vec<_>>(),
+        "uncertainties": []
+    })
+    .to_string();
+    assert_eq!(
+        super::http_stream::parse_ocr_transcript_json(&too_many_blocks),
+        Err(ProviderError::MalformedResponse)
     );
 }
