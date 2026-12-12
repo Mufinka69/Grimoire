@@ -4,6 +4,14 @@
 
 ## Przygotowanie deweloperskie
 
+Jeśli masz zweryfikowany katalog zawierający `tectonic` i `bundle/`, uruchom na Arch jako zwykły użytkownik:
+
+```bash
+bash tools/latex-pl-en/run-arch.sh "/ścieżka/do/profilu"
+```
+
+Opcja `--check` sprawdza profil bez budowy aplikacji i bez uruchamiania okna. Skrypt sprawdza przypięte sumy i buduje tylko MathNotes z lokalnie dostępnymi zależnościami. Adapter aplikacji nadal sprawdza profil, biblioteki i izolację przy składzie. Przygotowanie poniżej jest potrzebne, jeśli brakuje zweryfikowanego silnika lub bundla.
+
 Odtwórz Tectonic 0.17.0 w przypiętym środowisku zgodnie z [procedurą budowy](TECTONIC_ARCH_BUILD.md). Dla glibc `2.44+r95+ga19add984c22-1` podaj czwarty argument `tools/tectonic-build/arch-packages-v7.txt` do `arch-build.sh`. Dwa przebiegi dały ten sam ELF co v6, SHA‑256 `8e92a7bb79095ac05c4a912b4e6ac40cb58f28521203607ea7093948d08d69f2`. Trzy skróty bibliotek glibc zmieniły się zgodnie z nową wersją. Wymagania nowych wersji są w przypiętym manifeście v7. [Pakiety v7](../tools/tectonic-build/arch-packages-v7.txt) · [Runtime v7](../tools/tectonic-build/arch-runtime-v7.json)
 
 ```bash

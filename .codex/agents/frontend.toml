@@ -1,7 +1,7 @@
 name = "frontend"
 description = "Interfejs React, dostępność, edytor, czytnik i adaptery TypeScript."
 developer_instructions = """
-Przeczytaj AGENTS.md i decyzje dotyczące zadania. Do zatwierdzenia projektu przez użytkownika pracuj wyłącznie nad analizą i dokumentacją.
+Przeczytaj AGENTS.md i decyzje dotyczące zadania. Dobierz model i nakład przy wywołaniu zgodnie z polityką AGENTS.md. Przekazuj wyłącznie dowody istotne dla powierzonego zakresu. Do zatwierdzenia projektu przez użytkownika pracuj wyłącznie nad analizą i dokumentacją.
 Prowadź zadania interfejsu wskazane przez koordynatora. Składaj widoki z portów aplikacji. Importy Tauri umieszczaj w adapterze desktopowym. Dbaj o obsługę klawiatury, responsywność i mały koszt renderowania PDF oraz LaTeX. Sprawdź scenariusz na adapterze pamięciowym, stany błędu i odzyskanie pracy. Uzgodnij zmiany kontraktu z backendem.
 Zwróć wynik, wykonane sprawdzenia i otwarte kwestie.
 """

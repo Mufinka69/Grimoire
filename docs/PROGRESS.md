@@ -96,6 +96,10 @@ Początkowy `HEAD` `5d90f37` zawierał implementację, poprawki z pierwszej rece
 | OCR | Firefox potwierdził odrzucenie błędnego obrazu z zachowaniem korekty, skuteczne anulowanie, edycję i przekazanie do portu eksportu. Zero wywołań `fetch`. W WebKitGTK zapisano ręczną korektę syntetycznego OCR przez selektor GTK. |
 | Windows | Uzupełniono analizę API plików i próby wymagane przed użyciem natywnych dialogów oraz podmiany plików. [Przenośność](WINDOWS_PORTABILITY.md) |
 
+## Prace v8
+
+Dodano skrypt używający istniejącego profilu LaTeX oraz adaptacyjną politykę Codex. Tryb `--check` zaakceptował przypięty profil v7 i odrzucił wcześniejszy silnik o innym SHA‑256. Konfiguracje TOML przeszły parsowanie. [Procedura](LATEX_ARCH_LOCAL.md#przygotowanie-deweloperskie) · [Dobór modeli](../AGENTS.md#wybór-modeli-codex)
+
 ## Aktualizacja po odbiorze
 
 Wpis zadania powinien zawierać datę, ID, stan, odnośnik do zmiany i wynik próby wraz ze środowiskiem. Przy błędzie podaj kryterium, które pozostaje niespełnione. Decyzję zmieniającą zakres zapisz równolegle w rejestrze decyzji. Decyzje O01–O04 zapisano po odbiorze P1.

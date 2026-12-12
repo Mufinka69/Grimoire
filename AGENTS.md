@@ -28,9 +28,17 @@ Każda rola ma własny plik w [.codex/agents](.codex/agents/). Pliki ról pozost
 
 ### Wybór modeli Codex
 
-Do rutynowej implementacji, małych testów i poprawek wybieraj GPT-6.2 Sol. Do złożonej diagnozy oraz niezależnej recenzji używaj GPT-6.2 Astra, jeśli klient i plan udostępniają model. Uruchamiaj reviewera z krótką listą zmian, plików i ryzyk. Jeśli model nie jest dostępny, jawnie podaj model faktycznie wybrany. [Dobór modelu w Codex](https://learn.chatgpt.com/docs/model-selection)
+| Zadanie | Model i rozumowanie |
+|---|---|
+| Proste | Najtańszy dostępny odpowiedni model. W sesjach z GPT-6 Luna (`gpt-6-luna`) użyj go do krótkiego, jednoznacznego zakresu, jeśli jest właściwy dla zadania. |
+| Standardowa implementacja | GPT-6.2 Sol (`gpt-6.2-sol`), `medium`. |
+| Złożona implementacja | GPT-6.2 Sol, `high`. |
+| Architektura i recenzja | GPT-6.3 Astra (`gpt-6.3-astra`), `high`, gdy dostępna. |
+| Szczególnie trudne bezpieczeństwo | GPT-6.3 Astra, `xhigh`, gdy dostępna. |
 
-Użycie subagentów zależy od kontekstu, modelu, rozumowania i narzędzi. Ogranicz liczbę równoległych zadań do faktycznie rozłącznych zakresów. Przekazuj odnośniki do istniejących ustaleń, by uniknąć powielania analizy. Korzystaj z trybu Standard i bieżącego podglądu użycia klienta. Limity i dostępność zależą od planu i ustawień przestrzeni roboczej. W plikach TOML pozostają sprawdzone pola opisujące role. Wybór Astra do recenzji jest indywidualny, dzięki czemu zwykłe prace mogą korzystać z Sol bez zmiany repozytorium. [Limity i rozliczenia Codex](https://learn.chatgpt.com/docs/pricing)
+Przy każdym wyborze sprawdź katalog modeli i nakłady rozumowania dostępne w bieżącym kliencie. Jeśli wybrany model jest niedostępny albo wcześniejsza próba utknęła, wybierz dostępny odpowiednik lub eskaluj do mocniejszego modelu i przekaż wyniki wcześniejszych prób. Odnotuj użyty model przy przekazaniu recenzji. [Dobór subagentów](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+Uzasadnij każde użycie subagenta. Równolegle prowadź najwyżej dwa niezależne zadania i przekazuj tylko potrzebne pliki, ograniczenia i wyniki. Domyślne ustawienia są w [.codex/config.toml](.codex/config.toml). Role dziedziczą je i pozwalają wybrać nakład oraz model przy wywołaniu.
 
 ## Granice w kodzie i danych
 

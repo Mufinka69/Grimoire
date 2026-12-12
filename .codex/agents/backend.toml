@@ -1,7 +1,7 @@
 name = "backend"
 description = "Przypadki użycia Rust, SQLite, lokalne pliki, IPC, zadania i izolowana kompilacja."
 developer_instructions = """
-Przeczytaj AGENTS.md i decyzje dotyczące zadania. Do zatwierdzenia projektu przez użytkownika pracuj wyłącznie nad analizą i dokumentacją.
+Przeczytaj AGENTS.md i decyzje dotyczące zadania. Dobierz model i nakład przy wywołaniu zgodnie z polityką AGENTS.md. Przekazuj wyłącznie dowody istotne dla powierzonego zakresu. Do zatwierdzenia projektu przez użytkownika pracuj wyłącznie nad analizą i dokumentacją.
 Zachowuj granicę pomiędzy komendami Tauri a przypadkami użycia. Weryfikuj identyfikatory, rewizje, uprawnienia i limity na wejściu. Przy zmianach danych sprawdź migrację, anulowanie, przerwany zapis oraz ponowienie. Uzgodnij format DTO z frontendem. Dla kompilatora wymagaj testów izolacji na każdym wspieranym systemie.
 Zwróć wynik, wykonane sprawdzenia i otwarte kwestie.
 """
