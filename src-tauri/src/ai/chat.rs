@@ -625,25 +625,34 @@ impl<'db, P: Provider> Chat<'db, P> {
         credential: Option<Credential>,
     ) -> Result<Attempt, Failure> {
         let id = prepared.manifest.attempt;
-        let guard = ActiveGuard::new(&self.gate, self.db, id);
-        let result = self.stream(prepared, cancel, credential);
-        guard.disarm();
-        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-        if let Some(active) = gate.active.remove(&id)
-            && matches!(result, Ok(true))
-        {
-            gate.remaining += active.debit;
-            if let Some(grant) = gate
-                .grants
-                .get_mut(&active.conversation)
-                .filter(|grant| Some(grant.id) == active.consent)
-            {
-                grant.debited -= active.debit;
+        let mut guard = ActiveGuard::new(&self.gate, self.db, id);
+        match self.stream(prepared, cancel, credential) {
+            Ok(released) => {
+                let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+                if let Some(active) = gate.active.remove(&id)
+                    && released
+                {
+                    gate.remaining += active.debit;
+                    if let Some(grant) = gate
+                        .grants
+                        .get_mut(&active.conversation)
+                        .filter(|grant| Some(grant.id) == active.consent)
+                    {
+                        grant.debited -= active.debit;
+                    }
+                }
+                guard.disarm();
+                drop(gate);
+                self.attempt(prepared.manifest.conversation, id)
+            }
+            Err(error) => {
+                // Keep the reservation intact and let ActiveGuard release the
+                // active slot and mark any still-running row interrupted.
+                guard.set_failure("storage");
+                drop(guard);
+                Err(error)
             }
         }
-        drop(gate);
-        result?;
-        self.attempt(prepared.manifest.conversation, id)
     }
 
     pub fn attempt(&self, conversation: Uuid, id: Uuid) -> Result<Attempt, Failure> {
@@ -905,7 +914,7 @@ impl<'db, P: Provider> Chat<'db, P> {
     ) -> Result<OcrAttempt, Failure> {
         let id = prepared.manifest.attempt;
         let attempt_id = id.to_string();
-        let guard = ActiveGuard::new(&self.gate, self.db, id);
+        let mut guard = ActiveGuard::new(&self.gate, self.db, id);
         let mut sink = OcrSink::new(self.db, &attempt_id, &prepared.manifest.image_sha256);
         self.provider.generate(
             &AuthorizedRequest::with_credential(prepared.to_request(), credential),
@@ -919,18 +928,25 @@ impl<'db, P: Provider> Chat<'db, P> {
                 }
             },
         );
-        let result = sink.finish();
-        guard.disarm();
-        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-        if let Some(active) = gate.active.remove(&id)
-            && matches!(result, Ok((true, _)))
-        {
-            gate.remaining += active.debit;
+        match sink.finish() {
+            Ok((released, draft)) => {
+                let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+                if let Some(active) = gate.active.remove(&id)
+                    && released
+                {
+                    gate.remaining += active.debit;
+                }
+                guard.disarm();
+                drop(gate);
+                let attempt = self.attempt(prepared.manifest.conversation, id)?;
+                Ok(OcrAttempt { attempt, draft })
+            }
+            Err(error) => {
+                guard.set_failure("storage");
+                drop(guard);
+                Err(error)
+            }
         }
-        drop(gate);
-        let (_, draft) = result?;
-        let attempt = self.attempt(prepared.manifest.conversation, id)?;
-        Ok(OcrAttempt { attempt, draft })
     }
 
     fn authorize(
@@ -1173,11 +1189,13 @@ impl Gate {
 }
 
 /// Cleans up `gate.active` and marks an unfinished attempt interrupted if a
-/// provider adapter unwinds via panic during `generate`.
+/// provider adapter unwinds via panic or final SQLite persistence fails.
+/// Never releases budget reservations.
 struct ActiveGuard<'a> {
     gate: &'a Mutex<Gate>,
     db: &'a Mutex<Connection>,
     attempt: Uuid,
+    failure: &'static str,
     armed: bool,
 }
 
@@ -1187,8 +1205,13 @@ impl<'a> ActiveGuard<'a> {
             gate,
             db,
             attempt,
+            failure: "internalError",
             armed: true,
         }
+    }
+
+    fn set_failure(&mut self, failure: &'static str) {
+        self.failure = failure;
     }
 
     fn disarm(mut self) {
@@ -1204,13 +1227,17 @@ impl Drop for ActiveGuard<'_> {
         if let Ok(mut gate) = self.gate.lock() {
             gate.active.remove(&self.attempt);
         }
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute(
-                "UPDATE ai_attempts SET status = 'interrupted', failure = 'internalError'
-                 WHERE id = ?1 AND status = 'running'",
-                [self.attempt.to_string()],
-            );
-        }
+        mark_interrupted(self.db, &self.attempt.to_string(), self.failure);
+    }
+}
+
+fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str) {
+    if let Ok(db) = db.lock() {
+        let _ = db.execute(
+            "UPDATE ai_attempts SET status = 'interrupted', failure = ?1
+             WHERE id = ?2 AND status = 'running'",
+            params![failure, attempt],
+        );
     }
 }
 
@@ -1289,16 +1316,12 @@ impl<'a> Sink<'a> {
     }
 
     /// Returns whether the unused reservation went back to the ledgers. Only an
-    /// attempt cancelled before the adapter started is released.
+    /// attempt cancelled before the adapter started is released. Any final write
+    /// error rolls back the transaction, keeps the reservation and marks the
+    /// attempt interrupted in a best-effort fallback.
     fn finish(self) -> Result<bool, Failure> {
         if let Some(error) = self.error {
-            if let Ok(db) = self.db.lock() {
-                let _ = db.execute(
-                    "UPDATE ai_attempts SET status = 'interrupted', failure = 'storage'
-                     WHERE id = ?1 AND status = 'running'",
-                    [self.attempt],
-                );
-            }
+            mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
         }
         let status = self.status.unwrap_or(Status::Failed);
@@ -1308,20 +1331,26 @@ impl<'a> Sink<'a> {
             self.failure
         };
         let release_reservation = status == Status::Cancelled && !self.started && self.bytes == 0;
-        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
-        let tx = db.transaction()?;
-        let changed = tx.execute(
-            "UPDATE ai_attempts SET status = ?1, failure = ?2,
-             released = CASE WHEN ?3 THEN reserved ELSE released END
-             WHERE id = ?4 AND status = 'running'",
-            params![status.as_str(), failure, release_reservation, self.attempt],
-        )?;
-        let released = release_reservation && changed == 1;
-        if released {
-            release(&tx, self.attempt)?;
+        let outcome: Result<bool, Failure> = (|| {
+            let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+            let tx = db.transaction()?;
+            let changed = tx.execute(
+                "UPDATE ai_attempts SET status = ?1, failure = ?2,
+                 released = CASE WHEN ?3 THEN reserved ELSE released END
+                 WHERE id = ?4 AND status = 'running'",
+                params![status.as_str(), failure, release_reservation, self.attempt],
+            )?;
+            let released = release_reservation && changed == 1;
+            if released {
+                release(&tx, self.attempt)?;
+            }
+            tx.commit()?;
+            Ok(released)
+        })();
+        if outcome.is_err() {
+            mark_interrupted(self.db, self.attempt, "storage");
         }
-        tx.commit()?;
-        Ok(released)
+        outcome
     }
 }
 
@@ -1407,13 +1436,7 @@ impl<'a> OcrSink<'a> {
 
     fn finish(self) -> Result<(bool, Option<OcrDraft>), Failure> {
         if let Some(error) = self.error {
-            if let Ok(db) = self.db.lock() {
-                let _ = db.execute(
-                    "UPDATE ai_attempts SET status = 'interrupted', failure = 'storage'
-                     WHERE id = ?1 AND status = 'running'",
-                    [self.attempt],
-                );
-            }
+            mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
         }
         let mut status = self.status.unwrap_or(Status::Failed);
@@ -1446,26 +1469,35 @@ impl<'a> OcrSink<'a> {
             String::new()
         };
         let release_reservation = status == Status::Cancelled && !self.started;
-        let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
-        let tx = db.transaction()?;
-        let changed = tx.execute(
-            "UPDATE ai_attempts SET status = ?1, failure = ?2, response = ?3,
-             released = CASE WHEN ?4 THEN reserved ELSE released END
-             WHERE id = ?5 AND status = 'running'",
-            params![
-                status.as_str(),
-                failure,
-                response,
-                release_reservation,
-                self.attempt
-            ],
-        )?;
-        let released = release_reservation && changed == 1;
-        if released {
-            release(&tx, self.attempt)?;
+        let outcome: Result<bool, Failure> = (|| {
+            let mut db = self.db.lock().map_err(|_| Failure::Storage)?;
+            let tx = db.transaction()?;
+            let changed = tx.execute(
+                "UPDATE ai_attempts SET status = ?1, failure = ?2, response = ?3,
+                 released = CASE WHEN ?4 THEN reserved ELSE released END
+                 WHERE id = ?5 AND status = 'running'",
+                params![
+                    status.as_str(),
+                    failure,
+                    response,
+                    release_reservation,
+                    self.attempt
+                ],
+            )?;
+            let released = release_reservation && changed == 1;
+            if released {
+                release(&tx, self.attempt)?;
+            }
+            tx.commit()?;
+            Ok(released)
+        })();
+        match outcome {
+            Ok(released) => Ok((released, draft)),
+            Err(error) => {
+                mark_interrupted(self.db, self.attempt, "storage");
+                Err(error)
+            }
         }
-        tx.commit()?;
-        Ok((released, draft))
     }
 }
 

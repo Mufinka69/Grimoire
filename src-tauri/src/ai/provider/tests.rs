@@ -384,40 +384,213 @@ fn ocr_handles_fully_illegible_crop_sanitizes_comments_and_keyed_model_requires_
 }
 
 #[test]
-fn image_validator_verifies_jpeg_dimensions_and_rejects_metadata_and_nul_transcripts() {
-    // Minimal stripped JPEG with SOF0 (320x240) + SOS + EOI.
-    let mut clean_jpeg = vec![
-        0xff, 0xd8, // SOI
-        0xff, 0xc0, 0x00, 0x0b, 0x08, // SOF0, len=11, precision=8
-        0x00, 0xf0, // height = 240
-        0x01, 0x40, // width = 320
-        0x01, 0x01, 0x11, 0x00, // 1 component
-        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, // SOS
-        0x00, 0xff, 0xd9, // payload + EOI
+fn image_validator_enforces_full_jpeg_progressive_and_png_crc_idat_and_sanitization() {
+    // Valid 16x16 baseline JPEG (1 SOS scan) and progressive JPEG (10 SOS scans with 0xFF00 stuffing).
+    const BASELINE_JPEG: &[u8] = &[
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67,
+        0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18, 19, 15,
+        20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32, 34, 44, 35, 28, 28, 40, 55, 41, 44,
+        48, 49, 52, 52, 52, 31, 39, 57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 219, 0, 67, 1, 9, 9,
+        9, 12, 11, 12, 24, 13, 13, 24, 50, 33, 28, 33, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 255, 192, 0, 17, 8, 0, 16,
+        0, 16, 3, 1, 17, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 31, 0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255, 196, 0, 181, 16, 0, 2, 1, 3,
+        3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97,
+        7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114,
+        130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68,
+        69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105,
+        106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146,
+        147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178,
+        179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210,
+        211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234,
+        241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 255, 196, 0, 31, 1, 0, 3, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255, 196, 0, 181, 17, 0,
+        2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81,
+        7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98,
+        114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56,
+        57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102,
+        103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135,
+        136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167,
+        168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199,
+        200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231,
+        232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250, 255, 218, 0, 12, 3, 1, 0, 2,
+        17, 3, 17, 0, 63, 0, 243, 125, 59, 64, 233, 242, 81, 9, 134, 3, 31, 182, 167, 93, 167, 104,
+        29, 62, 79, 210, 186, 97, 51, 237, 48, 24, 253, 181, 58, 77, 59, 64, 233, 242, 126, 149,
+        230, 194, 103, 226, 248, 12, 126, 218, 157, 118, 157, 160, 116, 249, 43, 166, 19, 62, 211,
+        1, 143, 219, 83, 255, 217,
     ];
-    assert!(Image::from_prepared(ImageMediaType::Jpeg, 320, 240, clean_jpeg.clone()).is_ok());
-    // Mismatched dimensions must fail (M2).
+    const PROGRESSIVE_JPEG: &[u8] = &[
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67,
+        0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18, 19, 15,
+        20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32, 34, 44, 35, 28, 28, 40, 55, 41, 44,
+        48, 49, 52, 52, 52, 31, 39, 57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 219, 0, 67, 1, 9, 9,
+        9, 12, 11, 12, 24, 13, 13, 24, 50, 33, 28, 33, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 255, 194, 0, 17, 8, 0, 16,
+        0, 16, 3, 1, 17, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 5, 6, 255, 196, 0, 24, 1, 0, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 3, 5, 4, 6, 255, 218, 0, 12, 3, 1, 0, 2, 16, 3, 16, 0, 0, 1, 155, 5, 217, 105, 44, 220,
+        90, 237, 181, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0,
+        255, 218, 0, 8, 1, 1, 0, 1, 5, 2, 48, 140, 35, 8, 194, 255, 196, 0, 21, 17, 1, 1, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 255, 218, 0, 8, 1, 3, 1, 1, 63, 1, 7, 129, 224, 120,
+        30, 255, 196, 0, 21, 17, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 255, 218, 0,
+        8, 1, 2, 1, 1, 63, 1, 24, 97, 134, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 32, 255, 218, 0, 8, 1, 1, 0, 6, 63, 2, 31, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 97, 255, 218, 0, 8, 1, 1, 0, 1, 63, 33, 138, 40, 162,
+        255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 16, 9, 15, 255, 196, 0, 22, 17, 0, 3, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 49, 255, 218, 0, 8, 1, 3, 1, 1, 63, 16, 155, 38,
+        201, 178, 108, 255, 196, 0, 20, 17, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32,
+        255, 218, 0, 8, 1, 2, 1, 1, 63, 16, 31, 255, 0, 255, 196, 0, 22, 16, 1, 1, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 193, 255, 218, 0, 8, 1, 1, 0, 1, 63, 16, 155, 60, 167,
+        148, 223, 255, 217,
+    ];
+
+    // R01: Clean baseline and progressive JPEGs pass full decode verification.
+    assert!(Image::from_prepared(ImageMediaType::Jpeg, 16, 16, BASELINE_JPEG.to_vec()).is_ok());
+    assert!(Image::from_prepared(ImageMediaType::Jpeg, 16, 16, PROGRESSIVE_JPEG.to_vec()).is_ok());
     assert_eq!(
-        Image::from_prepared(ImageMediaType::Jpeg, 321, 240, clean_jpeg.clone()),
-        Err(ImageError::InvalidMedia)
-    );
-    // Inject APP1 EXIF segment before SOF0: must be rejected (M2).
-    clean_jpeg.splice(2..2, [0xff, 0xe1, 0x00, 0x06, b'E', b'x', b'i', b'f']);
-    assert_eq!(
-        Image::from_prepared(ImageMediaType::Jpeg, 320, 240, clean_jpeg),
+        Image::from_prepared(ImageMediaType::Jpeg, 17, 16, BASELINE_JPEG.to_vec()),
         Err(ImageError::InvalidMedia)
     );
 
-    // Inject PNG tEXt metadata chunk before IEND: must be rejected (M2).
+    // R01: Metadata segment (COM/EXIF) injected AFTER the last SOS scan (before EOI)
+    // in a progressive JPEG must be rejected by from_prepared and stripped by prepare_from_untrusted.
+    let mut prog_with_post_sos_comment = PROGRESSIVE_JPEG.to_vec();
+    let eoi_pos = prog_with_post_sos_comment.len() - 2;
+    let secret_comment = b"GPS=52.23,21.01";
+    let mut com_segment = vec![0xff, 0xfe];
+    com_segment.extend_from_slice(&((secret_comment.len() + 2) as u16).to_be_bytes());
+    com_segment.extend_from_slice(secret_comment);
+    prog_with_post_sos_comment.splice(eoi_pos..eoi_pos, com_segment);
+    assert_eq!(
+        Image::from_prepared(
+            ImageMediaType::Jpeg,
+            16,
+            16,
+            prog_with_post_sos_comment.clone()
+        ),
+        Err(ImageError::InvalidMedia)
+    );
+    let sanitized_prog =
+        Image::prepare_from_untrusted(ImageMediaType::Jpeg, &prog_with_post_sos_comment).unwrap();
+    assert_eq!(sanitized_prog.media_type(), ImageMediaType::Png);
+    assert_eq!(sanitized_prog.dimensions(), (16, 16));
+    assert!(
+        !sanitized_prog
+            .bytes()
+            .windows(secret_comment.len())
+            .any(|w| w == secret_comment)
+    );
+    assert!(
+        Image::from_prepared(
+            sanitized_prog.media_type(),
+            16,
+            16,
+            sanitized_prog.bytes().to_vec()
+        )
+        .is_ok()
+    );
+
+    // R01: Trailing bytes after EOI must be rejected by both entry points.
+    let mut trailing_jpeg = BASELINE_JPEG.to_vec();
+    trailing_jpeg.extend_from_slice(b"TRAILING-POLYGLOT");
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Jpeg, 16, 16, trailing_jpeg.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Jpeg, &trailing_jpeg),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // R01: Header-only JPEG with bogus entropy payload must fail full decode.
+    let fake_entropy_jpeg = vec![
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x00, 0xff, 0xd9,
+    ];
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Jpeg, 16, 16, fake_entropy_jpeg),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // R02: PNG with corrupted CRC-32 must be rejected.
+    let mut bad_crc_png = PL_03.to_vec();
+    bad_crc_png[29] ^= 0x01; // flip 1 bit in IHDR CRC
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, bad_crc_png.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Png, &bad_crc_png),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // R02: PNG without IDAT (only IHDR + IEND) must be rejected.
+    let mut no_idat_png = PL_03[..33].to_vec();
+    no_idat_png.extend_from_slice(&PL_03[PL_03.len() - 12..]);
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, no_idat_png.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Png, &no_idat_png),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // R02: PNG with trailing bytes after IEND must be rejected.
+    let mut trailing_png = PL_03.to_vec();
+    trailing_png.extend_from_slice(b"EXTRA");
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, trailing_png.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    assert_eq!(
+        Image::prepare_from_untrusted(ImageMediaType::Png, &trailing_png),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // R02: PNG with valid-CRC tEXt metadata chunk is rejected by from_prepared,
+    // and cleanly stripped by prepare_from_untrusted.
     let mut png_with_text = PL_03[..PL_03.len() - 12].to_vec();
-    png_with_text.extend_from_slice(&4u32.to_be_bytes());
+    let text_payload = b"Author\0PrivateUser";
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in b"tEXt".iter().chain(text_payload.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc ^= 0xffff_ffff;
+    png_with_text.extend_from_slice(&(text_payload.len() as u32).to_be_bytes());
     png_with_text.extend_from_slice(b"tEXt");
-    png_with_text.extend_from_slice(b"exif");
-    png_with_text.extend_from_slice(&[0u8; 4]);
+    png_with_text.extend_from_slice(text_payload);
+    png_with_text.extend_from_slice(&crc.to_be_bytes());
     png_with_text.extend_from_slice(&PL_03[PL_03.len() - 12..]);
     assert_eq!(
-        Image::from_prepared(ImageMediaType::Png, 960, 720, png_with_text),
+        Image::from_prepared(ImageMediaType::Png, 960, 720, png_with_text.clone()),
         Err(ImageError::InvalidMedia)
+    );
+    let sanitized_png = Image::prepare_from_untrusted(ImageMediaType::Png, &png_with_text).unwrap();
+    assert_eq!(sanitized_png.dimensions(), (960, 720));
+    assert!(
+        !sanitized_png
+            .bytes()
+            .windows(b"PrivateUser".len())
+            .any(|w| w == b"PrivateUser")
+    );
+    assert!(
+        Image::from_prepared(
+            ImageMediaType::Png,
+            960,
+            720,
+            sanitized_png.bytes().to_vec()
+        )
+        .is_ok()
     );
 
     // NUL bytes and Unicode line separators in OCR transcripts (L1).

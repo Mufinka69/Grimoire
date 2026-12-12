@@ -35,22 +35,18 @@ fn target(model: &str) -> Target {
     }
 }
 
-fn synthetic_png(width: u32, height: u32, payload: &[u8]) -> Vec<u8> {
-    fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(kind);
-        out.extend_from_slice(data);
-        out.extend_from_slice(&[0u8; 4]);
-    }
-    let mut bytes = Vec::from(*b"\x89PNG\r\n\x1a\n");
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    push_chunk(&mut bytes, b"IHDR", &ihdr);
-    push_chunk(&mut bytes, b"IDAT", payload);
-    push_chunk(&mut bytes, b"IEND", &[]);
-    bytes
+fn synthetic_png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<u8> = (0..(width as usize * height as usize * 3))
+        .map(|i| seed.wrapping_add((i % 251) as u8))
+        .collect();
+    writer.write_image_data(&pixels).unwrap();
+    drop(writer);
+    out
 }
 
 fn seed(db: &Connection) -> (SourceRange, SourceRange, SourceRange, SourceRange) {
@@ -975,8 +971,8 @@ fn ocr_requires_manual_approval_supports_arbitrary_images_and_exports_tex() {
     // Text-only model must reject OCR before any reservation.
     let text_chat = Chat::new(&profile.writer, DeterministicProvider::default(), 20).unwrap();
     let conversation = text_chat.create_conversation().unwrap();
-    let marker = b"ARBITRARY-PNG-PAYLOAD-NOT-A-FIXTURE-9911";
-    let custom_bytes = synthetic_png(200, 120, marker);
+    let custom_bytes = synthetic_png(200, 120, 0x3a);
+    let raw_image_slice = custom_bytes[16..48].to_vec();
     let image = Image::from_prepared(ImageMediaType::Png, 200, 120, custom_bytes).unwrap();
     assert!(matches!(
         text_chat.prepare_ocr(conversation, TEXT_MODEL_ID, image.clone(), 400),
@@ -1007,7 +1003,7 @@ fn ocr_requires_manual_approval_supports_arbitrary_images_and_exports_tex() {
     let outcome = chat.send_ocr(&prepared, approval).unwrap();
     assert_eq!(outcome.attempt.status, Status::Complete);
     assert_eq!(chat.provider.calls.load(Ordering::Relaxed), 1);
-    assert!(!dir_contains_bytes(&root, marker));
+    assert!(!dir_contains_bytes(&root, &raw_image_slice));
 
     let manifest = chat
         .approved_ocr_manifest(conversation, outcome.attempt.id)
@@ -1176,4 +1172,163 @@ fn concurrent_revoke_allow_panic_cleanup_and_conversation_delete_stay_consistent
         .unwrap();
     assert_eq!(saved.status, Status::Interrupted);
     assert_eq!(saved.failure.as_deref(), Some("internalError"));
+}
+
+#[test]
+fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+
+    // Case 1 (R03): Sink::finish fails on status = 'complete', fallback marks 'interrupted',
+    // ActiveGuard frees gate.active, budget reservation stays intact, no retry happens.
+    let profile = Profile::open(&root).unwrap();
+    let chat = Chat::new(
+        &profile.writer,
+        DeterministicProvider::default().with_budget_debit(6),
+        10,
+    )
+    .unwrap();
+    let conversation = chat.create_conversation().unwrap();
+    profile
+        .writer
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_complete_status BEFORE UPDATE OF status ON ai_attempts
+             WHEN new.status = 'complete'
+             BEGIN SELECT RAISE(FAIL, 'synthetic final commit error'); END",
+        )
+        .unwrap();
+    let prepared = prepare(&chat, conversation, vec![], &[]);
+    let approval = chat.approve(&prepared).unwrap();
+    assert!(matches!(
+        chat.send(&prepared, Mode::Manual { approval }),
+        Err(Failure::Storage)
+    ));
+    assert!(chat.gate.lock().unwrap().active.is_empty());
+    assert_eq!(chat.gate.lock().unwrap().remaining, 4);
+    assert_eq!(chat.provider.calls(), 1);
+    let saved = chat
+        .attempt(conversation, prepared.manifest().attempt)
+        .unwrap();
+    assert_eq!(saved.status, Status::Interrupted);
+    assert_eq!(saved.failure.as_deref(), Some("storage"));
+    assert_eq!(saved.reserved_microusd, 6);
+    assert_eq!(saved.released_microusd, 0);
+
+    // Case 2 (R03): Failed release(&tx) during pre-start cancellation rolls back transaction
+    // so both memory and SQLite keep the reservation consistently and mark interrupted.
+    profile
+        .writer
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER fail_complete_status;
+             CREATE TEMP TRIGGER fail_session_release BEFORE UPDATE OF debited ON ai_sessions
+             WHEN new.debited < old.debited
+             BEGIN SELECT RAISE(FAIL, 'synthetic release error'); END",
+        )
+        .unwrap();
+    let cancelled_prep = prepare(&chat, conversation, vec![], &[]);
+    let cancel_approval = chat.approve(&cancelled_prep).unwrap();
+    // Adjust budget to fit another 6-microUSD attempt using a fresh Chat session.
+    drop(chat);
+    let chat2 = Chat::new(
+        &profile.writer,
+        DeterministicProvider::default().with_budget_debit(6),
+        10,
+    )
+    .unwrap();
+    let cprep = prepare(&chat2, conversation, vec![], &[]);
+    let capproval = chat2.approve(&cprep).unwrap();
+    let cancel = chat2
+        .admit(
+            &cprep,
+            Mode::Manual {
+                approval: capproval,
+            },
+            None,
+        )
+        .unwrap();
+    chat2.cancel(&cprep).unwrap();
+    assert!(matches!(
+        chat2.execute(&cprep, &cancel, None),
+        Err(Failure::Storage)
+    ));
+    assert!(chat2.gate.lock().unwrap().active.is_empty());
+    assert_eq!(chat2.gate.lock().unwrap().remaining, 4);
+    let session_debited: i64 = profile
+        .writer
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT debited FROM ai_sessions WHERE id = ?1",
+            [chat2.session.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(session_debited, 6);
+    let csaved = chat2
+        .attempt(conversation, cprep.manifest().attempt)
+        .unwrap();
+    assert_eq!(csaved.status, Status::Interrupted);
+    assert_eq!(csaved.failure.as_deref(), Some("storage"));
+    assert_eq!(csaved.released_microusd, 0);
+    let _ = cancel_approval;
+
+    // Case 3 (R03): Even if ALL updates to ai_attempts fail (chat + OCR), gate.active is still
+    // freed, reservation is kept, and process restart cleanly recovers 'running' -> 'interrupted'.
+    let (stuck_chat_id, stuck_ocr_id) = {
+        profile
+            .writer
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER fail_session_release;
+                 CREATE TEMP TRIGGER block_all_attempt_updates BEFORE UPDATE ON ai_attempts
+                 BEGIN SELECT RAISE(FAIL, 'synthetic disk full'); END",
+            )
+            .unwrap();
+        let chat3 = Chat::new(
+            &profile.writer,
+            DeterministicProvider::default().with_budget_debit(4),
+            12,
+        )
+        .unwrap();
+        let p_chat = prepare(&chat3, conversation, vec![], &[]);
+        let a_chat = chat3.approve(&p_chat).unwrap();
+        assert!(matches!(
+            chat3.send(&p_chat, Mode::Manual { approval: a_chat }),
+            Err(Failure::Storage)
+        ));
+        assert!(chat3.gate.lock().unwrap().active.is_empty());
+        assert_eq!(chat3.gate.lock().unwrap().remaining, 8);
+
+        let ocr_chat =
+            Chat::with_provider(&profile.writer, ArbitraryOcrAdapter::new(), 12).unwrap();
+        let img =
+            Image::from_prepared(ImageMediaType::Png, 64, 64, synthetic_png(64, 64, 0x55)).unwrap();
+        let p_ocr = ocr_chat
+            .prepare_ocr(conversation, "handwriting-v2", img, 400)
+            .unwrap();
+        let a_ocr = ocr_chat.approve_ocr(&p_ocr).unwrap();
+        assert!(matches!(
+            ocr_chat.send_ocr(&p_ocr, a_ocr),
+            Err(Failure::Storage)
+        ));
+        assert!(ocr_chat.gate.lock().unwrap().active.is_empty());
+        assert_eq!(ocr_chat.gate.lock().unwrap().remaining, 8);
+        (p_chat.manifest().attempt, p_ocr.manifest().attempt)
+    };
+    drop(profile);
+
+    // Restart recovers both stuck attempts without releasing reservations.
+    let reopened = Profile::open(&root).unwrap();
+    let after = Chat::new(&reopened.writer, DeterministicProvider::default(), 12).unwrap();
+    for id in [stuck_chat_id, stuck_ocr_id] {
+        let recovered = after.attempt(conversation, id).unwrap();
+        assert_eq!(recovered.status, Status::Interrupted);
+        assert_eq!(recovered.failure.as_deref(), Some("processLost"));
+        assert_eq!(recovered.released_microusd, 0);
+    }
 }

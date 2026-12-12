@@ -1,6 +1,10 @@
-use std::{fmt, sync::Arc};
+use std::{fmt, io::Cursor, sync::Arc};
 
 use sha2::{Digest, Sha256};
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+};
 
 use super::provider::{AuthorizedRequest, Input, ModelSpec};
 
@@ -11,6 +15,8 @@ pub(super) const POLICY: &str = "Przepisz treść kadru w kolejności czytania. 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_EDGE: u32 = 8192;
 pub(super) const MAX_PIXELS: u64 = 16_000_000;
+const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JPEG_SCANS: usize = 64;
 const MAX_EXPORT_BYTES: usize = 1024 * 1024;
 const MAX_BLOCKS: usize = 256;
 const MAX_UNCERTAINTIES: usize = 256;
@@ -50,6 +56,44 @@ pub struct Image {
 }
 
 impl Image {
+    /// Decodes an untrusted PNG or JPEG with strict memory, dimension and scan
+    /// limits, rejects trailing data or malformed streams, and re-encodes only
+    /// raw pixel data into a clean metadata-free PNG bound to its SHA-256.
+    pub fn prepare_from_untrusted(
+        media_type: ImageMediaType,
+        raw_bytes: &[u8],
+    ) -> Result<Self, ImageError> {
+        if raw_bytes.is_empty() || raw_bytes.len() > MAX_BYTES {
+            return Err(ImageError::ByteLimit);
+        }
+        let decoded = match media_type {
+            ImageMediaType::Png => {
+                let (w, h) = scan_png_chunks(raw_bytes, true)?;
+                decode_png_checked(raw_bytes, w, h)?
+            }
+            ImageMediaType::Jpeg => {
+                let (w, h) = scan_jpeg_stream(raw_bytes, true)?;
+                decode_jpeg_checked(raw_bytes, w, h)?
+            }
+        };
+        let encoded = encode_clean_png(&decoded)?;
+        if encoded.is_empty() || encoded.len() > MAX_BYTES {
+            return Err(ImageError::ByteLimit);
+        }
+        let sha256 = crate::storage::hex_digest(&Sha256::digest(&encoded));
+        Ok(Self {
+            media_type: ImageMediaType::Png,
+            width: decoded.width,
+            height: decoded.height,
+            bytes: encoded.into(),
+            sha256,
+        })
+    }
+
+    /// Freezes an already stripped image after full structural and decode
+    /// verification (PNG CRC + full IDAT decode; full JPEG SOI..EOI scan across
+    /// progressive scans + safe decode; zero metadata and zero trailing bytes).
+    /// Untrusted inputs with metadata must pass through `prepare_from_untrusted`.
     pub fn from_prepared(
         media_type: ImageMediaType,
         width: u32,
@@ -59,20 +103,22 @@ impl Image {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err(ImageError::ByteLimit);
         }
-        if width == 0
-            || height == 0
-            || width > MAX_EDGE
-            || height > MAX_EDGE
-            || u64::from(width) * u64::from(height) > MAX_PIXELS
-        {
-            return Err(ImageError::DimensionLimit);
-        }
-        let valid_payload = match media_type {
-            ImageMediaType::Png => validate_png(&bytes, width, height),
-            ImageMediaType::Jpeg => validate_jpeg(&bytes, width, height),
-        };
-        if !valid_payload {
-            return Err(ImageError::InvalidMedia);
+        check_dimensions(width, height)?;
+        match media_type {
+            ImageMediaType::Png => {
+                let (w, h) = scan_png_chunks(&bytes, false)?;
+                if w != width || h != height {
+                    return Err(ImageError::InvalidMedia);
+                }
+                decode_png_checked(&bytes, width, height)?;
+            }
+            ImageMediaType::Jpeg => {
+                let (w, h) = scan_jpeg_stream(&bytes, false)?;
+                if w != width || h != height {
+                    return Err(ImageError::InvalidMedia);
+                }
+                decode_jpeg_checked(&bytes, width, height)?;
+            }
         }
         let sha256 = crate::storage::hex_digest(&Sha256::digest(&bytes));
         Ok(Self {
@@ -426,93 +472,325 @@ impl OcrReview {
     }
 }
 
-fn validate_png(bytes: &[u8], width: u32, height: u32) -> bool {
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
-        || bytes.get(16..20) != Some(&width.to_be_bytes())
-        || bytes.get(20..24) != Some(&height.to_be_bytes())
+struct DecodedPixels {
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    bit_depth: png::BitDepth,
+    pixels: Vec<u8>,
+}
+
+fn check_dimensions(width: u32, height: u32) -> Result<(), ImageError> {
+    if width == 0
+        || height == 0
+        || width > MAX_EDGE
+        || height > MAX_EDGE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
-        return false;
+        return Err(ImageError::DimensionLimit);
+    }
+    Ok(())
+}
+
+/// Validates PNG chunk framing, required ordering (`IHDR` first, contiguous
+/// non-empty `IDAT`, `IEND` last with zero trailing bytes) and optional strict
+/// metadata rejection. Full CRC-32 and zlib/IDAT integrity are verified next
+/// by `decode_png_checked` using the `png` crate.
+fn scan_png_chunks(bytes: &[u8], allow_ancillary: bool) -> Result<(u32, u32), ImageError> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() < 33 {
+        return Err(ImageError::InvalidMedia);
     }
     let mut pos = 8;
+    let mut dimensions: Option<(u32, u32)> = None;
+    let mut idat_bytes: usize = 0;
+    let mut idat_finished = false;
     let mut saw_iend = false;
+
     while pos + 12 <= bytes.len() {
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
             as usize;
         let kind = &bytes[pos + 4..pos + 8];
-        let Some(next) = pos.checked_add(12).and_then(|base| base.checked_add(len)) else {
-            return false;
+        let Some(data_end) = pos.checked_add(8).and_then(|base| base.checked_add(len)) else {
+            return Err(ImageError::InvalidMedia);
+        };
+        let Some(next) = data_end.checked_add(4) else {
+            return Err(ImageError::InvalidMedia);
         };
         if next > bytes.len() {
-            return false;
+            return Err(ImageError::InvalidMedia);
         }
-        if matches!(kind, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt") {
-            return false;
+        let data = &bytes[pos + 8..data_end];
+
+        if dimensions.is_none() {
+            if kind != b"IHDR" || len != 13 {
+                return Err(ImageError::InvalidMedia);
+            }
+            let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+            let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+            check_dimensions(width, height)?;
+            dimensions = Some((width, height));
+        } else if kind == b"IHDR" {
+            return Err(ImageError::InvalidMedia);
+        } else if kind == b"IDAT" {
+            if idat_finished {
+                return Err(ImageError::InvalidMedia);
+            }
+            idat_bytes = idat_bytes.saturating_add(len);
+        } else {
+            if idat_bytes > 0 {
+                idat_finished = true;
+            }
+            if kind == b"IEND" {
+                if len != 0 || next != bytes.len() {
+                    return Err(ImageError::InvalidMedia);
+                }
+                saw_iend = true;
+                break;
+            }
+            if !allow_ancillary && !matches!(kind, b"PLTE" | b"tRNS") {
+                return Err(ImageError::InvalidMedia);
+            }
         }
         pos = next;
-        if kind == b"IEND" {
-            saw_iend = len == 0 && pos == bytes.len();
-            break;
-        }
     }
-    saw_iend
+
+    if !saw_iend || idat_bytes == 0 {
+        return Err(ImageError::InvalidMedia);
+    }
+    dimensions.ok_or(ImageError::InvalidMedia)
 }
 
-fn validate_jpeg(bytes: &[u8], width: u32, height: u32) -> bool {
-    if !bytes.starts_with(&[0xff, 0xd8]) {
-        return false;
+fn decode_png_checked(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<DecodedPixels, ImageError> {
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(bytes),
+        png::Limits {
+            bytes: MAX_DECODED_BYTES,
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|_| ImageError::InvalidMedia)?;
+    let info = reader.info();
+    if info.width != expected_width || info.height != expected_height {
+        return Err(ImageError::InvalidMedia);
+    }
+    let Some(output_size) = reader.output_buffer_size() else {
+        return Err(ImageError::DimensionLimit);
+    };
+    if output_size == 0 || output_size > MAX_DECODED_BYTES {
+        return Err(ImageError::DimensionLimit);
+    }
+    let mut pixels = vec![0u8; output_size];
+    let frame = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| ImageError::InvalidMedia)?;
+    pixels.truncate(frame.buffer_size());
+    Ok(DecodedPixels {
+        width: frame.width,
+        height: frame.height,
+        color: frame.color_type,
+        bit_depth: frame.bit_depth,
+        pixels,
+    })
+}
+
+/// Scans the entire JPEG stream from `SOI` through every progressive/baseline
+/// `SOS` scan up to `EOI`, rejecting trailing bytes after `EOI`, excessive scan
+/// counts and (when `allow_metadata == false`) any metadata/auxiliary segments
+/// anywhere in the file (before, between or after scans).
+fn scan_jpeg_stream(bytes: &[u8], allow_metadata: bool) -> Result<(u32, u32), ImageError> {
+    if bytes.len() < 4 || !bytes.starts_with(&[0xff, 0xd8]) {
+        return Err(ImageError::InvalidMedia);
     }
     let mut pos = 2;
-    let mut matched_sof = false;
-    while pos + 2 <= bytes.len() {
+    let mut dimensions: Option<(u32, u32)> = None;
+    let mut scans: usize = 0;
+
+    while pos < bytes.len() {
         if bytes[pos] != 0xff {
-            return false;
+            return Err(ImageError::InvalidMedia);
         }
         while pos < bytes.len() && bytes[pos] == 0xff {
             pos += 1;
         }
         if pos >= bytes.len() {
-            return false;
+            return Err(ImageError::InvalidMedia);
         }
         let marker = bytes[pos];
         pos += 1;
-        // Standalone markers (TEM, RST0..RST7) have no payload length.
+
+        // Standalone markers without payload length (TEM, RST0..RST7).
         if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
             continue;
         }
+        if marker == 0xd8 {
+            // Nested SOI is invalid in a single image stream.
+            return Err(ImageError::InvalidMedia);
+        }
         if marker == 0xd9 {
-            // EOI before SOS.
-            return false;
+            // EOI: require at least one scan, valid SOF dimensions and zero trailing bytes.
+            if scans == 0 || pos != bytes.len() {
+                return Err(ImageError::InvalidMedia);
+            }
+            return dimensions.ok_or(ImageError::InvalidMedia);
         }
-        if marker == 0xda {
-            // SOS reached: scan data follows; require EOI somewhere at the end.
-            return matched_sof && bytes.ends_with(&[0xff, 0xd9]);
-        }
+
         if pos + 2 > bytes.len() {
-            return false;
+            return Err(ImageError::InvalidMedia);
         }
         let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
         if seg_len < 2 || pos + seg_len > bytes.len() {
-            return false;
+            return Err(ImageError::InvalidMedia);
         }
-        // Reject stripped-metadata segments (EXIF/XMP APP1, IPTC APP13, COM).
-        if matches!(marker, 0xe1 | 0xed | 0xfe) {
-            return false;
-        }
-        // SOF0 (baseline), SOF1 (extended sequential), SOF2 (progressive).
-        if matches!(marker, 0xc0..=0xc2) {
-            if seg_len < 9 {
-                return false;
+        let seg_payload = &bytes[pos + 2..pos + seg_len];
+
+        match marker {
+            // Baseline (SOF0), extended sequential (SOF1), progressive (SOF2).
+            0xc0..=0xc2 => {
+                if seg_len < 9 {
+                    return Err(ImageError::InvalidMedia);
+                }
+                let height = u32::from(u16::from_be_bytes([seg_payload[1], seg_payload[2]]));
+                let width = u32::from(u16::from_be_bytes([seg_payload[3], seg_payload[4]]));
+                check_dimensions(width, height)?;
+                if let Some(prev) = dimensions
+                    && prev != (width, height)
+                {
+                    return Err(ImageError::InvalidMedia);
+                }
+                dimensions = Some((width, height));
             }
-            let h = u32::from(u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]));
-            let w = u32::from(u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]));
-            if w != width || h != height {
-                return false;
+            // Reject unsupported/arithmetic/hierarchical/lossless frame types early.
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                return Err(ImageError::InvalidMedia);
             }
-            matched_sof = true;
+            // APP0: allow only minimal JFIF header without embedded thumbnail when strict.
+            0xe0 if !allow_metadata => {
+                let minimal_jfif = seg_payload.len() == 14
+                    && seg_payload.starts_with(b"JFIF\0")
+                    && seg_payload[12] == 0
+                    && seg_payload[13] == 0;
+                if !minimal_jfif {
+                    return Err(ImageError::InvalidMedia);
+                }
+            }
+            // APP1..APP15 (EXIF/XMP/ICC/IPTC/Adobe) and COM comments.
+            0xe1..=0xef | 0xfe if !allow_metadata => {
+                return Err(ImageError::InvalidMedia);
+            }
+            // SOS: advance past header, then scan entropy-coded data until the next
+            // non-stuffed, non-RST marker so subsequent scans and post-scan segments
+            // are inspected too.
+            0xda => {
+                if dimensions.is_none() {
+                    return Err(ImageError::InvalidMedia);
+                }
+                scans += 1;
+                if scans > MAX_JPEG_SCANS {
+                    return Err(ImageError::InvalidMedia);
+                }
+                pos += seg_len;
+                let mut found_next_marker = false;
+                while pos < bytes.len() {
+                    if bytes[pos] != 0xff {
+                        pos += 1;
+                        continue;
+                    }
+                    let marker_start = pos;
+                    while pos < bytes.len() && bytes[pos] == 0xff {
+                        pos += 1;
+                    }
+                    if pos >= bytes.len() {
+                        return Err(ImageError::InvalidMedia);
+                    }
+                    let next_byte = bytes[pos];
+                    if next_byte == 0x00 || (0xd0..=0xd7).contains(&next_byte) {
+                        // Stuffed 0xFF00 or restart marker RSTn inside entropy stream.
+                        pos += 1;
+                        continue;
+                    }
+                    // Found the next real marker: rewind to its leading 0xFF.
+                    pos = marker_start;
+                    found_next_marker = true;
+                    break;
+                }
+                if !found_next_marker {
+                    return Err(ImageError::InvalidMedia);
+                }
+                continue;
+            }
+            // Standard tables/restart interval (DHT, DQT, DRI, DNL) and metadata when allowed.
+            0xc4 | 0xdb | 0xdd | 0xdc | 0xe0..=0xef | 0xfe => {}
+            _ => return Err(ImageError::InvalidMedia),
         }
         pos += seg_len;
     }
-    false
+
+    Err(ImageError::InvalidMedia)
+}
+
+fn decode_jpeg_checked(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<DecodedPixels, ImageError> {
+    let options = DecoderOptions::new_safe()
+        .set_max_width(MAX_EDGE as usize)
+        .set_max_height(MAX_EDGE as usize)
+        .jpeg_set_max_scans(MAX_JPEG_SCANS)
+        .set_strict_mode(true);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|_| ImageError::InvalidMedia)?;
+    let info = decoder.info().ok_or(ImageError::InvalidMedia)?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    check_dimensions(width, height)?;
+    if width != expected_width || height != expected_height {
+        return Err(ImageError::InvalidMedia);
+    }
+    let out_size = decoder
+        .output_buffer_size()
+        .ok_or(ImageError::DimensionLimit)?;
+    if out_size == 0 || out_size > MAX_DECODED_BYTES {
+        return Err(ImageError::DimensionLimit);
+    }
+    let pixels = decoder.decode().map_err(|_| ImageError::InvalidMedia)?;
+    let color = match decoder.output_colorspace() {
+        Some(ColorSpace::RGB) => png::ColorType::Rgb,
+        Some(ColorSpace::Luma) => png::ColorType::Grayscale,
+        Some(ColorSpace::RGBA) => png::ColorType::Rgba,
+        Some(ColorSpace::LumaA) => png::ColorType::GrayscaleAlpha,
+        _ => return Err(ImageError::InvalidMedia),
+    };
+    Ok(DecodedPixels {
+        width,
+        height,
+        color,
+        bit_depth: png::BitDepth::Eight,
+        pixels,
+    })
+}
+
+fn encode_clean_png(decoded: &DecodedPixels) -> Result<Vec<u8>, ImageError> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, decoded.width, decoded.height);
+        encoder.set_color(decoded.color);
+        encoder.set_depth(decoded.bit_depth);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|_| ImageError::InvalidMedia)?;
+        writer
+            .write_image_data(&decoded.pixels)
+            .map_err(|_| ImageError::InvalidMedia)?;
+    }
+    Ok(out)
 }
 
 fn validate_export_source(source: &str) -> Result<(), OcrExportError> {
