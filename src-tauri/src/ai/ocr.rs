@@ -44,8 +44,55 @@ pub enum ImageError {
     DimensionLimit,
 }
 
+/// Manual clockwise rotation applied after EXIF normalization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+/// Preparation options applied before freezing the pixel payload and SHA-256.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImagePrepareOptions {
+    pub rotation: Rotation,
+    pub crop: Option<PixelRect>,
+}
+
+/// Ordered page descriptor keeping the OCR contract ready for future
+/// multi-page lecture captures (P10) without coupling to a single provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrPageRef {
+    pub page_index: u32,
+    pub total_pages: u32,
+    pub image_sha256: String,
+}
+
+/// Joins page transcripts in declared page order without altering mathematical
+/// notation, Polish characters or author mistakes.
+pub fn merge_page_latex(pages: &[(&OcrPageRef, &str)]) -> String {
+    let mut ordered: Vec<&(&OcrPageRef, &str)> = pages.iter().collect();
+    ordered.sort_by_key(|(meta, _)| meta.page_index);
+    ordered
+        .into_iter()
+        .map(|(meta, latex)| {
+            format!(
+                "% --- Strona {}/{} ({}) ---\n{}",
+                meta.page_index.saturating_add(1),
+                meta.total_pages.max(1),
+                &meta.image_sha256[..meta.image_sha256.len().min(12)],
+                latex.trim_end()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// A frozen image payload produced by the native preparation step. The caller must
-/// decode with limits, crop and remove metadata before freezing the bytes here.
+/// decode with limits, normalize EXIF orientation, crop and remove metadata before
+/// freezing the bytes here.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     media_type: ImageMediaType,
@@ -57,37 +104,62 @@ pub struct Image {
 
 impl Image {
     /// Decodes an untrusted PNG or JPEG with strict memory, dimension and scan
-    /// limits, rejects trailing data or malformed streams, and re-encodes only
-    /// raw pixel data into a clean metadata-free PNG bound to its SHA-256.
+    /// limits, normalizes JPEG EXIF orientation before stripping metadata,
+    /// rejects trailing data or malformed streams, and re-encodes only raw
+    /// pixel data into a clean metadata-free PNG bound to its SHA-256.
     pub fn prepare_from_untrusted(
         media_type: ImageMediaType,
         raw_bytes: &[u8],
     ) -> Result<Self, ImageError> {
+        Self::prepare_with_options(media_type, raw_bytes, ImagePrepareOptions::default())
+            .map(|(image, _)| image)
+    }
+
+    /// Full native preparation pipeline (T30): bounded decode, JPEG EXIF
+    /// orientation normalization (1..=8), optional manual rotation, optional
+    /// crop and metadata-free PNG re-encoding. Returns the frozen image and
+    /// the EXIF orientation code that was applied (1 if none).
+    pub fn prepare_with_options(
+        media_type: ImageMediaType,
+        raw_bytes: &[u8],
+        options: ImagePrepareOptions,
+    ) -> Result<(Self, u16), ImageError> {
         if raw_bytes.is_empty() || raw_bytes.len() > MAX_BYTES {
             return Err(ImageError::ByteLimit);
         }
-        let decoded = match media_type {
+        let (mut decoded, exif_orientation) = match media_type {
             ImageMediaType::Png => {
                 let (w, h) = scan_png_chunks(raw_bytes, true)?;
-                decode_png_checked(raw_bytes, w, h)?
+                (decode_png_checked(raw_bytes, w, h)?, 1u16)
             }
             ImageMediaType::Jpeg => {
                 let (w, h) = scan_jpeg_stream(raw_bytes, true)?;
-                decode_jpeg_checked(raw_bytes, w, h)?
+                let orientation = extract_jpeg_exif_orientation(raw_bytes);
+                let stripped = strip_jpeg_metadata_segments(raw_bytes)?;
+                let pixels = decode_jpeg_checked(&stripped, w, h)?;
+                (apply_exif_orientation(pixels, orientation), orientation)
             }
         };
+        decoded = apply_rotation(decoded, options.rotation);
+        if let Some(rect) = options.crop {
+            decoded = crop_pixels(decoded, rect)?;
+        }
+        check_dimensions(decoded.width, decoded.height)?;
         let encoded = encode_clean_png(&decoded)?;
         if encoded.is_empty() || encoded.len() > MAX_BYTES {
             return Err(ImageError::ByteLimit);
         }
         let sha256 = crate::storage::hex_digest(&Sha256::digest(&encoded));
-        Ok(Self {
-            media_type: ImageMediaType::Png,
-            width: decoded.width,
-            height: decoded.height,
-            bytes: encoded.into(),
-            sha256,
-        })
+        Ok((
+            Self {
+                media_type: ImageMediaType::Png,
+                width: decoded.width,
+                height: decoded.height,
+                bytes: encoded.into(),
+                sha256,
+            },
+            exif_orientation,
+        ))
     }
 
     /// Freezes an already stripped image after full structural and decode
@@ -748,6 +820,104 @@ fn scan_jpeg_stream(bytes: &[u8], allow_metadata: bool) -> Result<(u32, u32), Im
     Err(ImageError::InvalidMedia)
 }
 
+/// Strips all metadata/comment segments (`APP1..APP15`, `COM`, non-minimal `APP0`)
+/// from a JPEG already validated by `scan_jpeg_stream` before passing it to the
+/// strict pixel decoder. This shrinks decoder attack surface and avoids decoder
+/// bugs in EXIF/APP1 parsing.
+fn strip_jpeg_metadata_segments(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    if bytes.len() < 4 || !bytes.starts_with(&[0xff, 0xd8]) {
+        return Err(ImageError::InvalidMedia);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&[0xff, 0xd8]);
+    let mut pos = 2;
+
+    while pos < bytes.len() {
+        if bytes[pos] != 0xff {
+            return Err(ImageError::InvalidMedia);
+        }
+        while pos < bytes.len() && bytes[pos] == 0xff {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(ImageError::InvalidMedia);
+        }
+        let marker = bytes[pos];
+        pos += 1;
+
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            out.extend_from_slice(&[0xff, marker]);
+            continue;
+        }
+        if marker == 0xd9 {
+            out.extend_from_slice(&[0xff, 0xd9]);
+            return Ok(out);
+        }
+        if pos + 2 > bytes.len() {
+            return Err(ImageError::InvalidMedia);
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return Err(ImageError::InvalidMedia);
+        }
+        let seg_payload = &bytes[pos + 2..pos + seg_len];
+
+        match marker {
+            0xe0 => {
+                let minimal_jfif = seg_payload.len() == 14
+                    && seg_payload.starts_with(b"JFIF\0")
+                    && seg_payload[12] == 0
+                    && seg_payload[13] == 0;
+                if minimal_jfif {
+                    out.extend_from_slice(&[0xff, marker]);
+                    out.extend_from_slice(&bytes[pos..pos + seg_len]);
+                }
+            }
+            0xe1..=0xef | 0xfe => {}
+            0xda => {
+                out.extend_from_slice(&[0xff, marker]);
+                out.extend_from_slice(&bytes[pos..pos + seg_len]);
+                pos += seg_len;
+                let entropy_start = pos;
+                let mut found_next_marker = false;
+                while pos < bytes.len() {
+                    if bytes[pos] != 0xff {
+                        pos += 1;
+                        continue;
+                    }
+                    let marker_start = pos;
+                    while pos < bytes.len() && bytes[pos] == 0xff {
+                        pos += 1;
+                    }
+                    if pos >= bytes.len() {
+                        return Err(ImageError::InvalidMedia);
+                    }
+                    let next_byte = bytes[pos];
+                    if next_byte == 0x00 || (0xd0..=0xd7).contains(&next_byte) {
+                        pos += 1;
+                        continue;
+                    }
+                    pos = marker_start;
+                    found_next_marker = true;
+                    break;
+                }
+                if !found_next_marker {
+                    return Err(ImageError::InvalidMedia);
+                }
+                out.extend_from_slice(&bytes[entropy_start..pos]);
+                continue;
+            }
+            _ => {
+                out.extend_from_slice(&[0xff, marker]);
+                out.extend_from_slice(&bytes[pos..pos + seg_len]);
+            }
+        }
+        pos += seg_len;
+    }
+
+    Err(ImageError::InvalidMedia)
+}
+
 fn decode_jpeg_checked(
     bytes: &[u8],
     expected_width: u32,
@@ -806,6 +976,183 @@ fn encode_clean_png(decoded: &DecodedPixels) -> Result<Vec<u8>, ImageError> {
             .map_err(|_| ImageError::InvalidMedia)?;
     }
     Ok(out)
+}
+
+fn bytes_per_pixel(color: png::ColorType) -> usize {
+    match color {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => 1,
+    }
+}
+
+/// Safely reads EXIF IFD0 tag 0x0112 (Orientation, 1..=8) from the first `APP1`
+/// `Exif\0\0` segment before metadata is stripped. Defaults to 1 on any absence
+/// or malformed EXIF payload.
+fn extract_jpeg_exif_orientation(bytes: &[u8]) -> u16 {
+    if bytes.len() < 4 || !bytes.starts_with(&[0xff, 0xd8]) {
+        return 1;
+    }
+    let mut pos = 2;
+    while pos + 4 <= bytes.len() && bytes[pos] == 0xff {
+        while pos < bytes.len() && bytes[pos] == 0xff {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        if pos + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            break;
+        }
+        if marker == 0xe1 {
+            let payload = &bytes[pos + 2..pos + seg_len];
+            if let Some(tiff) = payload.strip_prefix(b"Exif\0\0")
+                && let Some(orientation) = parse_tiff_orientation(tiff)
+            {
+                return orientation;
+            }
+        }
+        pos += seg_len;
+    }
+    1
+}
+
+fn parse_tiff_orientation(tiff: &[u8]) -> Option<u16> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let little = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read_u16 = |offset: usize| -> Option<u16> {
+        let slice = tiff.get(offset..offset + 2)?;
+        Some(if little {
+            u16::from_le_bytes([slice[0], slice[1]])
+        } else {
+            u16::from_be_bytes([slice[0], slice[1]])
+        })
+    };
+    let read_u32 = |offset: usize| -> Option<u32> {
+        let slice = tiff.get(offset..offset + 4)?;
+        Some(if little {
+            u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])
+        } else {
+            u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]])
+        })
+    };
+    if read_u16(2)? != 42 {
+        return None;
+    }
+    let ifd0 = read_u32(4)? as usize;
+    let count = usize::from(read_u16(ifd0)?).min(128);
+    for idx in 0..count {
+        let entry = ifd0.checked_add(2)?.checked_add(idx.checked_mul(12)?)?;
+        if entry.checked_add(12)? > tiff.len() {
+            return None;
+        }
+        let tag = read_u16(entry)?;
+        if tag == 0x0112 {
+            let ty = read_u16(entry + 2)?;
+            let val_count = read_u32(entry + 4)?;
+            if ty == 3 && val_count >= 1 {
+                let orientation = read_u16(entry + 8)?;
+                if (1..=8).contains(&orientation) {
+                    return Some(orientation);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn transform_pixels(
+    decoded: DecodedPixels,
+    new_width: u32,
+    new_height: u32,
+    map_src: impl Fn(u32, u32) -> (u32, u32),
+) -> DecodedPixels {
+    let bpp = bytes_per_pixel(decoded.color);
+    let old_w = decoded.width as usize;
+    let new_w = new_width as usize;
+    let mut out = vec![0u8; new_w * (new_height as usize) * bpp];
+    for ny in 0..new_height {
+        for nx in 0..new_width {
+            let (ox, oy) = map_src(nx, ny);
+            let src = ((oy as usize) * old_w + (ox as usize)) * bpp;
+            let dst = ((ny as usize) * new_w + (nx as usize)) * bpp;
+            out[dst..dst + bpp].copy_from_slice(&decoded.pixels[src..src + bpp]);
+        }
+    }
+    DecodedPixels {
+        width: new_width,
+        height: new_height,
+        color: decoded.color,
+        bit_depth: decoded.bit_depth,
+        pixels: out,
+    }
+}
+
+fn apply_exif_orientation(decoded: DecodedPixels, orientation: u16) -> DecodedPixels {
+    let (w, h) = (decoded.width, decoded.height);
+    match orientation {
+        2 => transform_pixels(decoded, w, h, |nx, ny| (w - 1 - nx, ny)),
+        3 => transform_pixels(decoded, w, h, |nx, ny| (w - 1 - nx, h - 1 - ny)),
+        4 => transform_pixels(decoded, w, h, |nx, ny| (nx, h - 1 - ny)),
+        5 => transform_pixels(decoded, h, w, |nx, ny| (ny, nx)),
+        6 => transform_pixels(decoded, h, w, |nx, ny| (ny, h - 1 - nx)),
+        7 => transform_pixels(decoded, h, w, |nx, ny| (w - 1 - ny, h - 1 - nx)),
+        8 => transform_pixels(decoded, h, w, |nx, ny| (w - 1 - ny, nx)),
+        _ => decoded,
+    }
+}
+
+fn apply_rotation(decoded: DecodedPixels, rotation: Rotation) -> DecodedPixels {
+    let (w, h) = (decoded.width, decoded.height);
+    match rotation {
+        Rotation::Deg0 => decoded,
+        Rotation::Deg90 => transform_pixels(decoded, h, w, |nx, ny| (ny, h - 1 - nx)),
+        Rotation::Deg180 => transform_pixels(decoded, w, h, |nx, ny| (w - 1 - nx, h - 1 - ny)),
+        Rotation::Deg270 => transform_pixels(decoded, h, w, |nx, ny| (w - 1 - ny, nx)),
+    }
+}
+
+fn crop_pixels(decoded: DecodedPixels, rect: PixelRect) -> Result<DecodedPixels, ImageError> {
+    if rect.width == 0
+        || rect.height == 0
+        || rect
+            .x
+            .checked_add(rect.width)
+            .is_none_or(|end| end > decoded.width)
+        || rect
+            .y
+            .checked_add(rect.height)
+            .is_none_or(|end| end > decoded.height)
+    {
+        return Err(ImageError::DimensionLimit);
+    }
+    Ok(transform_pixels(
+        decoded,
+        rect.width,
+        rect.height,
+        |nx, ny| (rect.x + nx, rect.y + ny),
+    ))
 }
 
 fn validate_export_source(source: &str) -> Result<(), OcrExportError> {

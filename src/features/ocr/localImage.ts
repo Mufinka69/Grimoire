@@ -1,4 +1,4 @@
-import type { OcrImageSource } from "../../platform/contracts/ocr";
+import type { OcrImageSource, OcrPixelRect, OcrRotation } from "../../platform/contracts/ocr";
 
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 16_000_000;
@@ -11,6 +11,18 @@ interface ImageHeader {
   width: number;
   height: number;
   parts: Uint8Array<ArrayBuffer>[];
+  exifOrientation: number;
+}
+
+export interface InspectedLocalImage {
+  readonly source: OcrImageSource;
+  readonly preview: HTMLCanvasElement;
+  readonly name: string;
+  readonly originalSource: OcrImageSource;
+  readonly originalPreview: HTMLCanvasElement;
+  readonly originalBlob: Blob;
+  readonly rotation: OcrRotation;
+  readonly crop?: OcrPixelRect;
 }
 
 function invalidImage(): never {
@@ -21,6 +33,37 @@ function checkDimensions(width: number, height: number) {
   if (!width || !height || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || width * height > MAX_IMAGE_PIXELS) {
     throw new Error("Obraz przekracza dozwolone wymiary (8192 pikseli na bok i 16 mln pikseli łącznie).");
   }
+}
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function parseTiffOrientation(bytes: Uint8Array, start: number, len: number): number | undefined {
+  if (len < 8 || start + len > bytes.length) return undefined;
+  const little = bytes[start] === 0x49 && bytes[start + 1] === 0x49;
+  const big = bytes[start] === 0x4d && bytes[start + 1] === 0x4d;
+  if (!little && !big) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, len);
+  if (view.getUint16(2, little) !== 42) return undefined;
+  const ifd0 = view.getUint32(4, little);
+  if (ifd0 + 2 > len) return undefined;
+  const count = Math.min(128, view.getUint16(ifd0, little));
+  for (let idx = 0; idx < count; idx++) {
+    const entry = ifd0 + 2 + idx * 12;
+    if (entry + 12 > len) return undefined;
+    if (view.getUint16(entry, little) === 0x0112) {
+      const ty = view.getUint16(entry + 2, little);
+      const valCount = view.getUint32(entry + 4, little);
+      if (ty === 3 && valCount >= 1) {
+        const orientation = view.getUint16(entry + 8, little);
+        if (orientation >= 1 && orientation <= 8) return orientation;
+      }
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function pngHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
@@ -44,7 +87,7 @@ function pngHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
     if (kind === 0x49454e44) {
       if (length || !hasPixels || end !== bytes.length) break;
       parts.push(bytes.subarray(offset, end));
-      return { mediaType: "image/png", width, height, parts };
+      return { mediaType: "image/png", width, height, parts, exifOrientation: 1 };
     }
     if (kind === 0x6163544c || kind === 0x6663544c || kind === 0x66644154) {
       throw new Error("Wybierz nieruchomy obraz. Animowany PNG jest niedostępny w tym widoku.");
@@ -62,6 +105,7 @@ function jpegHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let width = 0;
   let height = 0;
+  let exifOrientation = 1;
   let offset = 2;
   while (offset + 3 < bytes.length && bytes[offset] === 255) {
     do { offset++; } while (bytes[offset] === 255);
@@ -69,7 +113,18 @@ function jpegHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
     if (offset + 2 > bytes.length || marker === 0 || marker === 216 || marker === 217) break;
     const length = view.getUint16(offset);
     if (length < 2 || offset + length > bytes.length) break;
-    if (marker === 218 && width && height) return { mediaType: "image/jpeg", width, height, parts: [bytes] };
+    if (marker === 0xe1 && exifOrientation === 1 && length > 8) {
+      if (
+        bytes[offset + 2] === 0x45 && bytes[offset + 3] === 0x78 &&
+        bytes[offset + 4] === 0x69 && bytes[offset + 5] === 0x66 &&
+        bytes[offset + 6] === 0x00 && bytes[offset + 7] === 0x00
+      ) {
+        exifOrientation = parseTiffOrientation(bytes, offset + 8, length - 8) ?? 1;
+      }
+    }
+    if (marker === 218 && width && height) {
+      return { mediaType: "image/jpeg", width, height, parts: [bytes], exifOrientation };
+    }
     if (marker === 192 || marker === 193 || marker === 194) {
       if (width || length < 8) break;
       width = view.getUint16(offset + 5);
@@ -88,30 +143,136 @@ export function readImageHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
   return invalidImage();
 }
 
-export async function inspectLocalImage(file: File, signal: AbortSignal) {
+function makePreviewCanvas(source: CanvasImageSource, width: number, height: number): HTMLCanvasElement {
+  const scale = Math.min(1, MAX_PREVIEW_SIDE / Math.max(width, height));
+  const preview = document.createElement("canvas");
+  preview.width = Math.max(1, Math.round(width * scale));
+  preview.height = Math.max(1, Math.round(height * scale));
+  const context = preview.getContext("2d");
+  if (!context) throw new Error("Nie można wyświetlić zdjęcia w tym oknie.");
+  context.drawImage(source, 0, 0, preview.width, preview.height);
+  return preview;
+}
+
+export async function inspectLocalImage(file: File, signal: AbortSignal): Promise<InspectedLocalImage> {
   if (file.size > MAX_IMAGE_BYTES) throw new Error("Plik zdjęcia przekracza limit 8 MiB.");
   signal.throwIfAborted();
   const bytes = await file.arrayBuffer();
   signal.throwIfAborted();
   const header = readImageHeader(new Uint8Array(bytes));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = await sha256Hex(bytes);
   signal.throwIfAborted();
-  const bitmap = await createImageBitmap(new Blob(header.parts, { type: header.mediaType }));
+  const originalBlob = new Blob(header.parts, { type: header.mediaType });
+  const bitmap = await createImageBitmap(originalBlob);
   try {
     signal.throwIfAborted();
     checkDimensions(bitmap.width, bitmap.height);
-    const scale = Math.min(1, MAX_PREVIEW_SIDE / Math.max(bitmap.width, bitmap.height));
-    const preview = document.createElement("canvas");
-    preview.width = Math.max(1, Math.round(bitmap.width * scale));
-    preview.height = Math.max(1, Math.round(bitmap.height * scale));
-    const context = preview.getContext("2d");
-    if (!context) throw new Error("Nie można wyświetlić zdjęcia w tym oknie.");
-    context.drawImage(bitmap, 0, 0, preview.width, preview.height);
-    const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const preview = makePreviewCanvas(bitmap, bitmap.width, bitmap.height);
     const source: OcrImageSource = {
-      sha256, mediaType: header.mediaType, width: bitmap.width, height: bitmap.height, byteLength: bytes.byteLength,
+      sha256,
+      mediaType: header.mediaType,
+      width: bitmap.width,
+      height: bitmap.height,
+      byteLength: bytes.byteLength,
+      exifOrientationApplied: header.exifOrientation,
     };
-    return { source, preview, name: file.name };
+    return {
+      source,
+      preview,
+      name: file.name,
+      originalSource: source,
+      originalPreview: preview,
+      originalBlob,
+      rotation: 0,
+      crop: undefined,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function prepareLocalTransform(
+  image: InspectedLocalImage,
+  rotation: OcrRotation,
+  crop: OcrPixelRect | undefined,
+  signal: AbortSignal,
+): Promise<InspectedLocalImage> {
+  signal.throwIfAborted();
+  if (rotation === 0 && !crop) {
+    return {
+      ...image,
+      source: image.originalSource,
+      preview: image.originalPreview,
+      rotation: 0,
+      crop: undefined,
+    };
+  }
+
+  const bitmap = await createImageBitmap(image.originalBlob);
+  try {
+    signal.throwIfAborted();
+    const rotW = rotation === 90 || rotation === 270 ? bitmap.height : bitmap.width;
+    const rotH = rotation === 90 || rotation === 270 ? bitmap.width : bitmap.height;
+    checkDimensions(rotW, rotH);
+
+    const rotated = document.createElement("canvas");
+    rotated.width = rotW;
+    rotated.height = rotH;
+    const rctx = rotated.getContext("2d");
+    if (!rctx) throw new Error("Nie można przetworzyć obrazu w tym oknie.");
+    rctx.translate(rotW / 2, rotH / 2);
+    rctx.rotate((rotation * Math.PI) / 180);
+    rctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+
+    let outCanvas = rotated;
+    let outW = rotW;
+    let outH = rotH;
+
+    if (crop) {
+      const x = Math.trunc(crop.x);
+      const y = Math.trunc(crop.y);
+      const w = Math.trunc(crop.width);
+      const h = Math.trunc(crop.height);
+      if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > rotW || y + h > rotH) {
+        throw new Error(`Kadr wykracza poza wymiary obróconego obrazu (${rotW} × ${rotH}).`);
+      }
+      checkDimensions(w, h);
+      const cropped = document.createElement("canvas");
+      cropped.width = w;
+      cropped.height = h;
+      const cctx = cropped.getContext("2d");
+      if (!cctx) throw new Error("Nie można wykadrować obrazu w tym oknie.");
+      cctx.drawImage(rotated, x, y, w, h, 0, 0, w, h);
+      outCanvas = cropped;
+      outW = w;
+      outH = h;
+    }
+
+    signal.throwIfAborted();
+    const blob = await new Promise<Blob | null>((resolve) => outCanvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Nie można zakodować przygotowanego obrazu PNG.");
+    const pngBytes = await blob.arrayBuffer();
+    if (pngBytes.byteLength === 0 || pngBytes.byteLength > MAX_IMAGE_BYTES) {
+      throw new Error("Przygotowany obraz przekracza limit 8 MiB.");
+    }
+    signal.throwIfAborted();
+    const sha256 = await sha256Hex(pngBytes);
+    const preview = makePreviewCanvas(outCanvas, outW, outH);
+    const source: OcrImageSource = {
+      sha256,
+      mediaType: "image/png",
+      width: outW,
+      height: outH,
+      byteLength: pngBytes.byteLength,
+      exifOrientationApplied: image.originalSource.exifOrientationApplied,
+    };
+    return {
+      ...image,
+      source,
+      preview,
+      rotation,
+      crop,
+    };
   } finally {
     bitmap.close();
   }

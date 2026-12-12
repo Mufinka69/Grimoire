@@ -100,6 +100,9 @@ pub fn run() {
             ai::secrets_commands::ai_credential_status,
             ai::secrets_commands::ai_credential_set,
             ai::secrets_commands::ai_credential_remove,
+            ai::ocr_commands::ai_ocr_catalog,
+            ai::ocr_commands::ai_ocr_prepare,
+            ai::ocr_commands::ai_ocr_estimate,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");

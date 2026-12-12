@@ -41,6 +41,9 @@
     "allow-job-cancel",
     "allow-ai-credential-status",
     "allow-ai-credential-set",
-    "allow-ai-credential-remove"
+    "allow-ai-credential-remove",
+    "allow-ai-ocr-catalog",
+    "allow-ai-ocr-prepare",
+    "allow-ai-ocr-estimate"
   ]
 }

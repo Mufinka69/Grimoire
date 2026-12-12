@@ -1,9 +1,24 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, FileOutput, ImagePlus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { ArrowLeft, Crop, FileOutput, ImagePlus, RotateCcw, RotateCw } from "lucide-react";
 import sampleImage from "../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png?inline";
-import type { LocalOcrAdapter, OcrProposal } from "../../platform/contracts/ocr";
-import { fixtureOcr } from "../../platform/memory/ocr";
-import { inspectLocalImage } from "./localImage";
+import type {
+  LocalOcrAdapter,
+  OcrModelOption,
+  OcrPixelRect,
+  OcrProposal,
+  OcrRotation,
+} from "../../platform/contracts/ocr";
+import {
+  DEFAULT_OCR_OUTPUT_CAP,
+  defaultOcrCatalog,
+  estimateOcrCostLocally,
+  fixtureOcr,
+} from "../../platform/memory/ocr";
+import {
+  inspectLocalImage,
+  prepareLocalTransform,
+  type InspectedLocalImage,
+} from "./localImage";
 import "./ocr.css";
 
 const MAX_TRANSCRIPT_LENGTH = 256 * 1024;
@@ -15,7 +30,6 @@ interface OcrWorkspaceProps {
   adapter?: LocalOcrAdapter;
 }
 
-type LocalImage = Awaited<ReturnType<typeof inspectLocalImage>>;
 type Status = { message: string; error?: boolean };
 
 function displayError(error: unknown, fallback: string) {
@@ -28,15 +42,38 @@ function fixtureFile() {
   return new File([Uint8Array.from(content, (character) => character.charCodeAt(0))], "pl-03.png", { type: "image/png" });
 }
 
-function OriginalImage({ image, proposal }: { image: LocalImage; proposal?: OcrProposal }) {
+function modelKey(model: OcrModelOption) {
+  return `${model.providerId}::${model.recipientId}::${model.modelId}`;
+}
+
+function formatMicroUsd(micro?: number, currency?: string) {
+  if (micro === undefined) return "nieznany";
+  if (micro === 0) return "0,0000 USD (lokalnie)";
+  const dollars = micro / 1_000_000;
+  return `${dollars.toFixed(6).replace(".", ",")} ${currency ?? "USD"}`;
+}
+
+function nextRotation(current: OcrRotation, delta: 90 | 270): OcrRotation {
+  return ((current + delta) % 360) as OcrRotation;
+}
+
+function OriginalImage({ image, proposal }: { image: InspectedLocalImage; proposal?: OcrProposal }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     canvas.current?.getContext("2d")?.drawImage(image.preview, 0, 0);
   }, [image]);
 
+  const sizeKiB = (image.source.byteLength / 1024).toFixed(1).replace(".", ",");
+  const exifNote = image.source.exifOrientationApplied && image.source.exifOrientationApplied > 1
+    ? ` · EXIF #${image.source.exifOrientationApplied} znormalizowany`
+    : "";
+  const transformNote = image.rotation !== 0 || image.crop
+    ? ` · obrót ${image.rotation}°${image.crop ? ` · kadr ${image.crop.width}×${image.crop.height}` : ""}`
+    : "";
+
   return <figure className="ocr-original">
     <div className="ocr-raster">
-      <canvas ref={canvas} width={image.preview.width} height={image.preview.height} aria-label="Podgląd wybranego zdjęcia" />
+      <canvas ref={canvas} width={image.preview.width} height={image.preview.height} aria-label="Podgląd przygotowanego zdjęcia do wysłania" />
       {proposal?.uncertainties.some(({ bounds }) => bounds) && (
         <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" className="ocr-markers">
           {proposal.uncertainties.map(({ label, bounds }, index) => bounds && (
@@ -45,28 +82,57 @@ function OriginalImage({ image, proposal }: { image: LocalImage; proposal?: OcrP
         </svg>
       )}
     </div>
-    <figcaption>{image.name} · {image.source.width} × {image.source.height}</figcaption>
+    <figcaption>
+      {image.name} · {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}
+    </figcaption>
   </figure>;
 }
 
 export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = fixtureOcr }: OcrWorkspaceProps) {
-  const [image, setImage] = useState<LocalImage>();
+  const catalog = useMemo(() => adapter.catalog?.() ?? defaultOcrCatalog, [adapter]);
+  const [selectedKey, setSelectedKey] = useState<string>(() => modelKey(catalog[0]));
+  const selectedModel = useMemo(
+    () => catalog.find((item) => modelKey(item) === selectedKey) ?? catalog[0],
+    [catalog, selectedKey],
+  );
+
+  const [image, setImage] = useState<InspectedLocalImage>();
   const [proposal, setProposal] = useState<OcrProposal>();
   const [source, setSource] = useState("");
   const [exported, setExported] = useState<string>();
   const [status, setStatus] = useState<Status>();
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [approvedBinding, setApprovedBinding] = useState<string | null>(null);
+  const [cropDraft, setCropDraft] = useState({ x: "0", y: "0", width: "", height: "" });
   const active = useRef<AbortController | null>(null);
   const activeExport = useRef(false);
   const originalDraft = exported ?? proposal?.latex ?? "";
   const dirty = source !== originalDraft;
+
+  const currentBinding = image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null;
+  const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
+
+  const estimate = useMemo(() => {
+    if (!image || !selectedModel.supportsVision) return undefined;
+    const fn = adapter.estimate ?? estimateOcrCostLocally;
+    return fn(image.source, selectedModel, DEFAULT_OCR_OUTPUT_CAP);
+  }, [adapter, image, selectedModel]);
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     registerCloseGuard?.(() => !active.current && !activeExport.current && (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")), dirty);
     return () => registerCloseGuard?.(null);
   }, [dirty, registerCloseGuard]);
+
+  function syncCropDraft(next: InspectedLocalImage) {
+    setCropDraft({
+      x: String(next.crop?.x ?? 0),
+      y: String(next.crop?.y ?? 0),
+      width: String(next.crop?.width ?? next.source.width),
+      height: String(next.crop?.height ?? next.source.height),
+    });
+  }
 
   async function run<T>(message: string, operation: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
     if (active.current || activeExport.current) return;
@@ -91,9 +157,11 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (dirty && !window.confirm("Zastąpić zdjęcie i porzucić niewyeksportowaną korektę?")) return;
     void run("Wczytywanie zdjęcia…", (signal) => inspectLocalImage(file, signal), (opened) => {
       setImage(opened);
+      syncCropDraft(opened);
       setProposal(undefined);
       setSource("");
       setExported(undefined);
+      setApprovedBinding(null);
       setStatus({ message: "Wczytano zdjęcie." });
     });
   }
@@ -104,8 +172,72 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (file) load(file);
   }
 
+  function applyTransform(rotation: OcrRotation, crop: OcrPixelRect | undefined, label: string) {
+    if (!image) return;
+    void run(
+      "Przygotowywanie kadru bez metadanych…",
+      (signal) => prepareLocalTransform(image, rotation, crop, signal),
+      (prepared) => {
+        setImage(prepared);
+        syncCropDraft(prepared);
+        setProposal(undefined);
+        setApprovedBinding(null);
+        setStatus({ message: label });
+      },
+    );
+  }
+
+  function rotate(delta: 90 | 270) {
+    if (!image) return;
+    const next = nextRotation(image.rotation, delta);
+    applyTransform(next, undefined, `Obrócono obraz (${next}°) i usunięto metadane. Wymagane ponowne zatwierdzenie.`);
+  }
+
+  function applyCrop() {
+    if (!image) return;
+    const x = Number(cropDraft.x);
+    const y = Number(cropDraft.y);
+    const width = Number(cropDraft.width);
+    const height = Number(cropDraft.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+      setStatus({ message: "Podaj poprawne współrzędne kadru w pikselach.", error: true });
+      return;
+    }
+    applyTransform(
+      image.rotation,
+      { x, y, width, height },
+      "Zastosowano kadr i zaktualizowano skrót SHA-256 obrazu.",
+    );
+  }
+
+  function resetTransform() {
+    if (!image) return;
+    applyTransform(0, undefined, "Przywrócono oryginalny kadr zdjęcia.");
+  }
+
   function transcribe() {
     if (!image) return;
+    if (!selectedModel.supportsVision) {
+      setStatus({
+        message: "Wybrany model nie obsługuje wejścia obrazowego. Wybierz model wizyjny.",
+        error: true,
+      });
+      return;
+    }
+    if (selectedModel.execution === "remote") {
+      if (!imageApproved) {
+        setStatus({
+          message: "Zaznacz jawne zatwierdzenie dokładnie tego przygotowanego obrazu przed wysłaniem do dostawcy.",
+          error: true,
+        });
+        return;
+      }
+      setStatus({
+        message: `Wysyłka do ${selectedModel.providerId} (${selectedModel.modelId}) jest zablokowana w trybie testowym do czasu zaliczenia R04 i zatwierdzenia budżetu O03. Żadne dane nie zostały wysłane.`,
+        error: true,
+      });
+      return;
+    }
     void run("Sprawdzanie próbki…", (signal) => adapter.transcribe(image.source, signal), (result) => {
       if (!result) {
         setStatus({ message: "Dla tego zdjęcia dostępna jest ręczna transkrypcja." });
@@ -149,8 +281,12 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }
 
   const locked = busy || exporting;
-  return <section className="ocr-workspace" aria-label="Lokalna transkrypcja zdjęcia">
-    <p className="ocr-notice">Prototyp lokalny. Zapisany wynik jest dostępny dla próbek testowych. Własne zdjęcia można przepisać ręcznie.</p>
+  const illegibleBlocks = proposal?.blocks?.filter((b) => b.kind === "illegible") ?? [];
+
+  return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
+    <p className="ocr-notice">
+      Tryb testowy OCR (T30/O05). Obraz jest lokalnie normalizowany i pozbawiany metadanych przed ewentualnym wysłaniem; zdalni dostawcy pozostają zablokowani do odbioru R04 i O03.
+    </p>
     <div className="ocr-toolbar">
       <button type="button" disabled={locked} onClick={() => {
         if (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")) onClose();
@@ -164,22 +300,101 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         active.current?.abort();
         setStatus({ message: "Anulowanie…" });
       }}>Anuluj operację</button>}
-      {image && <button type="button" disabled={locked} onClick={transcribe}>Pokaż transkrypcję testową</button>}
+      {image && <button type="button" disabled={locked} onClick={transcribe}>
+        {selectedModel.execution === "remote" ? "Wyślij do wybranego modelu" : "Pokaż transkrypcję testową"}
+      </button>}
     </div>
+
+    {image && <div className="ocr-prep-panel" aria-label="Przygotowanie obrazu, wybór modelu i wycena">
+      <div className="ocr-prep-row">
+        <label className="ocr-model-field">
+          <span>Dostawca i model</span>
+          <select
+            aria-label="Dostawca i model OCR"
+            value={modelKey(selectedModel)}
+            disabled={locked}
+            onChange={(event) => {
+              setSelectedKey(event.target.value);
+              setApprovedBinding(null);
+            }}
+          >
+            {catalog.map((option) => (
+              <option key={modelKey(option)} value={modelKey(option)}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <div className="ocr-transform-controls">
+          <button type="button" disabled={locked} onClick={() => rotate(270)}>
+            <RotateCcw size={15} aria-hidden="true" /> Obróć −90°
+          </button>
+          <button type="button" disabled={locked} onClick={() => rotate(90)}>
+            <RotateCw size={15} aria-hidden="true" /> Obróć +90°
+          </button>
+          {(image.rotation !== 0 || image.crop) && (
+            <button type="button" disabled={locked} onClick={resetTransform}>Resetuj kadr</button>
+          )}
+        </div>
+      </div>
+
+      <div className="ocr-crop-row">
+        <span className="ocr-crop-label"><Crop size={14} aria-hidden="true" /> Kadr (px):</span>
+        <label>x <input type="number" min={0} value={cropDraft.x} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, x: e.target.value }))} /></label>
+        <label>y <input type="number" min={0} value={cropDraft.y} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, y: e.target.value }))} /></label>
+        <label>szer. <input type="number" min={1} value={cropDraft.width} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, width: e.target.value }))} /></label>
+        <label>wys. <input type="number" min={1} value={cropDraft.height} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, height: e.target.value }))} /></label>
+        <button type="button" disabled={locked} onClick={applyCrop}>Zastosuj kadr</button>
+      </div>
+
+      <div className="ocr-estimate-row">
+        {estimate ? (
+          <span>
+            Szacunek przed wysyłką: ~{estimate.inputTokens} tok. wejścia ({estimate.imageUnits ?? 1} kafelk.) + maks. {estimate.outputCap} tok. wyjścia · koszt: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
+          </span>
+        ) : (
+          <span>Wybrany model nie obsługuje wejścia obrazowego — wycena i wysyłka są zablokowane.</span>
+        )}
+      </div>
+
+      {selectedModel.execution === "remote" && (
+        <label className="ocr-approval-check">
+          <input
+            type="checkbox"
+            checked={imageApproved}
+            disabled={locked}
+            onChange={(event) => setApprovedBinding(event.target.checked ? currentBinding : null)}
+          />
+          <span>
+            Jawnie zatwierdzam wysłanie dokładnie tego przygotowanego obrazu (<code>{image.source.sha256.slice(0, 12)}…</code>, {image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).
+          </span>
+        </label>
+      )}
+    </div>}
+
     {status && <p role={status.error ? "alert" : "status"}>{status.message}</p>}
     {image && <div className="ocr-comparison">
       <section aria-labelledby="ocr-original-title">
-        <h3 id="ocr-original-title">Oryginał</h3>
+        <h3 id="ocr-original-title">Oryginał (dokładny podgląd do wysłania)</h3>
         <OriginalImage image={image} proposal={proposal} />
       </section>
       <section aria-labelledby="ocr-draft-title">
-        <h3 id="ocr-draft-title">Roboczy LaTeX</h3>
-        {proposal && <p>Wynik testowy · {proposal.origin.fixtureId} · korpus {proposal.origin.fixtureVersion}</p>}
+        <h3 id="ocr-draft-title">Roboczy LaTeX i ręczna korekta</h3>
+        {proposal && (
+          <p>
+            Wynik testowy · {proposal.origin.fixtureId} · korpus {proposal.origin.fixtureVersion}
+            {proposal.origin.modelId ? ` · model ${proposal.origin.modelId}` : ""}
+            {dirty ? " · zawiera ręczną korektę" : " · zgodny z rozpoznaniem"}
+          </p>
+        )}
         <textarea value={source} onChange={(event) => setSource(event.target.value)} aria-label="Roboczy LaTeX"
           spellCheck={false} readOnly={locked} maxLength={MAX_TRANSCRIPT_LENGTH} />
-        {proposal && proposal.uncertainties.length > 0 && <div className="ocr-uncertainty">
-          <strong>Oznaczenia w wyniku testowym</strong>
-          <ul>{proposal.uncertainties.map(({ label }, index) => <li key={`${label}-${index}`}>{label}</li>)}</ul>
+        {proposal && (proposal.uncertainties.length > 0 || illegibleBlocks.length > 0) && <div className="ocr-uncertainty">
+          <strong>Oznaczenia nieczytelności i niepewności</strong>
+          <ul>
+            {proposal.uncertainties.map(({ label }, index) => <li key={`u-${label}-${index}`}>{label}</li>)}
+            {illegibleBlocks
+              .filter((block) => !proposal.uncertainties.some((u) => u.label === block.content))
+              .map((block, index) => <li key={`b-${index}`}>Nieczytelny blok: {block.content}</li>)}
+          </ul>
         </div>}
         {onExport && <div className="ocr-toolbar">
           <button type="button" disabled={locked || !source.trim()} onClick={() => void exportTranscript()}>

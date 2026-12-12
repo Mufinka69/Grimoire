@@ -5,6 +5,7 @@ mod chat;
 mod context;
 mod http_stream;
 pub mod ocr;
+pub(crate) mod ocr_commands;
 pub mod openai;
 pub mod provider;
 pub mod secrets;

@@ -95,8 +95,40 @@ try {
   await click("Eksportuj .tex");
   await waitFor("ocrScenario.exportInput() !== undefined");
   assert.equal(await evaluate("ocrScenario.exportInput().source"), edited);
+
+  // T30 preparation controls: rotation, crop, SHA-256 change, model catalog, text-only rejection & remote approval gate.
+  const beforeCaption = await evaluate("document.querySelector('figcaption').textContent");
+  await click("Obróć +90°");
+  await waitFor("document.querySelector('figcaption')?.textContent.includes('obrót 90°')");
+  const rotatedCaption = await evaluate("document.querySelector('figcaption').textContent");
+  assert.notEqual(rotatedCaption, beforeCaption);
+  await click("Resetuj kadr");
+  await waitFor("!document.querySelector('figcaption')?.textContent.includes('obrót 90°')");
+
+  // Switch to text-only model -> pre-send rejection.
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
+    sel.value = 'local-deterministic::local.test::deterministic-text-v1';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await click("Pokaż transkrypcję testową");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('nie obsługuje wejścia obrazowego')");
+
+  // Switch to remote vision model -> requires explicit per-image approval, then stays gated pending R04/O03.
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
+    sel.value = 'openai::api.openai.com::gpt-6.2-sol';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('.ocr-estimate-row')?.textContent.includes('2026-12-12')");
+  await click("Wyślij do wybranego modelu");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('jawne zatwierdzenie')");
+  await evaluate("document.querySelector('.ocr-approval-check input').click()");
+  await click("Wyślij do wybranego modelu");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('zablokowana w trybie testowym')");
+
   assert.equal(await evaluate("ocrScenario.fetchAttempts()"), 0);
-  console.log("PASS OCR local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text and export port. Runtime fetch attempts: 0.");
+  console.log("PASS OCR T30 local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, model selector, cost estimate, text-only rejection & remote approval gate. Runtime fetch attempts: 0.");
 } finally {
   await send("browsingContext.close", { context });
   await send("session.end");
