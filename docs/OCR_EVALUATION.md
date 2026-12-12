@@ -92,3 +92,29 @@ Wersja robocza instrukcji `ocr-pl-math-v1` wymaga zapisania widocznej treści w 
 Przykładowy lokalny manifest wskazuje jedną kontrolę i jej rzeczywisty hash, odbiorcę testowego, wersje instrukcji i schematu oraz pułap odpowiedzi. [Manifest próbny](../tools/ocr/example-manifest.json)
 
 Planować do 45 s na jedno żądanie. Przy 56 sekwencyjnych żądaniach daje to maksymalnie około 42 min samego oczekiwania. Zapisać osobno czas lokalnego przygotowania, czas całej odpowiedzi, status zakończenia i rzeczywiste jednostki użycia. Ręczna korekta zachodzi po pomiarze odpowiedzi, na czterech zawczasu ustalonych stronach i ze skrytymi nazwami kandydatów. Właściciel przyjął progi jako punkt wyjścia i odroczył porównanie do zebrania i zamrożenia odręcznych próbek oraz osobnego zatwierdzenia zakresu i budżetu O03. Obecny limit wywołań i transferu do dostawców wynosi zero.
+
+### Aktualizacja v9 (12 grudnia 2026 r.) · gotowość T07/T42 po zatwierdzeniu O05
+
+Po zatwierdzeniu priorytetu OCR (`O05`) i zaimplementowaniu przetestowanych na loopbacku adapterów OpenAI (`T27`) i Anthropic (`T28`) oraz potoku przygotowania obrazu (`T30` — orientacja EXIF, obrót, kadrowanie, podgląd dokładnych bajtów PNG i wycena), ewaluacja T07/T42 obejmuje porównanie dostępnych modeli wizyjnych bez uzależniania architektury OCR od jednego dostawcy:
+
+| Rodzina / dostawca | Kandydaci wizyjni | Dostępność w repozytorium | Cennik referencyjny (USD / 1M tok. wejście / wyjście, 12.12.2026) | Szac. koszt / zdjęcie (1k instr. + 3k obraz + 2k wyj.) | 28 wywołań (8 dev + 16 ślepe + 4 powt.) |
+|---|---|---|---|---:|---:|
+| **OpenAI** (`api.openai.com`, Responses API) | `gpt-6.1-terra`, `gpt-6.2-sol` (opcjonalnie `gpt-6.3-astra`) | **Gotowy adapter T27** (`openai.rs`, zablokowany do O03/R04) | Terra: `1 / 5` · Sol: `2 / 10` · Astra: `8 / 40` | Terra: `0,014 USD` · Sol: `0,028 USD` | Terra: `0,392 USD` · Sol: `0,784 USD` |
+| **Anthropic** (`api.anthropic.com`, Messages API) | `claude-sonnet-5-5`, `claude-opus-5-5` | **Gotowy adapter T28** (`anthropic.rs`, zablokowany do O03/R04) | Sonnet: `2 / 10` · Opus: `4 / 20` | Sonnet: `0,028 USD` · Opus: `0,056 USD` | Sonnet: `0,784 USD` · Opus: `1,568 USD` |
+| **Google Gemini** (`generativelanguage.googleapis.com`) | `gemini-3.8-flash`, `gemini-4-neon` | **Zaplanowany adapter T38** (wspólny port `Provider`, niezależny od T27/T28) | Flash: `0,75 / 3,75` (do 31.12.2026; `1,50 / 7,50` od 01.01.2027) · Neon: `3 / 15` | Flash: `0,0105 USD` · Neon: `0,042 USD` | Flash: `0,294 USD` · Neon: `1,176 USD` |
+| **Lokalny model wizyjny** (Ollama / OpenAI-compatible loopback) | np. `Qwen2.5-VL-7B`, `Qwen3-VL`, `Llama Vision` | **Zaplanowany adapter T38** (`Execution::Local`, brak klucza API i egressu) | `0 / 0` (wymagany lokalny GPU/VRAM i osobny pomiar czasu/pamięci) | `0,000 USD` | `0,000 USD` |
+
+#### Wymagania przed uruchomieniem pierwszej płatnej próby O03
+
+1. **Zamknięcie R04 (T24):** zaliczenie `linux_private_keyring_lifecycle_and_lock` na jednorazowym demonie `gnome-keyring-daemon` (odblokowuje produkcyjne użycie magazynu kluczy).
+2. **Zamrożenie odręcznych próbek T07:** 24 rzeczywiste zdjęcia odręcznych notatek (≥ 3 autorów, podział 8 rozwojowych / 16 ślepych, 4 powtórki `pl-09`–`pl-12`, dwie niezależne ludzkie adnotacje według [OCR_CAPTURE.md](OCR_CAPTURE.md) i [OCR_CARDS.md](OCR_CARDS.md)).
+3. **Zatwierdzenie progów jakości (bez obniżania):**
+   - błąd znaków tekstu polskiego po NFC ≤ **5%**,
+   - wierność czytelnych wzorów ≥ **90%**,
+   - **0** samowolnych poprawek matematyki autora na próbkach krytycznych,
+   - **0** dopisanych treści zmieniających matematykę,
+   - oznaczanie miejsc nieczytelnych zgodnie z protokołem (precyzja i czułość ≥ 80% przy IoU ≥ 0,50).
+4. **Osobna zgoda właściciela na budżet O03:**
+   - **Wariant 2 modeli (OpenAI + Anthropic już w v9):** `gpt-6.1-terra` + `claude-sonnet-5-5` → szacunek `1,176 USD`, proponowany twardy limit sesji **2,00 USD** (maks. 56 wywołań), albo `gpt-6.2-sol` + `claude-sonnet-5-5` → szacunek `1,568 USD`, twardy limit **2,50 USD**.
+   - **Wariant 3–4 modeli (po dodaniu adaptera Gemini/Ollama w kolejnym zadaniu T38):** twardy limit **3,50 USD** (maks. 84 wywołania zdalne + nielimitowane lokalne).
+   - **Na etapie v9 nie wykonano żadnych rzeczywistych zapytań API (koszt = 0 USD).** Wybór domyślnego modelu OCR nastąpi wyłącznie na podstawie wyników T42.

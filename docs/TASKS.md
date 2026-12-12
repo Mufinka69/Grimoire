@@ -49,7 +49,7 @@ T16, T17 i T20 odebrano na Arch. T18, T19 i T21 odebrano na Arch. T18 korzysta z
 
 ## P4 · Czat i kontrola przesyłanych danych
 
-Właściciel zatwierdził rozpoczęcie P4 w ramach v8. Fundament T22, T23, T24, T25, T40 oraz produkcyjny kontrakt OCR są zaimplementowane i przetestowane na gałęzi `review/v8` (oczekują na niezależną recenzję zewnętrzną i odbiór właściciela). T07 zachowuje otwartą ocenę jakości i blokuje odbiór jakościowy. Zgoda na fundament T22 dopuszcza próbę na syntetycznych danych z zerowym budżetem zewnętrznych wywołań API. Lokalny prototyp OCR z v7 zachowuje status próby deterministycznego adaptera na syntetycznych zdjęciach. Ocena jakości rozpoznawania pozostaje otwarta. [Stan przekazania](../NEXT_TASK.md) · [Fundament P4](P4_FOUNDATION.md) · [Prototyp OCR](OCR_LOCAL_PROTOTYPE.md)
+Właściciel warunkowo zatwierdził fundament P4 (T22, T23, T25, T40) i poprawki R01–R03 z v8.1 oraz zezwolił na realizację **v9 (Wariant A)** przy zatwierdzonym priorytecie OCR (`O05`). **T24 pozostaje bez pełnego odbioru do czasu zaliczenia R04 Etap 2** na żywym, jednorazowym demonie Secret Service. Na gałęzi `review/v9` zaimplementowano i przetestowano na loopbacku **T27** (OpenAI), **T28** (Anthropic), wielodostawcowy routing `ProviderRegistry`, rozliczenie cennikowe `Usage`, wiązanie ręcznej zgody z `credential_revision` oraz **T30** (przygotowanie obrazu OCR z EXIF/obrotem/kadrem, podglądem dokładnych pikseli, wyborem modelu, wyceną i jawnym zatwierdzeniem w trybie testowym) z zerowym budżetem zewnętrznych wywołań API. T26, T29, T31, T36 i T37 pozostają na dalszy etap. [Stan przekazania](../NEXT_TASK.md) · [Fundament i adaptery P4](P4_FOUNDATION.md) · [Prototyp OCR](OCR_LOCAL_PROTOTYPE.md)
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
@@ -69,7 +69,7 @@ Właściciel zatwierdził rozpoczęcie P4 w ramach v8. Fundament T22, T23, T24, 
 
 ## P5 · OCR i odbiór pierwszego wydania
 
-Zatwierdzono wcześniejszy lokalny prototyp zdjęcia, transkrypcji z polem niepewności, ręcznej korekty i eksportu `.tex`. W v8.1 przygotowano produkcyjny kontrakt OCR (z pełną walidacją/sanitacją PNG/JPEG, ręczną zgodą O02 i eksportem `.tex`). Odbiór rzeczywistej jakości OCR, wybór modelu (spośród OpenAI, Anthropic, Gemini lub modelu lokalnego) i mechanizm transferu podlegają decyzjom `O02`, `O03` i `D12`. **Propozycja `O05`** (do decyzji właściciela) zakłada możliwość równoległego uruchomienia rzeczywistej ścieżki OCR (`T27`/`T28`/opcjonalnie `T38` + `T30` + `T07`/`T42` → `T32`/`T33`) po odbiorze fundamentu P4 (`T22–T25, T40`), bez czekania na ukończenie całego RAG (`T36`/`T37`) i pełnego panelu czatu (`T26`/`T29`/`T31`). [Propozycja O05](DECISIONS.md#propozycje-po-v81--priorytet-ocr-i-przyszła-wieloplatformowość)
+Zatwierdzono wcześniejszy lokalny prototyp oraz **decyzję `O05`** (wcześniejsza realizacja ścieżki OCR niezależnie od ukończenia całego RAG `T36`/`T37` i pełnego czatu `T26`/`T29`/`T31`). W `v9` przygotowano adaptery `T27`/`T28` i przepływ przygotowania obrazu `T30` w trybie testowym (w tym orientację EXIF, obrót, kadr, podgląd dokładnych bajtów PNG, wybór modelu, wycenę i jawne zatwierdzenie) oraz zaktualizowano plan ewaluacji `T07`/`T42` i budżetu `O03` ([OCR_EVALUATION.md](OCR_EVALUATION.md)). Odbiór rzeczywistej jakości OCR, wdrożenie produkcyjnego `T32`/`T33` i wybór domyślnego modelu nadal wymagają zamknięcia `R04`, zamrożenia odręcznych próbek `T07` i osobnej zgody właściciela na `O03`. [Rejestr decyzji](DECISIONS.md)
 
 | ID | Po | Właściciel | Zadanie | Dowód odbioru |
 |---|---|---|---|---|
