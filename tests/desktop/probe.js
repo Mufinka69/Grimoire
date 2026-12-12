@@ -56,12 +56,58 @@ async function checkT05() {
   log("OK kanał, migawka, anulowanie, jeden stan końcowy");
 }
 
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc & 1) ? (0xedb88320 ^ (crc >>> 1)) : (crc >>> 1);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function injectPngTextChunk(pngBytes, keyword, value) {
+  // Insert a CRC-valid tEXt metadata chunk directly before the trailing IEND chunk (last 12 bytes).
+  const enc = new TextEncoder();
+  const keyBytes = enc.encode(keyword);
+  const valBytes = enc.encode(value);
+  const data = new Uint8Array(keyBytes.length + 1 + valBytes.length);
+  data.set(keyBytes, 0);
+  data[keyBytes.length] = 0;
+  data.set(valBytes, keyBytes.length + 1);
+  const chunk = new Uint8Array(12 + data.length);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, data.length);
+  chunk.set([0x74, 0x45, 0x58, 0x74], 4); // "tEXt"
+  chunk.set(data, 8);
+  view.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)));
+  const out = new Uint8Array(pngBytes.length + chunk.length);
+  out.set(pngBytes.subarray(0, pngBytes.length - 12), 0);
+  out.set(chunk, pngBytes.length - 12);
+  out.set(pngBytes.subarray(pngBytes.length - 12), pngBytes.length - 12 + chunk.length);
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 async function checkOcrNativeIpc() {
   const catalog = await invoke("ai_ocr_catalog");
   assert(catalog.some((m) => m.providerId === "openai" && !m.liveEnabled), "catalog openai");
   assert(catalog.some((m) => m.providerId === "anthropic" && !m.liveEnabled), "catalog anthropic");
   assert(catalog.some((m) => m.providerId === "gemini" && !m.liveEnabled), "catalog gemini");
-  assert(catalog.some((m) => m.providerId === "ollama" && m.execution === "local"), "catalog ollama");
+  assert(catalog.some((m) => m.providerId === "ollama" && m.execution === "local" && !m.modelVersion), "catalog ollama unverified");
 
   const canvas = document.createElement("canvas");
   canvas.width = 30;
@@ -70,6 +116,26 @@ async function checkOcrNativeIpc() {
   ctx.fillStyle = "#2244cc";
   ctx.fillRect(0, 0, 30, 20);
   const dataBase64 = canvas.toDataURL("image/png").split(",")[1];
+
+  // R13: Untransformed PNG containing a valid tEXt metadata chunk must still be decoded,
+  // stripped of metadata, and re-encoded cleanly by native ai_ocr_prepare.
+  const pngWithMeta = injectPngTextChunk(base64ToBytes(dataBase64), "Author", "PrivateUserR13");
+  const rawMetaLatin1 = new TextDecoder("latin1").decode(pngWithMeta);
+  assert(rawMetaLatin1.includes("tEXt") && rawMetaLatin1.includes("PrivateUserR13"), "raw PNG carries tEXt metadata");
+  const rawDigestBuf = await crypto.subtle.digest("SHA-256", pngWithMeta);
+  const rawSha256 = Array.from(new Uint8Array(rawDigestBuf), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  const sanitizedPng = await invoke("ai_ocr_prepare", {
+    input: {
+      mediaType: "image/png",
+      dataBase64: bytesToBase64(pngWithMeta),
+      rotation: 0,
+    },
+  });
+  assert(sanitizedPng.width === 30 && sanitizedPng.height === 20, `R13 dims: ${sanitizedPng.width}x${sanitizedPng.height}`);
+  assert(sanitizedPng.sha256 !== rawSha256, "R13 prepared SHA-256 must differ from raw metadata PNG");
+  const sanitizedLatin1 = new TextDecoder("latin1").decode(base64ToBytes(sanitizedPng.previewBase64));
+  assert(!sanitizedLatin1.includes("tEXt") && !sanitizedLatin1.includes("PrivateUserR13"), "R13 metadata must be stripped from untransformed PNG");
 
   const prepared = await invoke("ai_ocr_prepare", {
     input: {
@@ -137,7 +203,7 @@ async function checkOcrNativeIpc() {
     },
   }).then(() => "", (err) => err?.code ?? String(err));
   assert(textRejected === "unsupportedImage", `text-only estimate: ${textRejected}`);
-  log("OK natywne IPC OCR: catalog (4 dostawców), prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama) i odrzucenie modelu tekstowego");
+  log("OK natywne IPC OCR: catalog (4 dostawców), R13 PNG z tEXt oczyszczony bez obrotu, prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama) i odrzucenie modelu tekstowego");
 }
 
 try {

@@ -421,4 +421,68 @@ mod tests {
         assert_eq!(est_ollama.cost_estimate_microusd, Some(0));
         assert_eq!(est_ollama.budget_debit_microusd, Some(0));
     }
+
+    fn inject_png_text_chunk(png: &[u8], keyword: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(keyword.len() + 1 + value.len());
+        data.extend_from_slice(keyword);
+        data.push(0);
+        data.extend_from_slice(value);
+
+        let mut chunk = Vec::with_capacity(12 + data.len());
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(&data);
+        let mut crc: u32 = 0xffff_ffff;
+        for &byte in &chunk[4..] {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    0xedb8_8320 ^ (crc >> 1)
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        chunk.extend_from_slice(&(!crc).to_be_bytes());
+
+        let split = png.len() - 12; // right before trailing IEND
+        let mut out = Vec::with_capacity(png.len() + chunk.len());
+        out.extend_from_slice(&png[..split]);
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&png[split..]);
+        out
+    }
+
+    #[test]
+    fn r13_untransformed_png_with_text_metadata_is_stripped_and_reencoded() {
+        let raw = inject_png_text_chunk(PL_03, b"Author", b"PrivateNoteAuthorR13");
+        assert!(raw.windows(4).any(|w| w == b"tEXt"));
+        assert!(raw.windows(20).any(|w| w == b"PrivateNoteAuthorR13"));
+
+        let prepared = prepare_image_dto(PrepareOcrImageInput {
+            media_type: "image/png".into(),
+            data_base64: BASE64.encode(&raw),
+            rotation: 0,
+            crop: None,
+        })
+        .unwrap();
+
+        let sanitized = BASE64.decode(prepared.preview_base64.as_bytes()).unwrap();
+        assert!(!sanitized.windows(4).any(|w| w == b"tEXt"));
+        assert!(!sanitized.windows(20).any(|w| w == b"PrivateNoteAuthorR13"));
+
+        // Sanitized bytes must pass estimate_ocr_dto cleanly.
+        let est = estimate_ocr_dto(EstimateOcrInput {
+            provider_id: "ollama".into(),
+            recipient_id: "127.0.0.1".into(),
+            model_id: "qwen2.5vl:7b".into(),
+            media_type: prepared.media_type.into(),
+            width: prepared.width,
+            height: prepared.height,
+            prepared_base64: prepared.preview_base64,
+            output_cap: 500,
+        })
+        .unwrap();
+        assert_eq!(est.cost_estimate_microusd, Some(0));
+    }
 }

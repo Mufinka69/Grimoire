@@ -74,7 +74,11 @@ function OriginalImage({ image, proposal }: { image: InspectedLocalImage; propos
   const transformNote = image.rotation !== 0 || image.crop
     ? ` · obrót ${image.rotation}°${image.crop ? ` · kadr ${image.crop.width}×${image.crop.height}` : ""}`
     : "";
-  const engineNote = image.preparedByNative ? " · Rust" : "";
+  const engineNote = image.preparedByNative ? " · oczyszczono natywnie (Rust)" : " · oczyszczono lokalnie";
+  const originalDiffers = image.originalSource.sha256 !== image.source.sha256;
+  const originalNote = originalDiffers
+    ? ` (oryginał: ${image.originalSource.width} × ${image.originalSource.height}, SHA-256: ${image.originalSource.sha256.slice(0, 12)}…)`
+    : "";
 
   return <figure className="ocr-original">
     <div className="ocr-raster">
@@ -88,7 +92,7 @@ function OriginalImage({ image, proposal }: { image: InspectedLocalImage; propos
       )}
     </div>
     <figcaption>
-      {image.name} · {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}{engineNote}
+      {image.name} · przygotowany: {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}{engineNote}{originalNote}
     </figcaption>
   </figure>;
 }
@@ -212,16 +216,8 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (!nativePort) {
       return prepareLocalTransform(base, rotation, crop, signal);
     }
-    if (rotation === 0 && !crop && base.originalSource.mediaType === "image/png" && !base.preparedByNative) {
-      return {
-        ...base,
-        source: base.originalSource,
-        preview: base.originalPreview,
-        preparedBase64: base.originalBase64,
-        rotation: 0,
-        crop: undefined,
-      };
-    }
+    // R13: Every PNG and JPEG unconditionally passes through native Rust decoding,
+    // EXIF normalization, metadata stripping, and clean PNG re-encoding before approval.
     const prepared = await nativePort.prepare({
       mediaType: base.originalSource.mediaType,
       dataBase64: base.originalBase64,
@@ -250,13 +246,11 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function load(file: File) {
     if (dirty && !window.confirm("Zastąpić zdjęcie i porzucić niewyeksportowaną korektę?")) return;
-    void run("Wczytywanie zdjęcia…", async (signal) => {
+    void run("Wczytywanie i oczyszczanie zdjęcia…", async (signal) => {
       const inspected = await inspectLocalImage(file, signal);
-      // In desktop mode, run untrusted JPEGs through native Rust EXIF normalization & metadata stripping immediately.
-      if (nativePort && inspected.originalSource.mediaType === "image/jpeg") {
-        return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
-      }
-      return inspected;
+      // R13: Always run both PNG and JPEG through preparation (native Rust in desktop mode,
+      // metadata-stripping canvas re-encode in browser mode) while preserving originalSource separately.
+      return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
     }, (opened) => {
       setImage(opened);
       syncCropDraft(opened);
@@ -264,7 +258,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       setSource("");
       setExported(undefined);
       setApprovedBinding(null);
-      setStatus({ message: "Wczytano zdjęcie." });
+      setStatus({ message: "Wczytano i przygotowano zdjęcie bez metadanych." });
     });
   }
 

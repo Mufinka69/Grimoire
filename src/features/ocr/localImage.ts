@@ -12,6 +12,7 @@ interface ImageHeader {
   height: number;
   parts: Uint8Array<ArrayBuffer>[];
   exifOrientation: number;
+  hadAncillaryChunks: boolean;
 }
 
 export interface InspectedLocalImage {
@@ -22,6 +23,7 @@ export interface InspectedLocalImage {
   readonly originalPreview: HTMLCanvasElement;
   readonly originalBlob: Blob;
   readonly originalBase64: string;
+  readonly originalHadMetadata: boolean;
   readonly preparedBase64: string;
   readonly preparedByNative: boolean;
   readonly rotation: OcrRotation;
@@ -117,6 +119,7 @@ function pngHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
   const parts = [bytes.subarray(0, 33)];
   let offset = 33;
   let hasPixels = false;
+  let hadAncillaryChunks = false;
   for (let chunks = 0; chunks < 4096 && offset + 12 <= bytes.length; chunks++) {
     const length = view.getUint32(offset);
     const kind = view.getUint32(offset + 4);
@@ -125,7 +128,7 @@ function pngHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
     if (kind === 0x49454e44) {
       if (length || !hasPixels || end !== bytes.length) break;
       parts.push(bytes.subarray(offset, end));
-      return { mediaType: "image/png", width, height, parts, exifOrientation: 1 };
+      return { mediaType: "image/png", width, height, parts, exifOrientation: 1, hadAncillaryChunks };
     }
     if (kind === 0x6163544c || kind === 0x6663544c || kind === 0x66644154) {
       throw new Error("Wybierz nieruchomy obraz. Animowany PNG jest niedostępny w tym widoku.");
@@ -133,6 +136,7 @@ function pngHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
     const pixels = kind === 0x49444154;
     if (pixels || kind === 0x504c5445 || kind === 0x74524e53) parts.push(bytes.subarray(offset, end));
     else if ((bytes[offset + 4] & 32) === 0) return invalidImage();
+    else hadAncillaryChunks = true;
     hasPixels ||= pixels;
     offset = end;
   }
@@ -161,7 +165,7 @@ function jpegHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
       }
     }
     if (marker === 218 && width && height) {
-      return { mediaType: "image/jpeg", width, height, parts: [bytes], exifOrientation };
+      return { mediaType: "image/jpeg", width, height, parts: [bytes], exifOrientation, hadAncillaryChunks: true };
     }
     if (marker === 192 || marker === 193 || marker === 194) {
       if (width || length < 8) break;
@@ -224,6 +228,7 @@ export async function inspectLocalImage(file: File, signal: AbortSignal): Promis
       originalPreview: preview,
       originalBlob,
       originalBase64,
+      originalHadMetadata: header.hadAncillaryChunks,
       preparedBase64: originalBase64,
       preparedByNative: false,
       rotation: 0,
@@ -241,7 +246,8 @@ export async function prepareLocalTransform(
   signal: AbortSignal,
 ): Promise<InspectedLocalImage> {
   signal.throwIfAborted();
-  if (rotation === 0 && !crop) {
+  // Never bypass metadata stripping for JPEGs or PNGs containing ancillary chunks.
+  if (rotation === 0 && !crop && image.originalSource.mediaType === "image/png" && !image.originalHadMetadata) {
     return {
       ...image,
       source: image.originalSource,
