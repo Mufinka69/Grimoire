@@ -61,6 +61,7 @@ pub struct Consent {
 struct Grant {
     id: Uuid,
     scope: Consent,
+    credential_revision: Option<Uuid>,
     debited: u64,
     authorized_sources: Vec<SourceRange>,
 }
@@ -448,12 +449,16 @@ impl<'db, P: Provider> Chat<'db, P> {
     }
 
     /// The caller explicitly replaces any previous consent for this conversation.
-    /// The scope and both limits are durable before the consent can be used.
+    /// The scope, credential revision (for keyed models) and both limits are
+    /// durable before the consent can be used.
     pub fn allow_conversation(&self, scope: Consent) -> Result<Uuid, Failure> {
         if !valid_sources(&scope.sources) || scope.per_attempt_microusd > scope.total_microusd {
             return Err(Failure::InvalidInput);
         }
         self.model(&scope.target)?;
+        let credential_revision = self
+            .credential_for(&scope.target)?
+            .map(|credential| credential.revision().id());
         let per_attempt = to_sql(scope.per_attempt_microusd)?;
         let total = to_sql(scope.total_microusd)?;
         let target = serde_json::to_string(&scope.target).map_err(|_| Failure::Storage)?;
@@ -477,13 +482,14 @@ impl<'db, P: Provider> Chat<'db, P> {
             end_consents(&tx, scope.conversation, "replaced")?;
             tx.execute(
                 "INSERT INTO ai_consents (id, conversation_id, session_id, target,
-                     authorized_sources, effective_sources, per_attempt, total)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+                     credential_revision, authorized_sources, effective_sources, per_attempt, total)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)",
                 params![
                     id.to_string(),
                     scope.conversation.to_string(),
                     self.session.to_string(),
                     target,
+                    credential_revision.map(|rev| rev.to_string()),
                     sources,
                     per_attempt,
                     total
@@ -496,6 +502,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             scope.conversation,
             Grant {
                 id,
+                credential_revision,
                 authorized_sources: scope.sources.clone(),
                 scope,
                 debited: 0,
@@ -527,11 +534,12 @@ impl<'db, P: Provider> Chat<'db, P> {
         {
             return Err(Failure::Unapproved);
         }
-        // Stop broader work first; a storage failure must not leave it running.
+        // Stop broader work running under this consent first; a storage failure
+        // must not leave it running, while unrelated manual/OCR attempts continue.
         for active in gate
             .active
             .values()
-            .filter(|active| active.conversation == conversation)
+            .filter(|active| active.conversation == conversation && active.consent == Some(consent))
         {
             if active
                 .sources
@@ -541,13 +549,14 @@ impl<'db, P: Provider> Chat<'db, P> {
                 active.cancel.cancel();
             }
         }
-        gate.manual
-            .retain(|_, approval| approval.conversation != conversation);
-        let stored = self.db.lock().map_err(|_| Failure::Storage)?.execute(
-            "UPDATE ai_consents SET effective_sources = ?1 WHERE id = ?2 AND ended_at IS NULL",
-            params![json, consent.to_string()],
-        );
-        if !matches!(stored, Ok(1)) {
+        let stored = self.db.lock().ok().and_then(|db| {
+            db.execute(
+                "UPDATE ai_consents SET effective_sources = ?1 WHERE id = ?2 AND ended_at IS NULL",
+                params![json, consent.to_string()],
+            )
+            .ok()
+        });
+        if stored != Some(1) {
             // Without a durable narrower scope the consent cannot stay usable.
             gate.revoke(conversation);
             let _ = self.end_stored_consents(conversation, "revoked");
@@ -562,12 +571,11 @@ impl<'db, P: Provider> Chat<'db, P> {
     }
 
     /// Revoke pending sends, end conversation consent, and cancel active streams.
+    /// Holds `gate` across the SQLite update so concurrent `allow_conversation`
+    /// cannot interleave and have its fresh consent closed by a stale revoke.
     pub fn revoke(&self, conversation: Uuid) -> Result<(), Failure> {
-        // The in-memory gate is revoked even when the durable record fails.
-        self.gate
-            .lock()
-            .map_err(|_| Failure::Storage)?
-            .revoke(conversation);
+        let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        gate.revoke(conversation);
         self.end_stored_consents(conversation, "revoked")
     }
 
@@ -617,7 +625,9 @@ impl<'db, P: Provider> Chat<'db, P> {
         credential: Option<Credential>,
     ) -> Result<Attempt, Failure> {
         let id = prepared.manifest.attempt;
+        let guard = ActiveGuard::new(&self.gate, self.db, id);
         let result = self.stream(prepared, cancel, credential);
+        guard.disarm();
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if let Some(active) = gate.active.remove(&id)
             && matches!(result, Ok(true))
@@ -765,7 +775,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 return Err(Failure::Duplicate);
             }
         }
-        self.authorize(&gate, prepared, mode)?;
+        self.authorize(&gate, prepared, mode, None)?;
         if prepared.manifest.reserved_microusd > gate.remaining {
             return Err(Failure::Budget);
         }
@@ -895,6 +905,7 @@ impl<'db, P: Provider> Chat<'db, P> {
     ) -> Result<OcrAttempt, Failure> {
         let id = prepared.manifest.attempt;
         let attempt_id = id.to_string();
+        let guard = ActiveGuard::new(&self.gate, self.db, id);
         let mut sink = OcrSink::new(self.db, &attempt_id, &prepared.manifest.image_sha256);
         self.provider.generate(
             &AuthorizedRequest::with_credential(prepared.to_request(), credential),
@@ -909,6 +920,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             },
         );
         let result = sink.finish();
+        guard.disarm();
         let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
         if let Some(active) = gate.active.remove(&id)
             && matches!(result, Ok((true, _)))
@@ -926,6 +938,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         gate: &Gate,
         prepared: &Prepared,
         mode: Mode,
+        credential_revision: Option<Option<Uuid>>,
     ) -> Result<Authorization, Failure> {
         let manifest = &prepared.manifest;
         let debit = manifest.reserved_microusd;
@@ -955,6 +968,11 @@ impl<'db, P: Provider> Chat<'db, P> {
                 {
                     return Err(Failure::Unapproved);
                 }
+                if let Some(actual_revision) = credential_revision
+                    && grant.credential_revision != actual_revision
+                {
+                    return Err(Failure::Unapproved);
+                }
                 if debit > grant.scope.per_attempt_microusd
                     || debit > grant.scope.total_microusd - grant.debited
                 {
@@ -965,6 +983,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                     proof: serde_json::json!({ "mode": "conversation", "id": consent,
                         "authorizedSources": grant.authorized_sources,
                         "effectiveScope": grant.scope,
+                        "consentCredentialRevision": grant.credential_revision.map(|id| id.to_string()),
                         "consentDebitedBeforeMicrousd": grant.debited }),
                     consent: Some(consent),
                 })
@@ -991,11 +1010,12 @@ impl<'db, P: Provider> Chat<'db, P> {
         if already_admitted(&db, manifest.attempt)? {
             return Err(Failure::Duplicate);
         }
+        let credential_revision = credential.map(|credential| credential.revision().id());
         let Authorization {
             approval,
             mut proof,
             consent,
-        } = self.authorize(&gate, prepared, mode)?;
+        } = self.authorize(&gate, prepared, mode, Some(credential_revision))?;
         if gate.active.len() >= MAX_ACTIVE {
             return Err(Failure::Busy);
         }
@@ -1148,6 +1168,48 @@ impl Gate {
             .filter(|active| active.conversation == conversation)
         {
             active.cancel.cancel();
+        }
+    }
+}
+
+/// Cleans up `gate.active` and marks an unfinished attempt interrupted if a
+/// provider adapter unwinds via panic during `generate`.
+struct ActiveGuard<'a> {
+    gate: &'a Mutex<Gate>,
+    db: &'a Mutex<Connection>,
+    attempt: Uuid,
+    armed: bool,
+}
+
+impl<'a> ActiveGuard<'a> {
+    fn new(gate: &'a Mutex<Gate>, db: &'a Mutex<Connection>, attempt: Uuid) -> Self {
+        Self {
+            gate,
+            db,
+            attempt,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut gate) = self.gate.lock() {
+            gate.active.remove(&self.attempt);
+        }
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute(
+                "UPDATE ai_attempts SET status = 'interrupted', failure = 'internalError'
+                 WHERE id = ?1 AND status = 'running'",
+                [self.attempt.to_string()],
+            );
         }
     }
 }

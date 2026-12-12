@@ -36,11 +36,20 @@ fn target(model: &str) -> Target {
 }
 
 fn synthetic_png(width: u32, height: u32, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(24 + payload.len());
-    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
-    bytes.extend_from_slice(&width.to_be_bytes());
-    bytes.extend_from_slice(&height.to_be_bytes());
-    bytes.extend_from_slice(payload);
+    fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0u8; 4]);
+    }
+    let mut bytes = Vec::from(*b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    push_chunk(&mut bytes, b"IHDR", &ihdr);
+    push_chunk(&mut bytes, b"IDAT", payload);
+    push_chunk(&mut bytes, b"IEND", &[]);
     bytes
 }
 
@@ -795,12 +804,43 @@ fn keyed_model_enforces_credentials_and_never_persists_api_key() {
     );
     assert!(!dir_contains_bytes(&root, SYNTHETIC_SECRET.as_bytes()));
 
-    // Rotate key: next attempt records a distinct revision.
+    // Rotate key: an active conversation consent bound to the old key must reject
+    // further sends (H2), while a fresh manual approval records the new revision.
+    let keyed_consent = chat
+        .allow_conversation(Consent {
+            conversation,
+            target: target(KEYED_MODEL_ID),
+            sources: vec![],
+            per_attempt_microusd: 5,
+            total_microusd: 15,
+        })
+        .unwrap();
     rt.block_on(store.0.set(
         &scope,
         ApiKey::new("mathnotes-v8-rotated-key-4d2e".to_owned()).unwrap(),
     ))
     .unwrap();
+    let blocked_by_rotation = chat
+        .prepare(
+            conversation,
+            KEYED_MODEL_ID,
+            "Po rotacji bez nowej zgody.".into(),
+            vec![],
+            &[],
+            200,
+        )
+        .unwrap();
+    assert!(matches!(
+        chat.send(
+            &blocked_by_rotation,
+            Mode::Conversation {
+                consent: keyed_consent
+            }
+        ),
+        Err(Failure::Unapproved)
+    ));
+    assert_eq!(chat.provider.calls(), 1);
+
     let second_prepared = chat
         .prepare(
             conversation,
@@ -1003,9 +1043,14 @@ fn ocr_requires_manual_approval_supports_arbitrary_images_and_exports_tex() {
     assert!(!review.has_manual_changes());
     assert!(!review.is_approved());
 
+    // Unapproved draft cannot be exported until explicit approval (M1).
+    assert_eq!(review.export_tex(), Err(OcrExportError::Unapproved));
+
     // Manual correction stays distinct from recognized output and exports standalone .tex.
     review.apply_manual_edit(format!("{recognized}\n\nDopisek ręczny: ąęćłńóśźż."));
     assert!(review.has_manual_changes());
+    assert!(!review.is_approved());
+    assert_eq!(review.export_tex(), Err(OcrExportError::Unapproved));
     assert_eq!(review.recognized_latex(), Some(recognized.as_str()));
     review.approve().unwrap();
     assert!(review.is_approved());
@@ -1019,5 +1064,116 @@ fn ocr_requires_manual_approval_supports_arbitrary_images_and_exports_tex() {
     // Empty manual review cannot be approved or exported.
     let mut empty = OcrReview::manual(&image);
     assert_eq!(empty.approve(), Err(OcrExportError::Empty));
-    assert_eq!(empty.export_tex(), Err(OcrExportError::Empty));
+    assert_eq!(empty.export_tex(), Err(OcrExportError::Unapproved));
+}
+
+struct PanickingProvider(ModelSpec);
+
+impl Provider for PanickingProvider {
+    fn models(&self) -> &[ModelSpec] {
+        std::slice::from_ref(&self.0)
+    }
+
+    fn estimate(&self, request: &Request) -> Result<Estimate, ProviderError> {
+        Ok(Estimate {
+            input_tokens: 100,
+            output_cap: request.output_cap,
+            image_units: None,
+            cost_estimate: Some(0),
+            budget_debit: Some(0),
+            currency: Some("USD".into()),
+            price_version: Some("panic-v1".into()),
+        })
+    }
+
+    fn generate(
+        &self,
+        _request: &AuthorizedRequest,
+        _cancel: &Cancellation,
+        _emit: &mut dyn FnMut(Event),
+    ) {
+        panic!("simulated adapter panic");
+    }
+}
+
+#[test]
+fn concurrent_revoke_allow_panic_cleanup_and_conversation_delete_stay_consistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let chat = Chat::new(&profile.writer, DeterministicProvider::default(), 50).unwrap();
+    let conversation = chat.create_conversation().unwrap();
+
+    // H1: concurrent revoke() and allow_conversation() must never leave an in-memory
+    // grant whose SQLite row was closed by an interleaved revoke.
+    thread::scope(|scope| {
+        let revoker = scope.spawn(|| {
+            for _ in 0..25 {
+                chat.revoke(conversation).unwrap();
+            }
+        });
+        for _ in 0..25 {
+            let consent = chat
+                .allow_conversation(Consent {
+                    conversation,
+                    target: target(TEXT_MODEL_ID),
+                    sources: vec![],
+                    per_attempt_microusd: 0,
+                    total_microusd: 0,
+                })
+                .unwrap();
+            let prepared = prepare(&chat, conversation, vec![], &[]);
+            let outcome = chat.send(&prepared, Mode::Conversation { consent });
+            assert!(matches!(outcome, Ok(_) | Err(Failure::Unapproved)));
+        }
+        revoker.join().unwrap();
+    });
+
+    // Deleting a conversation with consents and attempts succeeds cleanly with FK ON.
+    profile
+        .writer
+        .lock()
+        .unwrap()
+        .execute(
+            "DELETE FROM ai_conversations WHERE id = ?1",
+            [conversation.to_string()],
+        )
+        .unwrap();
+
+    // M6: a panicking provider cleans up gate.active and marks the attempt interrupted.
+    let panic_model = ModelSpec {
+        provider_id: PROVIDER_ID.into(),
+        recipient_id: RECIPIENT_ID.into(),
+        model_id: "panicking-v1".into(),
+        model_version: Some("1".into()),
+        execution: Execution::Local,
+        input_window: 8_000,
+        output_limit: 2_000,
+        image_limits: None,
+        price_version: Some("panic-v1".into()),
+        requires_credential: false,
+    };
+    let panic_chat =
+        Chat::with_provider(&profile.writer, PanickingProvider(panic_model), 0).unwrap();
+    let panic_conv = panic_chat.create_conversation().unwrap();
+    let prepared = panic_chat
+        .prepare(
+            panic_conv,
+            "panicking-v1",
+            "Wywołaj panikę.".into(),
+            vec![],
+            &[],
+            100,
+        )
+        .unwrap();
+    let approval = panic_chat.approve(&prepared).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = panic_chat.send(&prepared, Mode::Manual { approval });
+    }));
+    assert!(caught.is_err());
+    assert!(panic_chat.gate.lock().unwrap().active.is_empty());
+    let saved = panic_chat
+        .attempt(panic_conv, prepared.manifest().attempt)
+        .unwrap();
+    assert_eq!(saved.status, Status::Interrupted);
+    assert_eq!(saved.failure.as_deref(), Some("internalError"));
 }

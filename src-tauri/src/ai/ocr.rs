@@ -12,6 +12,9 @@ pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_EDGE: u32 = 8192;
 pub(super) const MAX_PIXELS: u64 = 16_000_000;
 const MAX_EXPORT_BYTES: usize = 1024 * 1024;
+const MAX_BLOCKS: usize = 256;
+const MAX_UNCERTAINTIES: usize = 256;
+const MAX_TRANSCRIPT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMediaType {
@@ -64,15 +67,11 @@ impl Image {
         {
             return Err(ImageError::DimensionLimit);
         }
-        let valid_header = match media_type {
-            ImageMediaType::Png => {
-                bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
-                    && bytes.get(16..20) == Some(&width.to_be_bytes())
-                    && bytes.get(20..24) == Some(&height.to_be_bytes())
-            }
-            ImageMediaType::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
+        let valid_payload = match media_type {
+            ImageMediaType::Png => validate_png(&bytes, width, height),
+            ImageMediaType::Jpeg => validate_jpeg(&bytes, width, height),
         };
-        if !valid_header {
+        if !valid_payload {
             return Err(ImageError::InvalidMedia);
         }
         let sha256 = crate::storage::hex_digest(&Sha256::digest(&bytes));
@@ -257,16 +256,35 @@ impl OcrDraft {
         let Input::Transcribe { image } = &request.input else {
             return None;
         };
+        let total_bytes: usize = transcript
+            .blocks
+            .iter()
+            .map(|block| block.content().len())
+            .sum::<usize>()
+            .saturating_add(
+                transcript
+                    .uncertainties
+                    .iter()
+                    .map(|uncertainty| uncertainty.label.len())
+                    .sum(),
+            );
         if request.model_id != model.model_id
             || request.provider_id != model.provider_id
             || request.recipient_id != model.recipient_id
             || (transcript.blocks.is_empty() && transcript.uncertainties.is_empty())
-            || transcript
-                .blocks
-                .iter()
-                .any(|block| block.content().trim().is_empty())
+            || transcript.blocks.len() > MAX_BLOCKS
+            || transcript.uncertainties.len() > MAX_UNCERTAINTIES
+            || total_bytes > MAX_TRANSCRIPT_BYTES
+            || transcript.blocks.iter().any(|block| {
+                let content = block.content();
+                content.trim().is_empty()
+                    || content.contains('\0')
+                    || (matches!(block, Block::Illegible(_))
+                        && sanitize_comment(content).is_empty())
+            })
             || transcript.uncertainties.iter().any(|uncertainty| {
-                uncertainty.label.trim().is_empty()
+                uncertainty.label.contains('\0')
+                    || sanitize_comment(&uncertainty.label).is_empty()
                     || uncertainty
                         .block_index
                         .is_some_and(|index| index >= transcript.blocks.len())
@@ -298,6 +316,7 @@ pub enum OcrExportError {
     Empty,
     InvalidContent,
     TooLarge,
+    Unapproved,
 }
 
 /// Keeps the source image hash, the immutable model output (when present) and the
@@ -397,10 +416,103 @@ impl OcrReview {
 
     /// Produces a standalone UTF-8 `.tex` document ready for native export while
     /// preserving the exact edited notation, Polish characters and author mistakes.
+    /// Requires explicit user approval first so raw model output is never exported blindly.
     pub fn export_tex(&self) -> Result<String, OcrExportError> {
+        if !self.approved {
+            return Err(OcrExportError::Unapproved);
+        }
         validate_export_source(&self.edited_latex)?;
         Ok(crate::latex::standalone(&self.edited_latex))
     }
+}
+
+fn validate_png(bytes: &[u8], width: u32, height: u32) -> bool {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+        || bytes.get(16..20) != Some(&width.to_be_bytes())
+        || bytes.get(20..24) != Some(&height.to_be_bytes())
+    {
+        return false;
+    }
+    let mut pos = 8;
+    let mut saw_iend = false;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let Some(next) = pos.checked_add(12).and_then(|base| base.checked_add(len)) else {
+            return false;
+        };
+        if next > bytes.len() {
+            return false;
+        }
+        if matches!(kind, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt") {
+            return false;
+        }
+        pos = next;
+        if kind == b"IEND" {
+            saw_iend = len == 0 && pos == bytes.len();
+            break;
+        }
+    }
+    saw_iend
+}
+
+fn validate_jpeg(bytes: &[u8], width: u32, height: u32) -> bool {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return false;
+    }
+    let mut pos = 2;
+    let mut matched_sof = false;
+    while pos + 2 <= bytes.len() {
+        if bytes[pos] != 0xff {
+            return false;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xff {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return false;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        // Standalone markers (TEM, RST0..RST7) have no payload length.
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xd9 {
+            // EOI before SOS.
+            return false;
+        }
+        if marker == 0xda {
+            // SOS reached: scan data follows; require EOI somewhere at the end.
+            return matched_sof && bytes.ends_with(&[0xff, 0xd9]);
+        }
+        if pos + 2 > bytes.len() {
+            return false;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return false;
+        }
+        // Reject stripped-metadata segments (EXIF/XMP APP1, IPTC APP13, COM).
+        if matches!(marker, 0xe1 | 0xed | 0xfe) {
+            return false;
+        }
+        // SOF0 (baseline), SOF1 (extended sequential), SOF2 (progressive).
+        if matches!(marker, 0xc0..=0xc2) {
+            if seg_len < 9 {
+                return false;
+            }
+            let h = u32::from(u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]));
+            let w = u32::from(u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]));
+            if w != width || h != height {
+                return false;
+            }
+            matched_sof = true;
+        }
+        pos += seg_len;
+    }
+    false
 }
 
 fn validate_export_source(source: &str) -> Result<(), OcrExportError> {
@@ -418,8 +530,15 @@ fn validate_export_source(source: &str) -> Result<(), OcrExportError> {
 
 fn sanitize_comment(text: &str) -> String {
     text.chars()
-        .filter(|&ch| ch != '\0')
-        .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
+        .filter_map(|ch| {
+            if matches!(ch, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}') {
+                Some(' ')
+            } else if ch.is_control() {
+                None
+            } else {
+                Some(ch)
+            }
+        })
         .collect::<String>()
         .trim()
         .to_owned()

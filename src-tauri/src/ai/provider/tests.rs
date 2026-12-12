@@ -382,3 +382,62 @@ fn ocr_handles_fully_illegible_crop_sanitizes_comments_and_keyed_model_requires_
     );
     assert_eq!(provider.calls(), 0);
 }
+
+#[test]
+fn image_validator_verifies_jpeg_dimensions_and_rejects_metadata_and_nul_transcripts() {
+    // Minimal stripped JPEG with SOF0 (320x240) + SOS + EOI.
+    let mut clean_jpeg = vec![
+        0xff, 0xd8, // SOI
+        0xff, 0xc0, 0x00, 0x0b, 0x08, // SOF0, len=11, precision=8
+        0x00, 0xf0, // height = 240
+        0x01, 0x40, // width = 320
+        0x01, 0x01, 0x11, 0x00, // 1 component
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, // SOS
+        0x00, 0xff, 0xd9, // payload + EOI
+    ];
+    assert!(Image::from_prepared(ImageMediaType::Jpeg, 320, 240, clean_jpeg.clone()).is_ok());
+    // Mismatched dimensions must fail (M2).
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Jpeg, 321, 240, clean_jpeg.clone()),
+        Err(ImageError::InvalidMedia)
+    );
+    // Inject APP1 EXIF segment before SOF0: must be rejected (M2).
+    clean_jpeg.splice(2..2, [0xff, 0xe1, 0x00, 0x06, b'E', b'x', b'i', b'f']);
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Jpeg, 320, 240, clean_jpeg),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // Inject PNG tEXt metadata chunk before IEND: must be rejected (M2).
+    let mut png_with_text = PL_03[..PL_03.len() - 12].to_vec();
+    png_with_text.extend_from_slice(&4u32.to_be_bytes());
+    png_with_text.extend_from_slice(b"tEXt");
+    png_with_text.extend_from_slice(b"exif");
+    png_with_text.extend_from_slice(&[0u8; 4]);
+    png_with_text.extend_from_slice(&PL_03[PL_03.len() - 12..]);
+    assert_eq!(
+        Image::from_prepared(ImageMediaType::Png, 960, 720, png_with_text),
+        Err(ImageError::InvalidMedia)
+    );
+
+    // NUL bytes and Unicode line separators in OCR transcripts (L1).
+    let provider = DeterministicProvider::default();
+    let request = AuthorizedRequest::new(transcribe(PL_03));
+    let model = provider.model(VISION_MODEL_ID).unwrap();
+    let nul_transcript = ocr::Transcript {
+        blocks: vec![Block::Text("Wiersz\0ukryty".into())],
+        uncertainties: Vec::new(),
+    };
+    assert!(OcrDraft::bind(nul_transcript, &request, model).is_none());
+
+    let unicode_sep = ocr::Transcript {
+        blocks: vec![Block::Illegible(
+            "linia1\u{2028}linia2\u{2029}koniec".into(),
+        )],
+        uncertainties: Vec::new(),
+    };
+    let draft = OcrDraft::bind(unicode_sep, &request, model).unwrap();
+    let rendered = draft.render_latex();
+    assert!(!rendered.contains('\u{2028}') && !rendered.contains('\u{2029}'));
+    assert_eq!(rendered, "% [nieczytelne: linia1 linia2 koniec]");
+}

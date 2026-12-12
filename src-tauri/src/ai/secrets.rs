@@ -1,10 +1,23 @@
-use std::{fmt, future::Future};
+use std::{fmt, future::Future, sync::Arc};
 
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const MAX_ID_BYTES: usize = 128;
 const MAX_KEY_BYTES: usize = 4096;
+
+/// Native allow-list of remote provider/recipient pairs permitted to store API keys
+/// via desktop IPC commands. Adding a new remote provider requires registering its
+/// canonical recipient here alongside its adapter.
+const CATALOG_CREDENTIAL_SCOPES: &[(&str, &str)] = &[
+    ("openai", "api.openai.com"),
+    ("anthropic", "api.anthropic.com"),
+    ("gemini", "generativelanguage.googleapis.com"),
+];
+
+pub fn is_catalog_credential_scope(provider_id: &str, recipient_id: &str) -> bool {
+    CATALOG_CREDENTIAL_SCOPES.contains(&(provider_id, recipient_id))
+}
 
 /// Construct from a configured provider and its recipient in the native catalog.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -129,6 +142,31 @@ pub trait CredentialStore: Send + Sync {
 }
 
 #[allow(dead_code, reason = "consumed by the native remote provider adapters")]
+impl<S: CredentialStore> CredentialStore for Arc<S> {
+    fn status(
+        &self,
+        scope: &CredentialScope,
+    ) -> impl Future<Output = Result<CredentialStatus, CredentialError>> + Send {
+        (**self).status(scope)
+    }
+
+    fn set(
+        &self,
+        scope: &CredentialScope,
+        key: ApiKey,
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send {
+        (**self).set(scope, key)
+    }
+
+    fn remove(
+        &self,
+        scope: &CredentialScope,
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send {
+        (**self).remove(scope)
+    }
+}
+
+#[allow(dead_code, reason = "consumed by the native remote provider adapters")]
 pub(in crate::ai) trait CredentialReader: Send + Sync {
     fn read(
         &self,
@@ -136,8 +174,19 @@ pub(in crate::ai) trait CredentialReader: Send + Sync {
     ) -> impl Future<Output = Result<Credential, CredentialError>> + Send;
 }
 
-/// Synchronous access for the native job worker that admits a send. A failure
-/// blocks the attempt before any reservation, record or adapter call.
+impl<S: CredentialReader> CredentialReader for Arc<S> {
+    fn read(
+        &self,
+        scope: &CredentialScope,
+    ) -> impl Future<Output = Result<Credential, CredentialError>> + Send {
+        (**self).read(scope)
+    }
+}
+
+/// Synchronous access for the native job worker (dedicated OS thread outside Tokio)
+/// that admits a send. A failure blocks the attempt before any reservation, record
+/// or adapter call. Async callers on Tokio should use `CredentialReader` directly
+/// on a shared `Arc<SystemCredentialStore>`.
 pub(in crate::ai) trait CredentialGate: Send + Sync {
     fn credential(&self, scope: &CredentialScope) -> Result<Credential, CredentialError>;
 }
@@ -239,6 +288,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::SystemCredentialStore;
 
+// Future Windows support (P7) plugs in behind this same port using
+// `#[cfg(target_os = "windows")] mod windows;` (Windows Credential Manager).
 #[cfg(not(target_os = "linux"))]
 mod unsupported;
 #[cfg(not(target_os = "linux"))]
@@ -259,6 +310,7 @@ mod encoding {
         bytes
     }
 
+    #[allow(dead_code, reason = "consumed by the native remote provider adapters")]
     pub(super) fn decode(bytes: Zeroizing<Vec<u8>>) -> Result<Credential, CredentialError> {
         let Some(payload) = bytes.strip_prefix(PREFIX) else {
             return Err(CredentialError::InvalidEntry);

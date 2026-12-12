@@ -17,13 +17,15 @@ pub use context::{
 /// retried. Conversation consent lasts one application session (O02).
 pub(crate) fn recover_after_restart(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.execute_batch(
-        "UPDATE ai_attempts SET status = 'interrupted',
+        "BEGIN IMMEDIATE;
+         UPDATE ai_attempts SET status = 'interrupted',
              failure = COALESCE(failure, 'processLost')
          WHERE status = 'running';
          UPDATE ai_consents SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
              end_reason = 'sessionEnd'
          WHERE ended_at IS NULL;
          UPDATE ai_sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE ended_at IS NULL;",
+         WHERE ended_at IS NULL;
+         COMMIT;",
     )
 }

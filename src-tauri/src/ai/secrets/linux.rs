@@ -117,8 +117,18 @@ impl CredentialStore for SystemCredentialStore {
         self.run(async {
             let service = self.connect().await?;
             let collection = default_collection(&service).await?;
-            if let Some(item) = find_item(&collection, scope).await? {
-                item.delete().await.map_err(safe_error)?;
+            let expected = attributes(scope);
+            let items = collection
+                .search_items(expected.clone())
+                .await
+                .map_err(safe_error)?;
+            collection.ensure_unlocked().await.map_err(safe_error)?;
+            for item in items {
+                item.ensure_unlocked().await.map_err(safe_error)?;
+                let actual = item.get_attributes().await.map_err(safe_error)?;
+                if exact_attributes(&actual, &expected) {
+                    item.delete().await.map_err(safe_error)?;
+                }
             }
             Ok(())
         })
@@ -143,13 +153,25 @@ impl CredentialReader for SystemCredentialStore {
 fn validate_address(path: &Path, advertised: Option<&OsStr>) -> Result<(), CredentialError> {
     // Treat the environment as a consistency check. The connection always uses
     // the selected Unix socket directly, so D-Bus cannot try a different transport.
-    let local_address = format!("unix:path={}", path.display());
-    if let Some(address) = advertised
-        && address != OsStr::new(&local_address)
-    {
+    let Some(advertised) = advertised else {
+        return Ok(());
+    };
+    let Some(address) = advertised.to_str() else {
         return Err(CredentialError::Unavailable);
+    };
+    let local_address = format!("unix:path={}", path.display());
+    if address == local_address {
+        return Ok(());
     }
-    Ok(())
+    if let Some(rest) = address.strip_prefix(&local_address)
+        && let Some(guid) = rest.strip_prefix(",guid=")
+        && !guid.is_empty()
+        && guid.len() <= 64
+        && guid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Ok(());
+    }
+    Err(CredentialError::Unavailable)
 }
 
 async fn default_collection<'service>(
@@ -186,14 +208,17 @@ async fn find_item<'collection>(
     };
     item.ensure_unlocked().await.map_err(safe_error)?;
     let actual = item.get_attributes().await.map_err(safe_error)?;
-    if actual.len() != expected.len()
-        || !expected
-            .iter()
-            .all(|(name, value)| actual.get(*name).map(String::as_str) == Some(*value))
-    {
+    if !exact_attributes(&actual, &expected) {
         return Err(CredentialError::InvalidEntry);
     }
     Ok(Some(item))
+}
+
+fn exact_attributes(actual: &HashMap<String, String>, expected: &HashMap<&str, &str>) -> bool {
+    actual.len() == expected.len()
+        && expected
+            .iter()
+            .all(|(name, value)| actual.get(*name).map(String::as_str) == Some(*value))
 }
 
 fn safe_error(error: Error) -> CredentialError {
@@ -213,6 +238,9 @@ fn address_validation_refuses_other_transports_and_alternate_sockets() {
         "unix:path=/tmp/other-socket",
         "unix:abstract=/tmp/other-socket",
         "unix:path=/run/user/1000/bus;tcp:host=127.0.0.1,port=4567",
+        "unix:path=/run/user/1000/bus,guid=",
+        "unix:path=/run/user/1000/bus,guid=not-hex!",
+        "unix:path=/run/user/1000/bus,guid=abcd,extra=1",
     ] {
         assert_eq!(
             validate_address(path, Some(OsStr::new(rejected))),
@@ -221,6 +249,15 @@ fn address_validation_refuses_other_transports_and_alternate_sockets() {
     }
     assert_eq!(
         validate_address(path, Some(OsStr::new("unix:path=/run/user/1000/bus"))),
+        Ok(()),
+    );
+    assert_eq!(
+        validate_address(
+            path,
+            Some(OsStr::new(
+                "unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef"
+            )),
+        ),
         Ok(()),
     );
     assert_eq!(validate_address(path, None), Ok(()));

@@ -2,11 +2,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::secrets::{
     ApiKey, CredentialError, CredentialScope, CredentialStatus, CredentialStore,
-    SystemCredentialStore,
+    SystemCredentialStore, is_catalog_credential_scope,
 };
 
 #[derive(Deserialize)]
@@ -32,6 +32,12 @@ impl fmt::Debug for SetCredentialInput {
             .field("recipient_id", &self.recipient_id)
             .field("api_key", &"[redacted]")
             .finish()
+    }
+}
+
+impl Drop for SetCredentialInput {
+    fn drop(&mut self) {
+        self.api_key.zeroize();
     }
 }
 
@@ -95,11 +101,21 @@ impl From<CredentialError> for CredentialCommandError {
     }
 }
 
+fn parse_catalog_scope(
+    provider_id: &str,
+    recipient_id: &str,
+) -> Result<CredentialScope, CredentialError> {
+    if !is_catalog_credential_scope(provider_id, recipient_id) {
+        return Err(CredentialError::InvalidScope);
+    }
+    CredentialScope::new(provider_id, recipient_id)
+}
+
 pub(crate) async fn status_for<S: CredentialStore>(
     store: &S,
     input: ScopeInput,
 ) -> Result<CredentialStatusResponse, CredentialCommandError> {
-    let scope = CredentialScope::new(&input.provider_id, &input.recipient_id)?;
+    let scope = parse_catalog_scope(&input.provider_id, &input.recipient_id)?;
     let status = store.status(&scope).await?;
     Ok(CredentialStatusResponse {
         provider_id: input.provider_id,
@@ -110,10 +126,10 @@ pub(crate) async fn status_for<S: CredentialStore>(
 
 pub(crate) async fn set_for<S: CredentialStore>(
     store: &S,
-    input: SetCredentialInput,
+    mut input: SetCredentialInput,
 ) -> Result<(), CredentialCommandError> {
-    let mut raw_key = Zeroizing::new(input.api_key);
-    let scope = CredentialScope::new(&input.provider_id, &input.recipient_id)?;
+    let mut raw_key = Zeroizing::new(std::mem::take(&mut input.api_key));
+    let scope = parse_catalog_scope(&input.provider_id, &input.recipient_id)?;
     let key = ApiKey::new(std::mem::take(&mut *raw_key))?;
     store.set(&scope, key).await?;
     Ok(())
@@ -123,7 +139,7 @@ pub(crate) async fn remove_for<S: CredentialStore>(
     store: &S,
     input: ScopeInput,
 ) -> Result<(), CredentialCommandError> {
-    let scope = CredentialScope::new(&input.provider_id, &input.recipient_id)?;
+    let scope = parse_catalog_scope(&input.provider_id, &input.recipient_id)?;
     store.remove(&scope).await?;
     Ok(())
 }
@@ -168,8 +184,8 @@ mod tests {
 
     fn scope_input() -> ScopeInput {
         ScopeInput {
-            provider_id: "test-provider".into(),
-            recipient_id: "test-recipient".into(),
+            provider_id: "openai".into(),
+            recipient_id: "api.openai.com".into(),
         }
     }
 
@@ -177,13 +193,27 @@ mod tests {
     fn ipc_responses_and_errors_never_expose_the_api_key() {
         let store = MemoryCredentialStore::default();
         runtime().block_on(async {
+            // Unregistered provider/recipient pairs are rejected before touching the store.
+            let unknown = set_for(
+                &store,
+                SetCredentialInput {
+                    provider_id: "dowolny".into(),
+                    recipient_id: "odbiorca".into(),
+                    api_key: MARKER.into(),
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(unknown.code, "invalidScope");
+            assert!(!serde_json::to_string(&unknown).unwrap().contains(MARKER));
+
             let missing = status_for(&store, scope_input()).await.unwrap();
             assert_eq!(missing.status, StatusValue::Missing);
             assert!(!serde_json::to_string(&missing).unwrap().contains(MARKER));
 
             let input = SetCredentialInput {
-                provider_id: "test-provider".into(),
-                recipient_id: "test-recipient".into(),
+                provider_id: "openai".into(),
+                recipient_id: "api.openai.com".into(),
                 api_key: MARKER.into(),
             };
             assert!(!format!("{input:?}").contains(MARKER));
@@ -198,8 +228,8 @@ mod tests {
             let error = set_for(
                 &store,
                 SetCredentialInput {
-                    provider_id: "test-provider".into(),
-                    recipient_id: "test-recipient".into(),
+                    provider_id: "openai".into(),
+                    recipient_id: "api.openai.com".into(),
                     api_key: bad_key,
                 },
             )
@@ -208,13 +238,13 @@ mod tests {
             assert_eq!(error.code, "invalidKey");
             assert!(!serde_json::to_string(&error).unwrap().contains(MARKER));
 
-            let scope = CredentialScope::new("test-provider", "test-recipient").unwrap();
+            let scope = CredentialScope::new("openai", "api.openai.com").unwrap();
             let first_revision = store.read(&scope).await.unwrap().revision();
             set_for(
                 &store,
                 SetCredentialInput {
-                    provider_id: "test-provider".into(),
-                    recipient_id: "test-recipient".into(),
+                    provider_id: "openai".into(),
+                    recipient_id: "api.openai.com".into(),
                     api_key: "replacement-synthetic-key".into(),
                 },
             )
@@ -241,8 +271,8 @@ mod tests {
                 set_for(
                     &store,
                     SetCredentialInput {
-                        provider_id: "test-provider".into(),
-                        recipient_id: "test-recipient".into(),
+                        provider_id: "openai".into(),
+                        recipient_id: "api.openai.com".into(),
                         api_key: MARKER.into(),
                     }
                 )

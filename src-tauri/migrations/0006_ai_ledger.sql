@@ -12,6 +12,7 @@ CREATE TABLE ai_consents (
     conversation_id TEXT NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
     session_id TEXT NOT NULL REFERENCES ai_sessions(id),
     target TEXT NOT NULL,
+    credential_revision TEXT,
     authorized_sources TEXT NOT NULL,
     effective_sources TEXT NOT NULL,
     per_attempt INTEGER NOT NULL CHECK (per_attempt >= 0),
