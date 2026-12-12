@@ -80,6 +80,44 @@ export interface LocalOcrAdapter {
   estimate?(source: OcrImageSource, model: OcrModelOption, outputCap?: number): OcrCostEstimate;
 }
 
+export interface OllamaOcrManifest {
+  readonly attemptId: string;
+  readonly manifestHash: string;
+  readonly providerId: string;
+  readonly recipientId: string;
+  readonly modelId: string;
+  readonly modelVersion: string;
+  readonly imageSha256: string;
+  readonly mediaType: string;
+  readonly width: number;
+  readonly height: number;
+  readonly byteLength: number;
+  readonly outputCap: number;
+  readonly inputTokensEstimate: number;
+  readonly imageUnitsEstimate?: number;
+  readonly costEstimateMicrousd: number;
+  readonly policyVersion: string;
+  readonly schemaVersion: string;
+}
+
+export interface OllamaOcrRunResult {
+  readonly attemptId: string;
+  readonly status: "complete" | "limited" | "cancelled" | "failed" | "interrupted" | "running";
+  readonly failure?: string;
+  readonly latex?: string;
+  readonly blocks: readonly OcrBlock[];
+  readonly uncertainties: readonly OcrUncertainty[];
+  readonly origin?: {
+    readonly providerId: string;
+    readonly recipientId: string;
+    readonly modelId: string;
+    readonly modelVersion: string;
+    readonly imageSha256: string;
+    readonly policyVersion: string;
+    readonly schemaVersion: string;
+  };
+}
+
 export interface NativeOcrPreparePort {
   catalog(): Promise<OcrModelOption[]>;
   discoverOllama?(): Promise<OcrModelOption[]>;
@@ -107,4 +145,19 @@ export interface NativeOcrPreparePort {
     preparedBase64: string;
     outputCap: number;
   }): Promise<OcrCostEstimate>;
+  prepareOllamaManifest?(input: {
+    modelId: string;
+    modelVersion: string;
+    mediaType: "image/png" | "image/jpeg";
+    width: number;
+    height: number;
+    preparedBase64: string;
+    outputCap: number;
+  }): Promise<OllamaOcrManifest>;
+  runOllamaOcr?(input: {
+    attemptId: string;
+    manifestHash: string;
+    confirmedByUser: boolean;
+  }): Promise<OllamaOcrRunResult>;
+  cancelOllamaOcr?(attemptId: string): Promise<boolean>;
 }

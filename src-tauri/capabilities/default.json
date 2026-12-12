@@ -45,6 +45,9 @@
     "allow-ai-ocr-catalog",
     "allow-ai-ocr-prepare",
     "allow-ai-ocr-estimate",
-    "allow-ai-ollama-discover"
+    "allow-ai-ollama-discover",
+    "allow-ai-ocr-ollama-prepare-manifest",
+    "allow-ai-ocr-ollama-run",
+    "allow-ai-ocr-ollama-cancel"
   ]
 }

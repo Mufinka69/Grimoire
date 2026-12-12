@@ -2,7 +2,7 @@ use std::{
     fmt::{self, Write},
     fs::{self, DirBuilder, File, OpenOptions},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -68,6 +68,7 @@ pub(crate) struct Profile {
     // Drop the database before releasing the process-wide profile lock.
     pub(crate) writer: Mutex<Connection>,
     pub(crate) pdf: crate::pdf::PdfStore,
+    db_path: PathBuf,
     _lock: File,
 }
 
@@ -118,8 +119,18 @@ impl Profile {
         Ok(Self {
             writer: Mutex::new(connection),
             pdf,
+            db_path: path,
             _lock: lock,
         })
+    }
+
+    pub(crate) fn open_ai_connection(&self) -> Result<Connection, ProfileError> {
+        let connection = Connection::open(&self.db_path)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        Ok(connection)
     }
 }
 

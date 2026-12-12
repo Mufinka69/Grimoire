@@ -64,6 +64,9 @@ fn main() {
             "ai_ocr_prepare",
             "ai_ocr_estimate",
             "ai_ollama_discover",
+            "ai_ocr_ollama_prepare_manifest",
+            "ai_ocr_ollama_run",
+            "ai_ocr_ollama_cancel",
         ]));
     tauri_build::try_build(attributes).expect("could not prepare MathNotes Tauri build");
 }

@@ -204,12 +204,30 @@ struct Authorization {
     consent: Option<Uuid>,
 }
 
+enum DbHandle<'db> {
+    Borrowed(&'db Mutex<Connection>),
+    Owned(Arc<Mutex<Connection>>),
+}
+
+impl DbHandle<'_> {
+    fn as_ref(&self) -> &Mutex<Connection> {
+        match self {
+            Self::Borrowed(db) => db,
+            Self::Owned(db) => db,
+        }
+    }
+
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Connection>> {
+        self.as_ref().lock()
+    }
+}
+
 /// One gate per active profile session.
 ///
 /// Lock order: `gate`, then `db`. The ledger in SQLite is the durable record of
 /// every approved budget and reservation; the in-memory gate serializes them.
 pub struct Chat<'db, P: Provider = DeterministicProvider> {
-    db: &'db Mutex<Connection>,
+    db: DbHandle<'db>,
     provider: P,
     allow_remote: bool,
     credentials: Option<Arc<dyn CredentialGate>>,
@@ -224,7 +242,13 @@ impl<'db> Chat<'db, DeterministicProvider> {
         provider: DeterministicProvider,
         budget_microusd: u64,
     ) -> Result<Self, Failure> {
-        Self::open(db, provider, false, None, budget_microusd)
+        Self::open(
+            DbHandle::Borrowed(db),
+            provider,
+            false,
+            None,
+            budget_microusd,
+        )
     }
 }
 
@@ -239,13 +263,31 @@ impl<'db> Chat<'db, ProviderRegistry> {
         credentials: Arc<dyn CredentialGate>,
         budget_microusd: u64,
     ) -> Result<Self, Failure> {
-        Self::open(db, registry, true, Some(credentials), budget_microusd)
+        Self::open(
+            DbHandle::Borrowed(db),
+            registry,
+            true,
+            Some(credentials),
+            budget_microusd,
+        )
+    }
+}
+
+impl Chat<'static, ProviderRegistry> {
+    /// Opens a strictly local-only (0 USD, `allow_remote = false`, no credentials)
+    /// multi-provider session owning its SQLite WAL connection for native local
+    /// Ollama OCR IPC commands.
+    pub(in crate::ai) fn with_local_registry_owned(
+        db: Arc<Mutex<Connection>>,
+        registry: ProviderRegistry,
+    ) -> Result<Self, Failure> {
+        Self::open(DbHandle::Owned(db), registry, false, None, 0)
     }
 }
 
 impl<'db, P: Provider> Chat<'db, P> {
     fn open(
-        db: &'db Mutex<Connection>,
+        db: DbHandle<'db>,
         provider: P,
         allow_remote: bool,
         credentials: Option<Arc<dyn CredentialGate>>,
@@ -279,7 +321,13 @@ impl<'db, P: Provider> Chat<'db, P> {
         provider: P,
         budget_microusd: u64,
     ) -> Result<Self, Failure> {
-        Self::open(db, provider, false, None, budget_microusd)
+        Self::open(
+            DbHandle::Borrowed(db),
+            provider,
+            false,
+            None,
+            budget_microusd,
+        )
     }
 
     #[allow(dead_code, reason = "wired with the chat commands of T26")]
@@ -763,7 +811,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         credential: Option<Credential>,
     ) -> Result<Attempt, Failure> {
         let id = prepared.manifest.attempt;
-        let mut guard = ActiveGuard::new(&self.gate, self.db, id);
+        let mut guard = ActiveGuard::new(&self.gate, self.db.as_ref(), id);
         match self.stream(prepared, cancel, credential) {
             Ok(settlement) => {
                 let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
@@ -1057,8 +1105,12 @@ impl<'db, P: Provider> Chat<'db, P> {
     ) -> Result<OcrAttempt, Failure> {
         let id = prepared.manifest.attempt;
         let attempt_id = id.to_string();
-        let mut guard = ActiveGuard::new(&self.gate, self.db, id);
-        let mut sink = OcrSink::new(self.db, &attempt_id, &prepared.manifest.image_sha256);
+        let mut guard = ActiveGuard::new(&self.gate, self.db.as_ref(), id);
+        let mut sink = OcrSink::new(
+            self.db.as_ref(),
+            &attempt_id,
+            &prepared.manifest.image_sha256,
+        );
         self.provider.generate(
             &AuthorizedRequest::with_credential(prepared.to_request(), credential),
             cancel,
@@ -1285,7 +1337,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         credential: Option<Credential>,
     ) -> Result<BudgetSettlement, Failure> {
         let attempt = prepared.manifest.attempt.to_string();
-        let mut sink = Sink::new(self.db, &attempt);
+        let mut sink = Sink::new(self.db.as_ref(), &attempt);
         self.provider.generate(
             &AuthorizedRequest::with_credential(prepared.manifest.to_request(), credential),
             cancel,

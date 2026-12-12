@@ -203,7 +203,30 @@ async function checkOcrNativeIpc() {
     },
   }).then(() => "", (err) => err?.code ?? String(err));
   assert(textRejected === "unsupportedImage", `text-only estimate: ${textRejected}`);
-  log("OK natywne IPC OCR: catalog (4 dostawców), R13 PNG z tEXt oczyszczony bez obrotu, prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama) i odrzucenie modelu tekstowego");
+
+  const unapprovedOllama = await invoke("ai_ocr_ollama_run", {
+    input: {
+      attemptId: "00000000-0000-0000-0000-000000000000",
+      manifestHash: "0".repeat(64),
+      confirmedByUser: false,
+    },
+  }).then(() => "", (err) => err?.code ?? String(err));
+  assert(unapprovedOllama === "unapproved", `unapproved ollama run: ${unapprovedOllama}`);
+
+  const unverifiedManifest = await invoke("ai_ocr_ollama_prepare_manifest", {
+    input: {
+      modelId: "qwen2.5vl:7b",
+      modelVersion: "0".repeat(64),
+      mediaType: sanitizedPng.mediaType,
+      width: sanitizedPng.width,
+      height: sanitizedPng.height,
+      preparedBase64: sanitizedPng.previewBase64,
+      outputCap: 500,
+    },
+  }).then(() => "", (err) => err?.code ?? String(err));
+  assert(unverifiedManifest === "unverifiedModel", `unverified ollama manifest: ${unverifiedManifest}`);
+
+  log("OK natywne IPC OCR: catalog (4 dostawców), R13 PNG z tEXt oczyszczony bez obrotu, prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama), odmowa tekstu oraz bramy lokalnego OCR Ollama (unapproved/unverifiedModel)");
 }
 
 try {

@@ -61,6 +61,7 @@ pub(super) fn build_client(
     Client::builder()
         .redirect(Policy::none())
         .no_proxy()
+        .retry(reqwest::retry::never())
         .connect_timeout(timeouts.connect)
         .https_only(!allow_loopback_http)
         .build()

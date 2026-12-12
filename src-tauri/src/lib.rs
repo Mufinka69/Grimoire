@@ -63,6 +63,9 @@ pub fn run() {
         .manage(pdf_commands::PdfImports::default())
         .manage(latex::Compiler::default())
         .manage(ai::secrets::SystemCredentialStore::default())
+        .manage(std::sync::Arc::new(
+            ai::ocr_commands::LocalOllamaOcrState::default(),
+        ))
         .invoke_handler(tauri::generate_handler![
             library_commands::library_list,
             library_commands::library_list_folders,
@@ -104,6 +107,9 @@ pub fn run() {
             ai::ocr_commands::ai_ocr_prepare,
             ai::ocr_commands::ai_ocr_estimate,
             ai::ocr_commands::ai_ollama_discover,
+            ai::ocr_commands::ai_ocr_ollama_prepare_manifest,
+            ai::ocr_commands::ai_ocr_ollama_run,
+            ai::ocr_commands::ai_ocr_ollama_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");

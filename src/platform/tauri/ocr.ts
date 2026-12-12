@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NativeOcrPreparePort, OcrCostEstimate, OcrModelOption } from "../contracts/ocr";
+import type {
+  NativeOcrPreparePort,
+  OcrCostEstimate,
+  OcrModelOption,
+  OllamaOcrManifest,
+  OllamaOcrRunResult,
+} from "../contracts/ocr";
 
 interface RawCatalogEntry {
   providerId: string;
@@ -22,9 +28,13 @@ function toOption(entry: RawCatalogEntry): OcrModelOption {
       ? "lokalny testowy · wizja · deterministyczny"
       : "lokalny testowy · tylko tekst · brak wizji";
   } else if (entry.providerId === "ollama") {
-    mode = entry.supportsVision
-      ? "lokalny Ollama loopback · wizja · 0 USD"
-      : "lokalny Ollama loopback · tylko tekst · brak wizji";
+    if (!entry.modelVersion) {
+      mode = "kandydat lokalny Ollama · niezweryfikowany — użyj wykrywania";
+    } else if (entry.supportsVision && entry.liveEnabled) {
+      mode = `lokalny Ollama loopback · digest ${entry.modelVersion.slice(0, 12)}… · wizja · 0 USD`;
+    } else {
+      mode = "lokalny Ollama loopback · tylko tekst · brak wizji";
+    }
   } else {
     mode = entry.liveEnabled
       ? "zdalny · wizja"
@@ -69,5 +79,9 @@ export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
     },
     prepare: (input) => invoke("ai_ocr_prepare", { input }),
     estimate: (input) => invoke<OcrCostEstimate>("ai_ocr_estimate", { input }),
+    prepareOllamaManifest: (input) =>
+      invoke<OllamaOcrManifest>("ai_ocr_ollama_prepare_manifest", { input }),
+    runOllamaOcr: (input) => invoke<OllamaOcrRunResult>("ai_ocr_ollama_run", { input }),
+    cancelOllamaOcr: (attemptId) => invoke<boolean>("ai_ocr_ollama_cancel", { attemptId }),
   };
 }
