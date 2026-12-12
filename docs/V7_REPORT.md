@@ -1,6 +1,6 @@
 # MathNotes · przekazanie v7
 
-Aktualne przekazanie jest dostępne w repozytorium GitHub na gałęzi `review/v7`. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md)
+Odebrany zakres v7 jest dostępny na `master`. Przypięty commit z recenzji to `492a869f1e338705c9324a9a3214ed8856cb1c71`. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md)
 
 Właściciel odebrał T16, T17 i T20 na Arch i rozdzielił odbiory składu LaTeX według platformy i wariantu. Czytnik PDF korzysta z osobnego portu zakresów i działa bez zależności od kompilatora. W archiwum są kod źródłowy, dokumentacja, syntetyczne materiały testowe i zrzuty rzeczywistych okien. [Decyzje](DECISIONS.md#decyzje-właściciela-po-raporcie-v6) · [Niezależna recenzja](V7_REVIEW.md)
 

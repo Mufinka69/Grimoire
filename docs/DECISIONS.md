@@ -81,3 +81,7 @@ Wymagania wejściowe obejmują desktop w Tauri 2 i React, lokalną pracę bez si
 ## Przekazanie v7 do recenzji na GitHubie
 
 Właściciel wstrzymał rozpoczynanie nowych zadań. Repozytorium GitHub jest głównym źródłem dla recenzenta, a główną gałęzią pozostaje `master`. Zmiany oczekujące na odbiór są publikowane na gałęzi roboczej `review/v7`. Po większym zadaniu przekazanie obejmuje dokumentację, aktualny `NEXT_TASK.md`, commit, push i kontrolę zdalnego SHA. Dotychczasowe raporty szczegółowe pozostają w repozytorium. Obowiązuje zakaz tworzenia kolejnych archiwów recenzyjnych i force push. [Zasady repozytorium](../AGENTS.md) · [Stan przekazania](../NEXT_TASK.md)
+
+## Odbiór v7 i rozpoczęcie P4
+
+Właściciel zatwierdził commit `492a869f1e338705c9324a9a3214ed8856cb1c71` w zakresie T18, T19, T21 i eksportu `.tex` na Arch oraz T06, T14 i T15 wyłącznie w zweryfikowanym lokalnym wariancie deweloperskim Arch. Odbiór OCR obejmuje lokalny prototyp. Jakość rzeczywistego rozpoznawania, publiczna dystrybucja kompilatora, Ubuntu i Windows pozostają otwarte. Właściciel zatwierdził rozpoczęcie P4 w ramach v8 z zerowym budżetem rzeczywistych wywołań API. [Dowody v7](V7_REPORT.md) · [Zakres v8](../NEXT_TASK.md)

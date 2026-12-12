@@ -1,6 +1,6 @@
 # Praca w repozytorium MathNotes
 
-Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. Priorytetem użytkowym są T18, T19 i T21. T14 wymaga zakończenia prób T06 dla konkretnej platformy i wariantu. Arch jest platformą główną, a Ubuntu 24.04 środowiskiem referencyjnym wydania. Kod uprzywilejowany wymaga niezależnej recenzji i pełnych prób przed dopuszczeniem. P4 wymaga osobnej zgody. [Rejestr decyzji](docs/DECISIONS.md)
+Właściciel odebrał T01–T05 i T08–T13 oraz T16–T21 na Arch, eksport `.tex`, lokalny wariant T06/T14/T15 na Arch i prototyp OCR. Właściciel zatwierdził P4 w ramach v8. T14 wymaga zakończenia prób T06 dla konkretnej platformy i wariantu. Arch jest platformą główną, a Ubuntu 24.04 środowiskiem referencyjnym wydania. Kod uprzywilejowany wymaga niezależnej recenzji i pełnych prób przed dopuszczeniem. P4 wymaga osobnej zgody. [Rejestr decyzji](docs/DECISIONS.md)
 
 ## GitHub i przekazanie pracy
 

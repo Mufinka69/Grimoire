@@ -9,4 +9,4 @@ Zestawienie istniejącej recenzji v7. Ponowny przegląd wykonał GPT‑6.2 Astra
 | Eksport | Ponowna kontrola katalogu po publikacji wykrywa zaobserwowaną zmianę ścieżki. Test wymiany sprawdza zachowanie obu wersji. [Próby Rust](../src-tauri/src/tex_export/linux/tests.rs) |
 | OCR | Zweryfikowano lokalną ścieżkę i jawne pochodzenie deterministycznej transkrypcji. Próba jakości rozpoznawania pozostaje otwarta. [Scenariusz](../tests/ocr/check.mjs) |
 
-Odbiór właściciela pozostaje otwarty. Szczegóły, wagi i dowody obu przebiegów są w raporcie źródłowym. [Recenzja v7](../docs/V7_REVIEW.md) · [Wyniki prób](TEST_RESULTS.md)
+Właściciel odebrał czytnik, eksport, lokalny skład Arch i prototyp OCR w granicach udokumentowanych prób. Szczegóły, wagi i dowody obu przebiegów są w raporcie źródłowym. [Recenzja v7](../docs/V7_REVIEW.md) · [Wyniki prób](TEST_RESULTS.md)

@@ -1,6 +1,6 @@
 # Stan projektu
 
-**Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. T18, T19, T21, lokalny skład Arch i eksport mają wyniki prób, a gałąź `review/v7` czeka na odbiór właściciela. OCR pozostaje lokalnym prototypem. Nowe zadania są wstrzymane. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md) · [Rejestr decyzji](DECISIONS.md)
+**Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. Właściciel odebrał także T18, T19, T21, eksport `.tex`, lokalny wariant T06/T14/T15 na Arch i lokalny prototyp OCR. Zatwierdził rozpoczęcie P4 w ramach v8. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md) · [Rejestr decyzji](DECISIONS.md)
 
 | Obszar | Stan | Wynik |
 |---|---|---|
@@ -9,7 +9,7 @@
 | Wymagania i plan | Przygotowane | 22 wymagania z próbami odbiorowymi, etapy P0–P7 oraz 42 zadania z właścicielami, zależnościami i dowodami odbioru. [Wymagania](REQUIREMENTS.md) · [Etapy](ROADMAP.md) · [Zadania](TASKS.md) |
 | Zespół | Skonfigurowany w repozytorium | Instrukcje współpracy i definicje frontend, backend, ai-engineer, reviewer. [Instrukcje](../AGENTS.md) · [Definicje ról](../.codex/agents/) |
 | P2 | Edytor odebrany, lokalny skład Arch w v7 | Foldery, edycja, zapis, podgląd i historia. Odbiory składu obejmują osobne warianty lokalne i wydaniowe. |
-| P3 | Czytnik v7 po próbach na Arch | Import, wirtualizacja, pozycja per książka, kotwice i wznawialne wyszukiwanie. T18, T19 i T21 czekają na odbiór właściciela. |
+| P3 | Czytnik v7 po próbach na Arch | Import, wirtualizacja, pozycja per książka, kotwice i wznawialne wyszukiwanie. T18, T19 i T21 odebrano na Arch. |
 
 ## Wpływ zatwierdzonych korekt
 
