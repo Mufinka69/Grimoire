@@ -124,3 +124,70 @@ Każdy kandydat w T42 będzie oceniany ze skrytymi nazwami według 7 osi:
 3. **Osobna zgoda właściciela na budżet O03 i ewentualne pobranie wag lokalnych:**
    - **Zestaw 3 chmurowych + lokalny Ollama** (np. `gpt-6.2-sol` + `claude-sonnet-5-5` + `gemini-3.8-flash` + lokalny `qwen2.5vl:7b` / `qwen3-vl:8b`): szacunek chmurowy ok. `1,60 USD` dla 84 wywołań (twardy limit sesji **3,00 USD**); wariant z `gemini-4-neon` zamiast `flash`: ok. `2,32 USD` (twardy limit **3,50 USD**).
    - **Na etapie v9.1 budżet wywołań zewnętrznych pozostaje zerowy (0 USD), nie pobierano żadnych modeli Ollama, a wywołania produkcyjne pozostają zablokowane.**
+
+### Aktualizacja v9.2 (12 grudnia 2026 r.) · instrukcja pierwszego rzeczywistego lokalnego OCR (Ollama), izolacja sieciowa R12 i audyt 4 adapterów
+
+#### 1. Stan już zainstalowanych lokalnych modeli Ollama (sprawdzenie read-only)
+
+- Binarium `/usr/bin/ollama` jest obecne w systemie Arch Linux; demon `ollama serve` nie był uruchamiany i **nie pobrano żadnych wag modeli**.
+- Sprawdzenie read-only katalogów manifestów (`~/.ollama/models/manifests`, `/var/lib/ollama/.ollama/models/manifests`, `/usr/share/ollama/.ollama/models/manifests`) potwierdziło: `~/.ollama/models/manifests` istnieje i jest **puste (0 zainstalowanych lokalnych modeli)**, pozostałe dwa katalogi nie istnieją.
+
+#### 2. Maksymalnie trzy proponowane lokalne modele wizyjne dla AMD Radeon 16 GB VRAM + 32 GB RAM
+
+Poniższe trzy modele mieszczą się orientacyjnie w budżecie pamięci **16 GB VRAM** (kwantyzacja 4–8 bitów w Ollama, z zapasem na kontekst KV-cache i obraz) oraz **32 GB RAM**. **Nie deklarujemy ich jakości rozpoznawania matematyki ani wydajności (tok/s, czas odpowiedzi) przed wykonaniem rzeczywistych pomiarów na zamrożonym korpusie T07.**
+
+| # | Model Ollama | Typ / orientacyjny rozmiar wag Q4 | Uzasadnienie wyboru kandydata (bez deklaracji jakości) |
+|---|---|---|---|
+| 1 | `qwen2.5vl:7b` | Model wizyjny 7B (~5–6 GB w Q4) | Popularny kompaktowy model wizyjny z obsługą dokumentów i wyrażeń matematycznych; duży zapas VRAM w 16 GB |
+| 2 | `qwen3-vl:8b` | Model wizyjny 8B (~6 GB w Q4) | Nowsza generacja rodziny Qwen-VL w zbliżonym budżecie VRAM; kandydat do porównania z `qwen2.5vl:7b` |
+| 3 | `llama3.2-vision:11b` | Model wizyjny 11B (~7,9 GB w Q4) | Odrębna architektura bazowa (Llama 3.2 Vision), mieszcząca się w 16 GB VRAM jako punkt odniesienia |
+
+#### 3. Propozycja technicznie egzekwowalnej izolacji sieciowej procesu lokalnego OCR (R12)
+
+Sam adres loopback `127.0.0.1` po stronie klienta MathNotes **nie stanowi gwarancji pracy offline** — gwarantuje jedynie, że MathNotes łączy się z portem lokalnym, ale nie powstrzymuje samego procesu `ollama serve` przed nawiązywaniem połączeń wychodzących do internetu (np. po podmiance konfiguracji modelu lub użyciu zdalnego proxy).
+
+Przed dopuszczeniem **prywatnych notatek użytkownika** do lokalnego OCR zalecamy wdrożenie jednej z poniższych technicznie egzekwowalnych barier sieciowych na poziomie jądra Linux:
+
+1. **Wariant A (zalecany dla usługi systemowej / użytkownika — `systemd` z `IPAddressDeny=any`):**
+   Uruchomienie dedykowanej jednostki `ollama-offline.service` (osobny użytkownik systemowy, katalog wag tylko do odczytu `ReadOnlyPaths=/var/lib/ollama-offline/models` po wcześniejszym pobraniu wag) z filtrami eBPF cgroupv2:
+   - `IPAddressDeny=any`
+   - `IPAddressAllow=127.0.0.1/8` i `IPAddressAllow=::1/128`
+   - `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`
+   - `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_ORIGINS=""`, brak zmiennych proxy (`HTTP_PROXY`/`HTTPS_PROXY`).
+   Filtr cgroupv2 blokuje w jądrze wszelki ruch wychodzący poza loopback niezależnie od zawartości `Modelfile` czy konfiguracji Ollama.
+2. **Wariant B (maksymalna izolacja — oddzielna przestrzeń sieciowa bez interfejsu zewnętrznego):**
+   Uruchomienie `ollama serve` wewnątrz `unshare --net` lub `bwrap --unshare-net` (gdzie istnieje wyłącznie interfejs `lo` bez routingu do sieci fizycznej), z udostępnieniem punktu końcowego przez gniazdo Unix (lub dedykowany mostek `socat`/proxy wyłącznie dla `127.0.0.1:11434` wewnątrz przestrzeni nazw).
+
+W obu wariantach pobieranie nowych wag odbywa się w **osobnym kroku administracyjnym przed uruchomieniem instancji offline**, natomiast instancja używana przez MathNotes do prywatnych notatek ma zerowy egress internetowy.
+
+#### 4. Instrukcja uruchomienia pierwszego rzeczywistego lokalnego OCR (wyłącznie po odrębnej zgodzie właściciela)
+
+> [!IMPORTANT]
+> Poniższa procedura jest przeznaczona do wykonania **dopiero po osobnej zgodzie właściciela** i wyłącznie na syntetycznych próbkach T07 (nie na prywatnych notatkach, dopóki nie wdrożono izolacji sieciowej procesu Ollama z pkt 3).
+
+1. **Krok 1 (pobranie jednego kandydata po zgodzie właściciela):**
+   Uruchomić tymczasowo serwer pobierania i pobrać wybrany model, np. `ollama pull qwen2.5vl:7b`, następnie zatrzymać instancję z dostępem do sieci.
+2. **Krok 2 (uruchomienie lokalnego demona Ollama na `127.0.0.1:11434`):**
+   Uruchomić `OLLAMA_HOST=127.0.0.1:11434 ollama serve` (dla testów na prywatnych notatkach — wyłącznie w izolacji sieciowej z pkt 3, np. jednostka systemd z `IPAddressDeny=any` + `IPAddressAllow=127.0.0.1/8`).
+3. **Krok 3 (przepływ w aplikacji desktopowej MathNotes — Tauri):**
+   - Otworzyć widok **OCR** w aplikacji MathNotes (`pnpm tauri dev` lub zbudowana binarka).
+   - Kliknąć **Importuj zdjęcie** i wybrać syntetyczną próbkę PNG lub JPEG. Silnik natywny Rust (`ai_ocr_prepare`) bezwarunkowo dekoduje obraz z limitami, normalizuje EXIF, usuwa wszystkie metadane (w tym chunki `tEXt`/`eXIf`) i koduje czysty PNG z nowym `SHA-256` (R13). Oryginał i przygotowany obraz pozostają rozróżnialne.
+   - Opcjonalnie wykonać obrót/kadrowanie.
+   - Kliknąć **Wykryj lokalne modele Ollama**: backend wywołuje limitowane `/api/tags` (≤ 1 MiB) i `/api/show` (≤ 512 KiB), odrzuca modele `:cloud` / `remote_host` / `remote_model` / zdalne `FROM` i wpina pełny `digest` (`modelVersion`) zweryfikowanych modeli wizyjnych (R12).
+   - Wybrać wykryty model wizyjny Ollama z listy.
+   - Kliknąć **Przygotuj manifest OCR**: powstaje niezmienny, zapieczętowany `OcrManifest` (`manifestHash`) wiążący `imageSha256`, `modelId`, pełny `digest` (`modelVersion`), politykę `ocr-pl-math-v1`, schemat `ordered-blocks-pixel-rect-v1` oraz koszt `0,0000 USD`.
+   - Sprawdzić podgląd przygotowanego obrazu i manifest, zaznaczyć checkbox **ręcznego zatwierdzenia manifestu** (O02) i kliknąć **Uruchom lokalny OCR (Ollama)**.
+   - Bezpośrednio przed `POST /api/chat` adapter ponownie wywołuje `/api/tags` + `/api/show` i przerywa operację w razie zmiany digestu, podmiany na model zdalny lub błędu odczytu (R12). W trakcie inferencji działa przycisk **Anuluj operację** (`ai_ocr_ollama_cancel`).
+   - Po otrzymaniu poprawnego `OcrDraft` porównać wynik z obrazem, przejrzeć bloki `illegible` i oznaczenia niepewności, wykonać **ręczną korektę** w edytorze LaTeX i kliknąć **Eksportuj .tex**.
+
+#### 5. Wynik końcowego przeglądu 4 adapterów (OpenAI, Anthropic, Gemini, Ollama) — v9.2
+
+| Kryterium audytu | OpenAI (`openai.rs`) | Anthropic (`anthropic.rs`) | Google Gemini (`gemini.rs`) | Ollama (`ollama.rs`) |
+|---|---|---|---|---|
+| **Autoryzacja i rotacja kluczy** | `Authorization: Bearer` z natywnego `CredentialGate` (Secret Service); rewizja klucza wpięta w zgodę ręczną i rozmowy (`chat.rs`); `store: false`, brak narzędzi | `x-api-key` + `anthropic-version: 2023-06-01` z `CredentialGate`; rewizja klucza wpięta w zgodę; brak narzędzi | `x-goog-api-key` wyłącznie w nagłówku (nigdy w URL query); rewizja klucza wpięta w zgodę; brak narzędzi | Brak klucza API (`requires_credential: false`); wyłącznie `127.0.0.1` / `[::1]`; weryfikacja digestu + `/api/show` przed każdą inferencją (R12) |
+| **Anulowanie i rozliczanie budżetu** | `Event::Started` emitowane przed `.send()` (R06); anulowanie podczas oczekiwania na nagłówki zachowuje rezerwację; trwała księga `actual_spent` + `open_reserved` (R10/R11) | Identyczne zabezpieczenie R06 + R10/R11 | Identyczne zabezpieczenie R06 + R10/R11; tokeny `thoughtsTokenCount` doliczane do wyjścia | Anulowanie przez `Cancellation` + `ai_ocr_ollama_cancel`; koszt `0 USD`, brak zwrotów tworzących budżet (R11) |
+| **Jawne wyłączenie ponowień HTTP i proxy** | `http_stream::build_client`: `Policy::none()`, `.no_proxy()`, **`.retry(reqwest::retry::never())`**, `https_only(true)` w produkcji, parser `reqwest::Url` | Wspólny `http_stream::build_client` | Wspólny `http_stream::build_client` | Wspólny `http_stream::build_client` z literalnym IP loopback + jawnym portem |
+| **Limity odpowiedzi i zasobów** | `DEFAULT_TOTAL_TIMEOUT = 90s`, `MAX_OCR_RESPONSE_BYTES = 256 KiB`, `MAX_TEXT_RESPONSE_BYTES = 512 KiB`, `MAX_SSE_EVENTS = 8192`, `MAX_STREAM_BYTES = 4 MiB`, `MAX_BLOCKS/UNCERTAINTIES = 256` | Identyczne limity (`http_stream.rs`) | Identyczne limity (`http_stream.rs`) | Identyczne limity strumienia NDJSON/OCR + `MAX_TAGS_BYTES = 1 MiB` i `MAX_SHOW_BYTES = 512 KiB` (R12) |
+| **Publiczne ID modeli i cenniki** | `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6.3-astra`, cennik `2026-12-12`; `ImageBilling::IncludedInInputTokens` (bez podwójnego naliczania R07) | `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, cennik `2026-12-12`; `AnthropicPatches28`, bez podwójnego naliczania | `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash` (`2026-12-12-intro`), `gemini-3.5-flash-lite`; niezależne publiczne ID API (do potwierdzenia na koncie przed O03) | Wyłącznie modele wykryte na żywo z digestem; statyczne wpisy `qwen2.5vl:7b`, `qwen3-vl:8b`, `llama3.2-vision:11b` oznaczone jako niezweryfikowane (`model_version: None`, `live_enabled: false`) |
+| **Wycena orientacyjna (brak gwarancji maksimum)** | UI i Rust jawnie oznaczają wycenę jako orientacyjną (nie jest gwarantowaną górną granicą tokenizacji); nieznany cennik blokuje wysyłkę w limicie budżetu; rzeczywiste nadwyżki księgowane w `actual_spent` (R10/R11) | Identycznie | Identycznie | `0 USD` (lokalnie) |
+| **Strumieniowanie i parsowanie OCR** | SSE (`response.output_text.delta` / `completed`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | SSE (`content_block_delta` / `message_stop`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | SSE (`streamGenerateContent?alt=sse`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | NDJSON (`/api/chat` `stream: true`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` |
