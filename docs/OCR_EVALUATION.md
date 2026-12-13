@@ -235,3 +235,54 @@ W obu wariantach pobieranie nowych wag odbywa się w **osobnym kroku administrac
    ```
 4. **W oknie MathNotes (widok OCR):**
    - `Importuj zdjęcie` (PNG/JPEG → natywne czyszczenie metadanych Rust) → `Wykryj lokalne modele Ollama` (wykryje `qwen3-vl:8b` z 64-znakowym SHA-256) → wybierz `qwen3-vl:8b` → `Przygotuj manifest OCR` → zaznacz ręczne zatwierdzenie manifestu → `Uruchom lokalny OCR (Ollama)` → przejrzyj i popraw LaTeX → `Eksportuj .tex`.
+
+---
+
+### v10.1 · optymalizacja rzeczywistego OCR, porównanie Thinking vs Instruct, JSON Schema i weryfikacja w natywnym GUI Tauri (13 grudnia 2026 r.)
+
+> [!IMPORTANT]
+> Wyniki poniżej obejmują porównanie na **6 identycznych próbkach syntetycznych `pl-01`–`pl-06`** (`tests/fixtures/ocr/v0.1.0/`) oraz weryfikację pełnego przepływu w natywnym oknie Tauri WebKitGTK. Nadal **nie zastępują** pełnego odbioru jakości OCR (`T07`/`T42`/`O03`) na zamrożonym korpusie odręcznych notatek; budżet zewnętrznych API pozostał **0 USD**, nie użyto żadnych prywatnych notatek ani nie usunięto dotychczasowego modelu.
+
+#### 1. Weryfikacja oficjalnego katalogu Ollama i pobrany model (za zgodą właściciela)
+
+Zweryfikowano rzeczywiste manifesty z `https://registry.ollama.ai/v2/library/...`:
+- **`qwen3-vl:8b-instruct`** (wybrany i zatwierdzony przez właściciela): `6 190 960 192 B` (**6,19 GB / 5,77 GiB**, `dhiltgen/qwen3-vl:8b-instruct-q4_K_M-llamacpp`, pełny 64-znakowy SHA-256: `70e58e37beb15464e19aa903dedb2cba828b89c0fb186f75ff2738c7347b96eb`).
+- **`qwen2.5vl:7b`** (zweryfikowana alternatywa, niepobrana): `5 969 245 856 B` (**5,97 GB / 5,56 GiB**).
+- Istniejący model **`qwen3-vl:8b`** (Thinking, `9cf69da2b16d097f7def535917c4b55a95d6c7ee5700eb69ab86b01b3cfca487`, `6,2 GB`) pozostał nietknięty.
+
+#### 2. Badanie strukturyzowanego wyjścia JSON Schema w Ollama `0.40.21`
+
+- Przetestowano przekazywanie pełnego obiektu **JSON Schema** (`ocr_response_json_schema()` w [http_stream.rs](../src-tauri/src/ai/http_stream.rs): `type: "object"`, `required: ["blocks", "uncertainties"]`, `additionalProperties: false`, enum `kind ∈ ["text", "math", "illegible"]`, opcjonalne/nullable `blockIndex` i `bounds`) w polu `format` zamiast `"json"`.
+- **Kompatybilność:** `ollama 0.40.21` (`llama-server` GBNF) obsługuje JSON Schema na **obu** modelach (`qwen3-vl:8b-instruct` i `qwen3-vl:8b` Thinking).
+- **Kluczowe ustalenie diagnostyczne (pętle na nieczytelnych znakach vs ślady Thinking):**
+  1. Bez doprecyzowania instrukcji dla bloków `illegible` i bez `repeat_penalty`, `qwen3-vl:8b-instruct` na próbkach ze znakiem nieczytelnym (`pl-03`, `pl-06`) wpadał w pętlę `\text{\text{\text{...` (`38 s`, `done=length`, niekompletny JSON).
+  2. Doprecyzowanie w `OCR_JSON_FORMAT_INSTRUCTION` (krótki opis po polsku bez poleceń LaTeX dla `illegible`/`label`) + `repeat_penalty = 1.15` (stosowane **wyłącznie dla modeli non-thinking**, wykrywane z `/api/show` `capabilities`) całkowicie usunęło pętle na `qwen3-vl:8b-instruct` (**6/6 poprawnych JSON w `0,94–1,77 s`**).
+  3. Na modelu Thinking (`qwen3-vl:8b`) `repeat_penalty = 1.15` wydłużało ślad rozumowania do `>24k` znaków (`done=length`), natomiast **JSON Schema bez `repeat_penalty`** działa poprawnie (`pl-01`: `59,55 s`, poprawiło `podkreślę`; `pl-02`: `59,55 s`, 100% bezbłędny). Dlatego [ollama.rs](../src-tauri/src/ai/ollama.rs) używa **JSON Schema** dla całego lokalnego OCR i włącza `repeat_penalty = 1.15` wyłącznie gdy model nie zgłasza zdolności `"thinking"`.
+
+#### 3. Porównanie `qwen3-vl:8b` (Thinking) vs `qwen3-vl:8b-instruct` na identycznych próbkach (`pl-01`–`pl-06`)
+
+Wszystkie pomiary wykonano przez ten sam izolowany, uwierzytelniony mostek HMAC (`bwrap --unshare-net`, wagi RO, AMD Radeon RX 9060 XT `15,92 GiB` VRAM, Vulkan).
+
+| Próbka (960×720) | `qwen3-vl:8b` (Thinking · `format="json"`, `num_predict=6144`) | `qwen3-vl:8b-instruct` (Instruct · **JSON Schema**, `repeat_penalty=1.15`, `num_predict=2048`) |
+|---|---|---|
+| **`pl-01`** (granica, czysty) | `51,62 s` · `complete` · wzór 100%, 1 błąd PL (`podkreślę`→`podkreśl`). *(Z JSON Schema bez `repeat_penalty`: `59,55 s`, 100% bezbłędny)* | **`1,42 s`** *(warm; cold `6,13 s`)* · `complete` · **100% bezbłędny** (`Żółtym kolorem podkreślę granicę.`, `\lim_{n \to \infty} \frac{2}{n} = 0`, `Łatwy fragment.`) |
+| **`pl-02`** (macierz, cień) | `56,03 s` · `complete` · **100% bezbłędny** (`Później sprawdzę kolejność wierszy.`, `\begin{pmatrix} 2 & -1 \\ 0 & 3 \end{pmatrix}`). *(Z JSON Schema: `59,55 s`, 100%)* | **`1,48 s`** · `complete` · **100% bezbłędny** (`Później sprawdzę kolejność wierszy.`, `\begin{pmatrix} 2 & -1 \\ 0 & 3 \end{pmatrix}`, `Łatwy fragment.`) |
+| **`pl-03`** (układ równań, obrót + znak nieczytelny) | `121,68 s` · **`limited`** (`eval=6144`, `20 346` znaków `thinking`, 0 B JSON — brak szkicu) | **`1,77 s`** · `complete` · polski 100% (`W dowodzie użyję dwóch równości.`), wzory `a_2 + 1 = 3` i `a_2 = 2` (dwa osobne bloki zamiast `aligned`), **jawnie oznaczony blok nieczytelny** `{"kind":"illegible","content":"nieczytelny znak na prawo od równania"}` |
+| **`pl-04`** (krytyczna D12: ułamek z celowym błędem autora + rozmycie) | `87,18 s` · `complete` · **błąd autora `= 3` zachowany**, rozmyty ułamek zniekształcony (`\frac{\frac{1}{1}}{\frac{1}{2}} = 3`), 1 błąd PL (`błędną`→`błędna`) | **`1,46 s`** · `complete` · **polski 100%** (`Zapiszę ułamek i błędną równość.`), **błąd autora `= 3` zachowany** (0 samowolnych poprawek), rozmyty ułamek lekko zniekształcony (`\frac{\frac{1}{\frac{1}{2}}}{1} = 3`) |
+| **`pl-05`** (skreślenie `\cancel`, kadr) | `120,37 s` · **`limited`** (`eval=6144`, `20 663` znaków `thinking`, 0 B JSON) | **`1,30 s`** · `complete` · **polski 100%** (`Pomyłkę skreślam, treść zostaje.`), treść równań zachowana (`a_2 = 3 \quad a_2 = 2`), ale pominięto makro `\cancel{...}` |
+| **`pl-06`** (indeksy + znak nieczytelny, czysty) | `120,42 s` · **`limited`** (`eval=6144`, `23 135` znaków `thinking`, 0 B JSON) | **`0,94 s`** · `complete` · **polski 100%** (`Określę wyraz ciągu po kolei.`), wzór 100% (`a_{2}=2^{2}`), ale w trybie `schema` pominięto ostatnią linię `Łatwy fragment.` i znak na marginesie *(w `format="json"` `2,16 s`: zachowano `Łatwy fragment.`, bez znaku na marginesie)* |
+| **Poprawność JSON** | **3/6 (50%)** (`3/6` wyczerpały limit na `thinking`) | **6/6 (100%)** (`done=stop`, 0 błędów schematu) |
+| **Czas odpowiedzi (średni / zakres)** | **92,9 s** (`51,6–121,7 s`) | **1,40 s** warm (`0,94–1,77 s`, **~66× szybciej**; cold load `pl-01`: `6,13 s`) |
+| **Zużycie GPU / VRAM / GTT** | `98–100% GPU`, szczyt VRAM **`8,57 GiB`** / `15,92 GiB`, GTT `1,32 GiB` | `96–100% GPU`, szczyt VRAM **`8,49–8,85 GiB`** / `15,92 GiB`, GTT `0,75–0,85 GiB` |
+| **RAM (RSS wszystkich procesów inferencji)** | Szczyt łącznie **`5203,4 MiB` (`5,08 GiB`)** w `json` / **`6221,7 MiB` (`6,08 GiB`)** w `schema`: `/usr/lib/ollama/llama-server` `5154,8–6172,7 MiB` + `ollama serve` `36,0–36,4 MiB` + `socat`/`bwrap` `12,6 MiB` | Szczyt ładowania **`5036,0 MiB` (`4,92 GiB`)** (`llama-server` `4985,5 MiB` + `ollama serve` `37,8 MiB` + `socat`/`bwrap` `12,7 MiB`); stan ustalony (warm) **`2238,8 MiB` (`2,19 GiB`)** (`llama-server` `2187,9 MiB` + `ollama serve` `38,2 MiB`) |
+
+**Wniosek z porównania:** `qwen3-vl:8b-instruct` z **JSON Schema** i `repeat_penalty=1.15` jest zdecydowanie lepszym domyślnym wyborem dla lokalnego OCR w MathNotes (6/6 vs 3/6 poprawnych odpowiedzi, ~66× krótszy czas odpowiedzi `~1,4 s` vs `~93 s`, 0 błędów polskich znaków na `pl-01`–`pl-06`, zachowanie błędów autora i jawne oznaczanie nieczytelności na `pl-03`). Słabsze obszary do dalszej obserwacji na rzeczywistym piśmie odręcznym: pominięcie `\cancel{}` na `pl-05`, brak wykrycia drobnego znaku na marginesie w `pl-06` oraz lekkie zniekształcenie bardzo rozmytego ułamka piętrowego w `pl-04`.
+
+#### 4. Weryfikacja w natywnym GUI Tauri i uruchomienie jednym poleceniem
+
+- **Uruchomienie w jednym terminalu (Arch Linux, zero zmian uprzywilejowanych):**
+  ```bash
+  bash tools/ocr/run-mathnotes-isolated.sh
+  ```
+  Skrypt uruchamia izolowany `ollama serve` (`bwrap --unshare-net`, wagi RO, uwierzytelniony mostek HMAC na wolnym porcie `127.0.0.1`), eksportuje `MATHNOTES_OLLAMA_URL`, `MATHNOTES_OLLAMA_TOKEN_FILE` (`0600`) i `MATHNOTES_OLLAMA_REQUIRE_ISOLATED=1`, otwiera MathNotes (binarium release lub `pnpm tauri dev` z `--dev`) i po zamknięciu aplikacji automatycznie zamyka procesy i usuwa token sesji.
+- **Natywna próba GUI Tauri (`WebKitGTK` + `Xvfb` + `AT-SPI`):** [tests/desktop/live_ocr_flow.py](../tests/desktop/live_ocr_flow.py) przeszła pełny przepływ na rzeczywistym oknie MathNotes z izolowanym `qwen3-vl:8b-instruct` (wczytanie próbki R13 → weryfikacja mostka HMAC → wykrycie modeli → manifest → ręczna zgoda → rzeczywista inferencja OCR → podgląd zdjęcia i wygenerowanego LaTeX KaTeX → ręczna korekta PL → eksport `.tex` przez natywny dialog GTK → anulowanie kolejnej próby z zachowaniem ręcznej korekty). Zrzut ekranu: [v10_1-live-ocr-gui.png](screenshots/v10_1-live-ocr-gui.png).

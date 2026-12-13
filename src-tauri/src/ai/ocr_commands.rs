@@ -4,7 +4,9 @@
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -37,10 +39,14 @@ struct PendingLocalOcr {
 }
 
 /// Process-local state holding verified discovered Ollama models (with pinned
-/// digests) and pending/active local OCR attempts. Never touches remote hosts
-/// or credentials.
+/// digests), isolated-bridge authentication, and pending/active local OCR attempts.
+/// Never touches remote hosts or credentials.
 pub(crate) struct LocalOllamaOcrState {
     base_url: String,
+    bridge_auth: Option<ollama::IsolatedBridgeAuth>,
+    require_isolated: bool,
+    config_error: Option<String>,
+    isolated_verified_live: Mutex<bool>,
     discovered: Mutex<Vec<ModelSpec>>,
     pending: Mutex<HashMap<Uuid, PendingLocalOcr>>,
     active: Mutex<HashMap<Uuid, PendingLocalOcr>>,
@@ -48,33 +54,153 @@ pub(crate) struct LocalOllamaOcrState {
 
 impl Default for LocalOllamaOcrState {
     fn default() -> Self {
-        let base_url = std::env::var("MATHNOTES_OLLAMA_URL")
-            .ok()
-            .filter(|url| {
-                let chat_url = format!("{}/api/chat", url.trim_end_matches('/'));
-                super::http_stream::validate_endpoint(&chat_url, ollama::RECIPIENT_ID, true).is_ok()
-            })
-            .unwrap_or_else(|| ollama::DEFAULT_BASE_URL.to_owned());
-        Self::with_base_url(base_url)
+        Self::from_env_values(
+            std::env::var("MATHNOTES_OLLAMA_URL").ok(),
+            std::env::var("MATHNOTES_OLLAMA_TOKEN_FILE").ok(),
+            std::env::var("MATHNOTES_OLLAMA_REQUIRE_ISOLATED").ok(),
+        )
     }
 }
 
 impl LocalOllamaOcrState {
-    pub(crate) fn with_base_url(base_url: impl Into<String>) -> Self {
+    pub(crate) fn from_env_values(
+        url_env: Option<String>,
+        token_file_env: Option<String>,
+        require_isolated_env: Option<String>,
+    ) -> Self {
+        let require_isolated = require_isolated_env
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+        let mut config_error: Option<String> = None;
+        let url_explicit = url_env.as_deref().map(str::trim).filter(|v| !v.is_empty());
+
+        let base_url = match url_explicit {
+            Some(raw) => {
+                let normalized = raw.trim_end_matches('/').to_owned();
+                let chat_url = format!("{normalized}/api/chat");
+                if super::http_stream::validate_endpoint(&chat_url, ollama::RECIPIENT_ID, true)
+                    .is_ok()
+                {
+                    normalized
+                } else {
+                    config_error = Some(
+                        "Nieprawidłowa konfiguracja MATHNOTES_OLLAMA_URL — wymagany literalny adres loopback http://127.0.0.1:<port> lub http://[::1]:<port>. Zablokowano ciche przełączenie na domyślny port 11434."
+                            .to_owned(),
+                    );
+                    normalized
+                }
+            }
+            None => ollama::DEFAULT_BASE_URL.to_owned(),
+        };
+
+        let token_file = token_file_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+
+        let bridge_auth = match token_file {
+            Some(path) => match ollama::IsolatedBridgeAuth::from_private_file(Path::new(path)) {
+                Ok(auth) => Some(auth),
+                Err(_) => {
+                    if config_error.is_none() {
+                        config_error = Some(
+                            "Nie można bezpiecznie wczytać tokenu mostka Ollama (MATHNOTES_OLLAMA_TOKEN_FILE — wymagany zwykły plik 0600 należący do bieżącego użytkownika)."
+                                .to_owned(),
+                        );
+                    }
+                    None
+                }
+            },
+            None => None,
+        };
+
+        if require_isolated
+            && config_error.is_none()
+            && (url_explicit.is_none() || bridge_auth.is_none())
+        {
+            config_error = Some(
+                "Wymagany jest izolowany mostek Ollama (MATHNOTES_OLLAMA_REQUIRE_ISOLATED=1), ale brakuje MATHNOTES_OLLAMA_URL lub MATHNOTES_OLLAMA_TOKEN_FILE. Uruchom aplikację skryptem tools/ocr/run-mathnotes-isolated.sh."
+                    .to_owned(),
+            );
+        }
+
         Self {
-            base_url: base_url.into(),
+            base_url,
+            bridge_auth,
+            require_isolated,
+            config_error,
+            isolated_verified_live: Mutex::new(false),
             discovered: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_base_url(base_url: impl Into<String>) -> Self {
+        Self::with_base_url_and_auth(base_url, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_base_url_and_auth(
+        base_url: impl Into<String>,
+        bridge_auth: Option<ollama::IsolatedBridgeAuth>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            bridge_auth,
+            require_isolated: false,
+            config_error: None,
+            isolated_verified_live: Mutex::new(false),
+            discovered: Mutex::new(Vec::new()),
+            pending: Mutex::new(HashMap::new()),
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn status_dto(&self) -> OllamaBridgeStatusDto {
+        let isolated_verified = self
+            .isolated_verified_live
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(false);
+        OllamaBridgeStatusDto {
+            endpoint: self.base_url.clone(),
+            bridge_auth_configured: self.bridge_auth.is_some(),
+            isolated_verified,
+            require_isolated: self.require_isolated,
+            config_error: self.config_error.clone(),
         }
     }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct OllamaBridgeStatusDto {
+    pub endpoint: String,
+    pub bridge_auth_configured: bool,
+    pub isolated_verified: bool,
+    pub require_isolated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct OcrCommandError {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: String,
+}
+
+impl OcrCommandError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 impl From<ImageError> for OcrCommandError {
@@ -93,7 +219,7 @@ impl From<ImageError> for OcrCommandError {
                 "Wymiary obrazu lub wybranego kadru wykraczają poza dopuszczalne granice.",
             ),
         };
-        Self { code, message }
+        Self::new(code, message)
     }
 }
 
@@ -116,12 +242,28 @@ impl From<ProviderError> for OcrCommandError {
                 "contextLimit",
                 "Żądanie OCR przekracza limit okna kontekstu lub wyjścia modelu.",
             ),
+            ProviderError::Authentication => (
+                "bridgeAuthFailed",
+                "Błąd uwierzytelnienia izolowanego mostka Ollama — wykryto niezgodny token lub brak dowodu HMAC.",
+            ),
+            ProviderError::Transport => (
+                "transport",
+                "Utracono połączenie z lokalnym serwerem Ollama podczas przetwarzania.",
+            ),
+            ProviderError::MalformedResponse => (
+                "malformedResponse",
+                "Model Ollama zwrócił odpowiedź niezgodną ze schematem JSON OCR.",
+            ),
+            ProviderError::IncompleteResponse => (
+                "incompleteResponse",
+                "Strumień odpowiedzi lokalnego modelu Ollama został przerwany przed końcem.",
+            ),
             _ => (
                 "invalidRequest",
                 "Nieprawidłowe parametry przygotowania lub wyceny OCR.",
             ),
         };
-        Self { code, message }
+        Self::new(code, message)
     }
 }
 
@@ -324,15 +466,19 @@ pub(crate) fn ai_ocr_catalog() -> Vec<OcrCatalogEntry> {
 }
 
 #[tauri::command]
+pub(crate) fn ai_ollama_status(
+    state: State<'_, Arc<LocalOllamaOcrState>>,
+) -> OllamaBridgeStatusDto {
+    state.status_dto()
+}
+
+#[tauri::command]
 pub(crate) async fn ai_ocr_prepare(
     input: PrepareOcrImageInput,
 ) -> Result<PreparedOcrImageDto, OcrCommandError> {
     tauri::async_runtime::spawn_blocking(move || prepare_image_dto(input))
         .await
-        .map_err(|_| OcrCommandError {
-            code: "invalidMedia",
-            message: "Przerwano przygotowanie obrazu.",
-        })?
+        .map_err(|_| OcrCommandError::new("invalidMedia", "Przerwano przygotowanie obrazu."))?
 }
 
 #[tauri::command]
@@ -341,10 +487,7 @@ pub(crate) async fn ai_ocr_estimate(
 ) -> Result<OcrEstimateDto, OcrCommandError> {
     tauri::async_runtime::spawn_blocking(move || estimate_ocr_dto(input))
         .await
-        .map_err(|_| OcrCommandError {
-            code: "invalidRequest",
-            message: "Przerwano wycenę OCR.",
-        })?
+        .map_err(|_| OcrCommandError::new("invalidRequest", "Przerwano wycenę OCR."))?
 }
 
 #[derive(Deserialize)]
@@ -430,8 +573,11 @@ pub(crate) struct OllamaOcrOriginDto {
 pub(crate) struct OllamaOcrRunDto {
     pub attempt_id: String,
     pub status: &'static str,
+    pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latex: Option<String>,
     #[serde(default)]
@@ -442,44 +588,100 @@ pub(crate) struct OllamaOcrRunDto {
     pub origin: Option<OllamaOcrOriginDto>,
 }
 
+fn describe_attempt_failure(status: Status, failure: Option<&str>) -> Option<String> {
+    if status == Status::Limited {
+        return Some(
+            "Model wyczerpał limit tokenów wyjścia przed zwróceniem kompletnego JSON OCR. Spróbuj wariantu Instruct (np. qwen3-vl:8b-instruct) lub przytnij kadr zdjęcia."
+                .to_owned(),
+        );
+    }
+    let code = failure?;
+    let msg = match code {
+        "authentication" => {
+            "Błąd uwierzytelnienia izolowanego mostka Ollama — wykryto niezgodny token lub brak dowodu HMAC."
+        }
+        "transport" => {
+            "Nie udało się połączyć z lokalnym serwerem Ollama lub upłynął limit czasu odpowiedzi."
+        }
+        "unknownModel" => {
+            "Wybrany model nie jest już dostępny w lokalnym serwerze Ollama. Odśwież wykrywanie modeli."
+        }
+        "unsupportedImage" => "Wybrany model Ollama nie obsługuje wejścia obrazowego.",
+        "imageLimit" => "Przygotowany obraz przekracza limity rozmiaru modelu.",
+        "contextLimit" => "Żądanie OCR przekroczyło limit okna kontekstu modelu.",
+        "malformedResponse" => {
+            "Model Ollama zwrócił odpowiedź niezgodną ze schematem JSON OCR — nie opublikowano niekompletnego szkicu."
+        }
+        "incompleteResponse" | "incompleteStream" => {
+            "Strumień odpowiedzi modelu Ollama został przerwany przed zakończeniem."
+        }
+        "invalidRequest" => {
+            "Odrzucono żądanie OCR — niezgodny digest modelu, wykryto model zdalny/chmurowy albo błędny parametr."
+        }
+        "cancelled" => "Lokalne rozpoznawanie OCR zostało anulowane.",
+        _ => "Lokalny model Ollama nie zwrócił poprawnego wyniku OCR.",
+    };
+    Some(msg.to_owned())
+}
+
 fn map_chat_failure(error: Failure) -> OcrCommandError {
     match error {
-        Failure::Unapproved => OcrCommandError {
-            code: "unapproved",
-            message: "Wymagane jest jawne zatwierdzenie dokładnie tego manifestu OCR.",
-        },
-        Failure::Cancelled => OcrCommandError {
-            code: "cancelled",
-            message: "Lokalne rozpoznawanie OCR zostało anulowane.",
-        },
-        Failure::Duplicate => OcrCommandError {
-            code: "duplicate",
-            message: "Ten manifest OCR został już użyty. Przygotuj nowy manifest.",
-        },
+        Failure::Unapproved => OcrCommandError::new(
+            "unapproved",
+            "Wymagane jest jawne zatwierdzenie dokładnie tego manifestu OCR.",
+        ),
+        Failure::Cancelled => {
+            OcrCommandError::new("cancelled", "Lokalne rozpoznawanie OCR zostało anulowane.")
+        }
+        Failure::Duplicate => OcrCommandError::new(
+            "duplicate",
+            "Ten manifest OCR został już użyty. Przygotuj nowy manifest.",
+        ),
         Failure::Provider(p) => p.into(),
-        Failure::InvalidInput => OcrCommandError {
-            code: "invalidRequest",
-            message: "Nieprawidłowe parametry lokalnego żądania OCR.",
-        },
-        Failure::Busy => OcrCommandError {
-            code: "busy",
-            message: "Inna lokalna operacja OCR jest już aktywna.",
-        },
-        _ => OcrCommandError {
-            code: "storageUnavailable",
-            message: "Nie udało się zapisać lokalnej próby OCR w profilu.",
-        },
+        Failure::InvalidInput => OcrCommandError::new(
+            "invalidRequest",
+            "Nieprawidłowe parametry lokalnego żądania OCR.",
+        ),
+        Failure::Busy => {
+            OcrCommandError::new("busy", "Inna lokalna operacja OCR jest już aktywna.")
+        }
+        _ => OcrCommandError::new(
+            "storageUnavailable",
+            "Nie udało się zapisać lokalnej próby OCR w profilu.",
+        ),
     }
 }
 
 pub(crate) fn discover_ollama_into_state(
     state: &LocalOllamaOcrState,
 ) -> Result<Vec<OcrCatalogEntry>, OcrCommandError> {
+    if let Some(config_err) = &state.config_error {
+        return Err(OcrCommandError::new(
+            "ollamaConfigError",
+            config_err.clone(),
+        ));
+    }
     let models =
-        OllamaProvider::discover_loopback(&state.base_url).map_err(|_| OcrCommandError {
-            code: "ollamaUnavailable",
-            message: "Lokalny serwer Ollama (127.0.0.1:11434) nie jest dostępny.",
-        })?;
+        OllamaProvider::discover_loopback_with_auth(&state.base_url, state.bridge_auth.as_ref())
+            .map_err(|err| match err {
+                ProviderError::Authentication => OcrCommandError::new(
+                    "bridgeAuthFailed",
+                    format!(
+                        "Odrzucono połączenie z {} — niepowodzenie wzajemnego uwierzytelnienia izolowanego mostka Ollama (możliwa kolizja z nieizolowanym demonem Ollama).",
+                        state.base_url
+                    ),
+                ),
+                _ => OcrCommandError::new(
+                    "ollamaUnavailable",
+                    format!(
+                        "Lokalny serwer Ollama ({}) nie jest dostępny. Uruchom izolowaną instancję skryptem tools/ocr/run-mathnotes-isolated.sh lub tools/ocr/run-ollama-isolated.sh.",
+                        state.base_url
+                    ),
+                ),
+            })?;
+    if let Ok(mut verified) = state.isolated_verified_live.lock() {
+        *verified = state.bridge_auth.is_some();
+    }
     let entries = models
         .iter()
         .map(|spec| map_catalog_entry(spec, true))
@@ -495,6 +697,12 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
     profile: &storage::Profile,
     input: PrepareOllamaOcrManifestInput,
 ) -> Result<OllamaOcrManifestDto, OcrCommandError> {
+    if let Some(config_err) = &state.config_error {
+        return Err(OcrCommandError::new(
+            "ollamaConfigError",
+            config_err.clone(),
+        ));
+    }
     if input.prepared_base64.is_empty() || input.prepared_base64.len() > MAX_BASE64_INPUT_BYTES {
         return Err(ImageError::ByteLimit.into());
     }
@@ -504,9 +712,11 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
         _ => return Err(ImageError::InvalidMedia.into()),
     };
     let discovered_spec = {
-        let guard = state.discovered.lock().map_err(|_| OcrCommandError {
-            code: "storageUnavailable",
-            message: "Błąd dostępu do listy wykrytych modeli Ollama.",
+        let guard = state.discovered.lock().map_err(|_| {
+            OcrCommandError::new(
+                "storageUnavailable",
+                "Błąd dostępu do listy wykrytych modeli Ollama.",
+            )
         })?;
         guard
             .iter()
@@ -519,10 +729,10 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
             .cloned()
     };
     let Some(spec) = discovered_spec else {
-        return Err(OcrCommandError {
-            code: "unverifiedModel",
-            message: "Wybrany model Ollama nie jest zweryfikowany. Uruchom wykrywanie lokalnych modeli Ollama.",
-        });
+        return Err(OcrCommandError::new(
+            "unverifiedModel",
+            "Wybrany model Ollama nie jest zweryfikowany. Uruchom wykrywanie lokalnych modeli Ollama.",
+        ));
     };
     if spec.image_limits.is_none() {
         return Err(ProviderError::UnsupportedImage.into());
@@ -531,16 +741,23 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
         .decode(input.prepared_base64.as_bytes())
         .map_err(|_| ImageError::InvalidMedia)?;
     let image = Image::from_prepared(media_type, input.width, input.height, bytes)?;
-    let provider = OllamaProvider::with_models(state.base_url.clone(), vec![spec.clone()])
-        .map_err(OcrCommandError::from)?;
-    let registry =
-        ProviderRegistry::new(vec![Box::new(provider)]).map_err(|_| OcrCommandError {
-            code: "invalidRequest",
-            message: "Nie udało się zainicjalizować lokalnego rejestru Ollama.",
-        })?;
-    let conn = profile.open_ai_connection().map_err(|_| OcrCommandError {
-        code: "storageUnavailable",
-        message: "Nie można otworzyć lokalnej bazy SQLite dla próby OCR.",
+    let provider = OllamaProvider::with_models_and_auth(
+        state.base_url.clone(),
+        vec![spec.clone()],
+        state.bridge_auth.clone(),
+    )
+    .map_err(OcrCommandError::from)?;
+    let registry = ProviderRegistry::new(vec![Box::new(provider)]).map_err(|_| {
+        OcrCommandError::new(
+            "invalidRequest",
+            "Nie udało się zainicjalizować lokalnego rejestru Ollama.",
+        )
+    })?;
+    let conn = profile.open_ai_connection().map_err(|_| {
+        OcrCommandError::new(
+            "storageUnavailable",
+            "Nie można otworzyć lokalnej bazy SQLite dla próby OCR.",
+        )
     })?;
     let chat = Arc::new(
         Chat::with_local_registry_owned(Arc::new(Mutex::new(conn)), registry)
@@ -577,9 +794,11 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
         schema_version: manifest.schema_version.clone(),
     };
     let attempt_id = manifest.attempt;
-    let mut pending = state.pending.lock().map_err(|_| OcrCommandError {
-        code: "storageUnavailable",
-        message: "Błąd kolejki lokalnych manifestów OCR.",
+    let mut pending = state.pending.lock().map_err(|_| {
+        OcrCommandError::new(
+            "storageUnavailable",
+            "Błąd kolejki lokalnych manifestów OCR.",
+        )
     })?;
     if pending.len() >= MAX_PENDING_LOCAL_OCR {
         pending.clear();
@@ -592,43 +811,49 @@ pub(crate) fn run_ollama_ocr_dto(
     state: &LocalOllamaOcrState,
     input: RunOllamaOcrInput,
 ) -> Result<OllamaOcrRunDto, OcrCommandError> {
-    if !input.confirmed_by_user {
-        return Err(OcrCommandError {
-            code: "unapproved",
-            message: "Wymagana jest jawna ręczna zgoda użytkownika przed uruchomieniem lokalnego OCR.",
-        });
+    if let Some(config_err) = &state.config_error {
+        return Err(OcrCommandError::new(
+            "ollamaConfigError",
+            config_err.clone(),
+        ));
     }
-    let attempt_id = Uuid::parse_str(&input.attempt_id).map_err(|_| OcrCommandError {
-        code: "invalidRequest",
-        message: "Nieprawidłowy identyfikator próby OCR.",
+    if !input.confirmed_by_user {
+        return Err(OcrCommandError::new(
+            "unapproved",
+            "Wymagana jest jawna ręczna zgoda użytkownika przed uruchomieniem lokalnego OCR.",
+        ));
+    }
+    let attempt_id = Uuid::parse_str(&input.attempt_id).map_err(|_| {
+        OcrCommandError::new("invalidRequest", "Nieprawidłowy identyfikator próby OCR.")
     })?;
     let entry = {
-        let mut pending = state.pending.lock().map_err(|_| OcrCommandError {
-            code: "storageUnavailable",
-            message: "Błąd kolejki lokalnych manifestów OCR.",
+        let mut pending = state.pending.lock().map_err(|_| {
+            OcrCommandError::new(
+                "storageUnavailable",
+                "Błąd kolejki lokalnych manifestów OCR.",
+            )
         })?;
         match pending.get(&attempt_id) {
             Some(found) if found.prepared.hash() == input.manifest_hash => {
                 pending.remove(&attempt_id).unwrap()
             }
             Some(_) => {
-                return Err(OcrCommandError {
-                    code: "unapproved",
-                    message: "Skrót manifestu nie zgadza się z zatwierdzonym obrazem lub modelem.",
-                });
+                return Err(OcrCommandError::new(
+                    "unapproved",
+                    "Skrót manifestu nie zgadza się z zatwierdzonym obrazem lub modelem.",
+                ));
             }
             None => {
-                return Err(OcrCommandError {
-                    code: "notFound",
-                    message: "Manifest OCR nie istnieje lub został już wykorzystany.",
-                });
+                return Err(OcrCommandError::new(
+                    "notFound",
+                    "Manifest OCR nie istnieje lub został już wykorzystany.",
+                ));
             }
         }
     };
     {
-        let mut active = state.active.lock().map_err(|_| OcrCommandError {
-            code: "storageUnavailable",
-            message: "Błąd rejestru aktywnych prób OCR.",
+        let mut active = state.active.lock().map_err(|_| {
+            OcrCommandError::new("storageUnavailable", "Błąd rejestru aktywnych prób OCR.")
         })?;
         active.insert(
             attempt_id,
@@ -638,6 +863,7 @@ pub(crate) fn run_ollama_ocr_dto(
             },
         );
     }
+    let started_at = Instant::now();
     let result = (|| -> Result<OllamaOcrRunDto, OcrCommandError> {
         let approval = entry
             .chat
@@ -647,6 +873,7 @@ pub(crate) fn run_ollama_ocr_dto(
             .chat
             .send_ocr(&entry.prepared, approval)
             .map_err(map_chat_failure)?;
+        let duration_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let status = match outcome.attempt.status {
             Status::Complete => "complete",
             Status::Limited => "limited",
@@ -697,7 +924,9 @@ pub(crate) fn run_ollama_ocr_dto(
             return Ok(OllamaOcrRunDto {
                 attempt_id: outcome.attempt.id.to_string(),
                 status,
+                duration_ms,
                 failure: None,
+                failure_message: None,
                 latex: Some(draft.render_latex()),
                 blocks,
                 uncertainties,
@@ -712,10 +941,14 @@ pub(crate) fn run_ollama_ocr_dto(
                 }),
             });
         }
+        let failure_message =
+            describe_attempt_failure(outcome.attempt.status, outcome.attempt.failure.as_deref());
         Ok(OllamaOcrRunDto {
             attempt_id: outcome.attempt.id.to_string(),
             status,
+            duration_ms,
             failure: outcome.attempt.failure,
+            failure_message,
             latex: None,
             blocks: Vec::new(),
             uncertainties: Vec::new(),
@@ -732,9 +965,8 @@ pub(crate) fn cancel_ollama_ocr_dto(
     state: &LocalOllamaOcrState,
     attempt_id: &str,
 ) -> Result<bool, OcrCommandError> {
-    let id = Uuid::parse_str(attempt_id).map_err(|_| OcrCommandError {
-        code: "invalidRequest",
-        message: "Nieprawidłowy identyfikator próby OCR.",
+    let id = Uuid::parse_str(attempt_id).map_err(|_| {
+        OcrCommandError::new("invalidRequest", "Nieprawidłowy identyfikator próby OCR.")
     })?;
     if let Ok(active) = state.active.lock()
         && let Some(entry) = active.get(&id)
@@ -751,19 +983,39 @@ pub(crate) fn cancel_ollama_ocr_dto(
     Ok(false)
 }
 
-/// Discovers locally installed, strictly non-cloud Ollama models on loopback
-/// `127.0.0.1:11434`. Never downloads models and never contacts remote hosts.
+/// Runs blocking local Ollama IPC work on a dedicated OS thread (outside
+/// Tauri's Tokio runtime context) so `http_stream::run_async` can safely own
+/// its private `current_thread` runtime without starving Tokio's blocking pool.
+async fn spawn_os_blocking<T, F>(task: F, join_err: OcrCommandError) -> Result<T, OcrCommandError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, OcrCommandError> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("mathnotes-ollama-ipc".into())
+        .spawn(move || {
+            let _ = tx.send(task());
+        })
+        .map_err(|_| join_err.clone())?;
+    rx.await.map_err(|_| join_err)?
+}
+
+/// Discovers locally installed, strictly non-cloud Ollama models on loopback.
+/// Never downloads models and never contacts remote hosts.
 #[tauri::command]
 pub(crate) async fn ai_ollama_discover(
     state: State<'_, Arc<LocalOllamaOcrState>>,
 ) -> Result<Vec<OcrCatalogEntry>, OcrCommandError> {
     let local = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || discover_ollama_into_state(&local))
-        .await
-        .map_err(|_| OcrCommandError {
-            code: "ollamaUnavailable",
-            message: "Przerwano wykrywanie lokalnych modeli Ollama.",
-        })?
+    spawn_os_blocking(
+        move || discover_ollama_into_state(&local),
+        OcrCommandError::new(
+            "ollamaUnavailable",
+            "Przerwano wykrywanie lokalnych modeli Ollama.",
+        ),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -775,19 +1027,21 @@ pub(crate) async fn ai_ocr_ollama_prepare_manifest(
 ) -> Result<OllamaOcrManifestDto, OcrCommandError> {
     let profile = library_commands::get_profile(&app, &profile_state)
         .await
-        .map_err(|_| OcrCommandError {
-            code: "storageUnavailable",
-            message: "Nie można otworzyć lokalnego profilu MathNotes.",
+        .map_err(|_| {
+            OcrCommandError::new(
+                "storageUnavailable",
+                "Nie można otworzyć lokalnego profilu MathNotes.",
+            )
         })?;
     let local = Arc::clone(ollama_state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        prepare_ollama_manifest_with_profile(&local, &profile, input)
-    })
+    spawn_os_blocking(
+        move || prepare_ollama_manifest_with_profile(&local, &profile, input),
+        OcrCommandError::new(
+            "invalidRequest",
+            "Przerwano przygotowanie lokalnego manifestu OCR.",
+        ),
+    )
     .await
-    .map_err(|_| OcrCommandError {
-        code: "invalidRequest",
-        message: "Przerwano przygotowanie lokalnego manifestu OCR.",
-    })?
 }
 
 #[tauri::command]
@@ -796,12 +1050,11 @@ pub(crate) async fn ai_ocr_ollama_run(
     input: RunOllamaOcrInput,
 ) -> Result<OllamaOcrRunDto, OcrCommandError> {
     let local = Arc::clone(ollama_state.inner());
-    tauri::async_runtime::spawn_blocking(move || run_ollama_ocr_dto(&local, input))
-        .await
-        .map_err(|_| OcrCommandError {
-            code: "cancelled",
-            message: "Przerwano lokalną inferencję OCR.",
-        })?
+    spawn_os_blocking(
+        move || run_ollama_ocr_dto(&local, input),
+        OcrCommandError::new("cancelled", "Przerwano lokalną inferencję OCR."),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -810,12 +1063,11 @@ pub(crate) async fn ai_ocr_ollama_cancel(
     attempt_id: String,
 ) -> Result<bool, OcrCommandError> {
     let local = Arc::clone(ollama_state.inner());
-    tauri::async_runtime::spawn_blocking(move || cancel_ollama_ocr_dto(&local, &attempt_id))
-        .await
-        .map_err(|_| OcrCommandError {
-            code: "invalidRequest",
-            message: "Przerwano anulowanie lokalnego OCR.",
-        })?
+    spawn_os_blocking(
+        move || cancel_ollama_ocr_dto(&local, &attempt_id),
+        OcrCommandError::new("invalidRequest", "Przerwano anulowanie lokalnego OCR."),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1011,6 +1263,8 @@ mod tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let chat_hits = Arc::new(AtomicUsize::new(0));
         let received_image_has_text_meta = Arc::new(AtomicBool::new(false));
+        let received_json_schema_format = Arc::new(AtomicBool::new(false));
+        let received_repeat_penalty = Arc::new(AtomicBool::new(false));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1020,6 +1274,8 @@ mod tests {
         let stop_flag = Arc::clone(&shutdown);
         let hits = Arc::clone(&chat_hits);
         let meta_flag = Arc::clone(&received_image_has_text_meta);
+        let schema_flag = Arc::clone(&received_json_schema_format);
+        let repeat_flag = Arc::clone(&received_repeat_penalty);
         let server = thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 if stop_flag.load(Ordering::SeqCst) {
@@ -1074,12 +1330,25 @@ mod tests {
                     ("200 OK", "application/json", json)
                 } else if first_line.starts_with("POST /api/chat") {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body)
-                        && let Some(b64) = val["messages"][1]["images"][0].as_str()
-                        && let Ok(img_bytes) = BASE64.decode(b64.as_bytes())
-                        && img_bytes.windows(4).any(|w| w == b"tEXt")
-                    {
-                        meta_flag.store(true, Ordering::SeqCst);
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+                        if val["format"]["type"] == "object"
+                            && val["format"]["required"]
+                                == serde_json::json!(["blocks", "uncertainties"])
+                        {
+                            schema_flag.store(true, Ordering::SeqCst);
+                        }
+                        if val["options"]["repeat_penalty"]
+                            .as_f64()
+                            .is_some_and(|p| p > 1.0)
+                        {
+                            repeat_flag.store(true, Ordering::SeqCst);
+                        }
+                        if let Some(b64) = val["messages"][1]["images"][0].as_str()
+                            && let Ok(img_bytes) = BASE64.decode(b64.as_bytes())
+                            && img_bytes.windows(4).any(|w| w == b"tEXt")
+                        {
+                            meta_flag.store(true, Ordering::SeqCst);
+                        }
                     }
                     let ocr_json = serde_json::json!({
                         "latex": "W dowodzie użyję równości:\n\\begin{align*}\na_{2}+1 &= 3\n\\end{align*}",
@@ -1200,6 +1469,14 @@ mod tests {
             !received_image_has_text_meta.load(Ordering::SeqCst),
             "sent image must never carry stripped tEXt metadata"
         );
+        assert!(
+            received_json_schema_format.load(Ordering::SeqCst),
+            "Ollama OCR payload must send structured JSON Schema in `format`"
+        );
+        assert!(
+            received_repeat_penalty.load(Ordering::SeqCst),
+            "non-thinking Ollama OCR payload must set repeat_penalty > 1.0"
+        );
         let latex = run.latex.as_deref().unwrap();
         assert!(latex.contains("W dowodzie użyję równości:"));
         assert!(latex.contains("a_{2}+1 &= 3"));
@@ -1249,6 +1526,182 @@ mod tests {
         shutdown.store(true, Ordering::SeqCst);
         let _ = std::net::TcpStream::connect(addr);
         let _ = server.join();
+    }
+
+    #[test]
+    fn v10_1_isolated_env_validation_fails_closed_without_fallback() {
+        // Invalid MATHNOTES_OLLAMA_URL (hostname instead of literal loopback) must NOT fall back to 127.0.0.1:11434.
+        let invalid_url =
+            LocalOllamaOcrState::from_env_values(Some("http://localhost:11435".into()), None, None);
+        let err = discover_ollama_into_state(&invalid_url).unwrap_err();
+        assert_eq!(err.code, "ollamaConfigError");
+        assert!(invalid_url.status_dto().config_error.is_some());
+
+        // Require isolated mode without token file must fail closed.
+        let missing_token = LocalOllamaOcrState::from_env_values(
+            Some("http://127.0.0.1:11435".into()),
+            None,
+            Some("1".into()),
+        );
+        let err = discover_ollama_into_state(&missing_token).unwrap_err();
+        assert_eq!(err.code, "ollamaConfigError");
+        assert!(missing_token.status_dto().require_isolated);
+
+        // World-readable token file must be rejected on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let token_path = dir.path().join("loose.token");
+            std::fs::write(&token_path, "a".repeat(64)).unwrap();
+            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let bad_perms = LocalOllamaOcrState::from_env_values(
+                Some("http://127.0.0.1:11435".into()),
+                Some(token_path.to_string_lossy().into_owned()),
+                Some("1".into()),
+            );
+            let err = discover_ollama_into_state(&bad_perms).unwrap_err();
+            assert_eq!(err.code, "ollamaConfigError");
+        }
+    }
+
+    #[test]
+    fn v10_1_mutual_hmac_bridge_auth_blocks_unisolated_server_and_accepts_valid_proof() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::atomic::{AtomicBool, Ordering},
+            thread,
+        };
+
+        const PINNED_DIGEST: &str =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let auth = ollama::IsolatedBridgeAuth::new(token).unwrap();
+
+        let send_valid_proof = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let proof_flag = Arc::clone(&send_valid_proof);
+        let stop_flag = Arc::clone(&shutdown);
+        let server_auth = auth.clone();
+        let server = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut stream = stream;
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                loop {
+                    let n = match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_length
+                    {
+                        break;
+                    }
+                }
+                let head_end = header_end.unwrap_or(buf.len());
+                let head = String::from_utf8_lossy(&buf[..head_end]);
+                let first_line = head.lines().next().unwrap_or("");
+                let mut nonce = String::new();
+                for line in head.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case(ollama::BRIDGE_NONCE_HEADER)
+                    {
+                        nonce = v.trim().to_owned();
+                    }
+                }
+                let body = if first_line.starts_with("GET /api/tags") {
+                    format!(
+                        r#"{{"models":[{{"name":"qwen3-vl:8b-instruct","digest":"{PINNED_DIGEST}","size":6190960192}}]}}"#
+                    )
+                } else {
+                    r#"{"capabilities":["completion","vision"],"modelfile":"FROM /local/qwen3-vl-instruct.gguf","model_info":{"general.context_length":32768}}"#.to_owned()
+                };
+                let extra_header = if proof_flag.load(Ordering::SeqCst) && !nonce.is_empty() {
+                    format!(
+                        "X-MathNotes-Bridge-Proof: {}\r\n",
+                        server_auth.compute_proof(&nonce)
+                    )
+                } else {
+                    String::new()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let state = LocalOllamaOcrState::with_base_url_and_auth(base_url, Some(auth));
+        // 1. Server without HMAC proof (simulating unisolated system Ollama) -> MUST fail closed.
+        let unverified = discover_ollama_into_state(&state).unwrap_err();
+        assert_eq!(unverified.code, "bridgeAuthFailed");
+        assert!(!state.status_dto().isolated_verified);
+
+        // 2. Server with valid HMAC proof -> succeeds and marks isolated_verified = true.
+        send_valid_proof.store(true, Ordering::SeqCst);
+        let discovered = discover_ollama_into_state(&state).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].model_id, "qwen3-vl:8b-instruct");
+        assert!(state.status_dto().isolated_verified);
+
+        shutdown.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(addr);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn v10_1_spawn_os_blocking_allows_ollama_run_async_from_inside_tokio_runtime() {
+        // Regression test for the native Tauri GUI bug where `tauri::async_runtime::spawn_blocking`
+        // runs inside a Tokio runtime context and caused `http_stream::run_async` to fail immediately.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let value = rt
+            .block_on(async {
+                spawn_os_blocking(
+                    || {
+                        assert!(
+                            tokio::runtime::Handle::try_current().is_err(),
+                            "dedicated Ollama OS thread must not inherit Tauri's Tokio runtime context"
+                        );
+                        super::super::http_stream::run_async(async { Ok(42u32) })
+                            .map_err(OcrCommandError::from)
+                    },
+                    OcrCommandError::new("cancelled", "join failed"),
+                )
+                .await
+            })
+            .unwrap();
+        assert_eq!(value, 42);
     }
 
     #[test]

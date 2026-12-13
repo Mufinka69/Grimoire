@@ -61,6 +61,7 @@ fn main() {
             "ai_credential_set",
             "ai_credential_remove",
             "ai_ocr_catalog",
+            "ai_ollama_status",
             "ai_ocr_prepare",
             "ai_ocr_estimate",
             "ai_ollama_discover",

@@ -40,7 +40,55 @@ impl Default for Timeouts {
 
 pub(super) const OCR_JSON_FORMAT_INSTRUCTION: &str = r#"Zwróć wyłącznie poprawny obiekt JSON (bez dodatkowego komentarza) o strukturze:
 {"blocks":[{"kind":"text"|"math"|"illegible","content":"..."}],"uncertainties":[{"label":"...","blockIndex":0,"bounds":{"x":0,"y":0,"width":10,"height":10}}]}.
-Pole blockIndex i bounds mogą być pominięte lub null, jeśli nie dotyczą konkretnego bloku lub prostokąta. W blokach math zapisuj wzory w czystym LaTeX (np. \lim, \frac, \to, \infty, \begin{pmatrix}, \begin{aligned}) zamiast znaków Unicode. Zachowaj dokładnie oryginalną notację, polskie znaki oraz błędy matematyczne autora bez samowolnego poprawiania."#;
+Pole blockIndex i bounds mogą być pominięte lub null, jeśli nie dotyczą konkretnego bloku lub prostokąta. W blokach math zapisuj wzory w czystym LaTeX (np. \lim, \frac, \to, \infty, \begin{pmatrix}, \begin{aligned}, \cancel) zamiast znaków Unicode. W blokach illegible oraz w polu label wpisuj wyłącznie krótki opis tekstowy po polsku (np. "nieczytelny znak na marginesie"), bez poleceń LaTeX. Zachowaj dokładnie oryginalną notację, polskie znaki oraz błędy matematyczne autora bez samowolnego poprawiania."#;
+
+/// JSON Schema enforced via Ollama structured outputs (`format: <schema>`) so
+/// grammar-constrained decoding guarantees valid `RawOcrTranscript` keys and
+/// block kinds (`text`, `math`, `illegible`) without markdown fences.
+pub(super) fn ocr_response_json_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["blocks", "uncertainties"],
+        "additionalProperties": false,
+        "properties": {
+            "blocks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["kind", "content"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["text", "math", "illegible"] },
+                        "content": { "type": "string" }
+                    }
+                }
+            },
+            "uncertainties": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["label"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "label": { "type": "string" },
+                        "blockIndex": { "type": ["integer", "null"], "minimum": 0 },
+                        "bounds": {
+                            "type": ["object", "null"],
+                            "required": ["x", "y", "width", "height"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "x": { "type": "integer", "minimum": 0 },
+                                "y": { "type": "integer", "minimum": 0 },
+                                "width": { "type": "integer", "minimum": 1 },
+                                "height": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
 
 pub(super) struct SseEvent {
     pub event: Option<String>,

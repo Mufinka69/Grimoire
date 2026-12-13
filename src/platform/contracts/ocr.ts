@@ -100,10 +100,20 @@ export interface OllamaOcrManifest {
   readonly schemaVersion: string;
 }
 
+export interface OllamaBridgeStatus {
+  readonly endpoint: string;
+  readonly bridgeAuthConfigured: boolean;
+  readonly isolatedVerified: boolean;
+  readonly requireIsolated: boolean;
+  readonly configError?: string;
+}
+
 export interface OllamaOcrRunResult {
   readonly attemptId: string;
   readonly status: "complete" | "limited" | "cancelled" | "failed" | "interrupted" | "running";
+  readonly durationMs?: number;
   readonly failure?: string;
+  readonly failureMessage?: string;
   readonly latex?: string;
   readonly blocks: readonly OcrBlock[];
   readonly uncertainties: readonly OcrUncertainty[];
@@ -120,6 +130,7 @@ export interface OllamaOcrRunResult {
 
 export interface NativeOcrPreparePort {
   catalog(): Promise<OcrModelOption[]>;
+  ollamaStatus?(): Promise<OllamaBridgeStatus>;
   discoverOllama?(): Promise<OcrModelOption[]>;
   prepare(input: {
     mediaType: "image/png" | "image/jpeg";

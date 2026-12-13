@@ -13,17 +13,22 @@
 //!   network namespace / bubblewrap `--unshare-net` or firewall policy) as documented in
 //!   `docs/P4_FOUNDATION.md` and `reports/ARCHITECT.md`.
 
-use std::time::Duration;
+use std::{fs, path::Path, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
+use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{
     http_stream::{
         MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
-        append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
-        read_bounded_body, read_ndjson_stream, run_async, validate_endpoint,
+        append_bounded, build_client, map_http_error, ocr_response_json_schema,
+        parse_ocr_transcript_json, race_cancel, read_bounded_body, read_ndjson_stream, run_async,
+        validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
     provider::{
@@ -39,13 +44,148 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCAL_OLLAMA_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_DISCOVERED_MODELS: usize = 64;
+const MAX_TOKEN_FILE_BYTES: u64 = 1024;
+pub(crate) const BRIDGE_TOKEN_HEADER: &str = "x-mathnotes-bridge-token";
+pub(crate) const BRIDGE_NONCE_HEADER: &str = "x-mathnotes-bridge-nonce";
+pub(crate) const BRIDGE_PROOF_HEADER: &str = "x-mathnotes-bridge-proof";
 pub(super) const MAX_TAGS_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_SHOW_BYTES: usize = 512 * 1024;
+
+/// Per-session secret for mutual authentication with `tools/ocr/isolated-ollama-bridge.py`.
+/// Zeroized on drop; never logged or exposed to the frontend.
+#[derive(Clone)]
+pub struct IsolatedBridgeAuth {
+    token: Zeroizing<String>,
+}
+
+impl IsolatedBridgeAuth {
+    pub fn new(token: impl Into<String>) -> Result<Self, ProviderError> {
+        let trimmed = token.into().trim().to_owned();
+        if trimmed.len() < 32
+            || trimmed.len() > 256
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ProviderError::Authentication);
+        }
+        Ok(Self {
+            token: Zeroizing::new(trimmed),
+        })
+    }
+
+    pub fn from_private_file(path: &Path) -> Result<Self, ProviderError> {
+        let meta = fs::symlink_metadata(path).map_err(|_| ProviderError::Authentication)?;
+        if !meta.file_type().is_file() || meta.len() > MAX_TOKEN_FILE_BYTES {
+            return Err(ProviderError::Authentication);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let current_uid = rustix::process::getuid().as_raw();
+            if meta.uid() != current_uid || (meta.mode() & 0o077) != 0 {
+                return Err(ProviderError::Authentication);
+            }
+        }
+        let raw = fs::read_to_string(path).map_err(|_| ProviderError::Authentication)?;
+        Self::new(raw)
+    }
+
+    pub(crate) fn compute_proof(&self, nonce: &str) -> String {
+        let msg = format!("mathnotes-isolated-ollama-v1:{nonce}");
+        let mac = hmac_sha256(self.token.as_bytes(), msg.as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in mac {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    pub(crate) fn verify_proof(&self, nonce: &str, candidate: &str) -> bool {
+        let expected = self.compute_proof(nonce);
+        constant_time_eq(expected.as_bytes(), candidate.trim().as_bytes())
+    }
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let digest = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut o_key_pad = [0x5cu8; BLOCK_SIZE];
+    let mut i_key_pad = [0x36u8; BLOCK_SIZE];
+    for idx in 0..BLOCK_SIZE {
+        o_key_pad[idx] ^= key_block[idx];
+        i_key_pad[idx] ^= key_block[idx];
+    }
+    let mut inner = Sha256::new();
+    inner.update(i_key_pad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(o_key_pad);
+    outer.update(inner_hash);
+    let out = outer.finalize();
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&out);
+    bytes
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn apply_bridge_headers(
+    req: reqwest::RequestBuilder,
+    auth: Option<&IsolatedBridgeAuth>,
+) -> (reqwest::RequestBuilder, Option<String>) {
+    let Some(auth) = auth else {
+        return (req, None);
+    };
+    let nonce = Uuid::new_v4().simple().to_string();
+    let req = req
+        .header(BRIDGE_TOKEN_HEADER, auth.token.as_str())
+        .header(BRIDGE_NONCE_HEADER, nonce.as_str());
+    (req, Some(nonce))
+}
+
+fn verify_bridge_response(
+    headers: &HeaderMap,
+    auth: Option<&IsolatedBridgeAuth>,
+    nonce: Option<&str>,
+) -> Result<(), ProviderError> {
+    let Some(auth) = auth else {
+        return Ok(());
+    };
+    let nonce = nonce.ok_or(ProviderError::Authentication)?;
+    let proof = headers
+        .get(BRIDGE_PROOF_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(ProviderError::Authentication)?;
+    if !auth.verify_proof(nonce, proof) {
+        return Err(ProviderError::Authentication);
+    }
+    Ok(())
+}
 
 pub struct OllamaProvider {
     models: Vec<ModelSpec>,
     base_url: String,
     timeouts: Timeouts,
+    bridge_auth: Option<IsolatedBridgeAuth>,
 }
 
 impl Default for OllamaProvider {
@@ -67,10 +207,19 @@ impl OllamaProvider {
                 total: LOCAL_OLLAMA_TOTAL_TIMEOUT,
                 ..Timeouts::default()
             },
+            bridge_auth: None,
         }
     }
 
     pub fn with_models(base_url: String, models: Vec<ModelSpec>) -> Result<Self, ProviderError> {
+        Self::with_models_and_auth(base_url, models, None)
+    }
+
+    pub fn with_models_and_auth(
+        base_url: String,
+        models: Vec<ModelSpec>,
+        bridge_auth: Option<IsolatedBridgeAuth>,
+    ) -> Result<Self, ProviderError> {
         validate_endpoint(
             &format!("{}/api/chat", base_url.trim_end_matches('/')),
             RECIPIENT_ID,
@@ -83,6 +232,7 @@ impl OllamaProvider {
                 total: LOCAL_OLLAMA_TOTAL_TIMEOUT,
                 ..Timeouts::default()
             },
+            bridge_auth,
         })
     }
 
@@ -91,11 +241,19 @@ impl OllamaProvider {
     /// exact model digest into `model_version`, and strictly excluding any remote,
     /// cloud-proxied, or unverifiable models fail-closed.
     pub fn discover_loopback(base_url: &str) -> Result<Vec<ModelSpec>, ProviderError> {
+        Self::discover_loopback_with_auth(base_url, None)
+    }
+
+    pub fn discover_loopback_with_auth(
+        base_url: &str,
+        bridge_auth: Option<&IsolatedBridgeAuth>,
+    ) -> Result<Vec<ModelSpec>, ProviderError> {
         let base = base_url.trim_end_matches('/');
         let tags_url = format!("{base}/api/tags");
         let show_url = format!("{base}/api/show");
         validate_endpoint(&tags_url, RECIPIENT_ID, true)?;
         validate_endpoint(&show_url, RECIPIENT_ID, true)?;
+        let auth = bridge_auth.cloned();
 
         run_async(async move {
             let timeouts = Timeouts {
@@ -106,7 +264,7 @@ impl OllamaProvider {
             let client = build_client(true, timeouts)?;
             let deadline = Instant::now() + timeouts.total;
 
-            let tags = fetch_tags_bounded(&client, &tags_url, deadline).await?;
+            let tags = fetch_tags_bounded(&client, &tags_url, auth.as_ref(), deadline).await?;
             let entries = tags
                 .get("models")
                 .and_then(Value::as_array)
@@ -124,10 +282,16 @@ impl OllamaProvider {
                     continue;
                 };
                 // Fail-closed: if `/api/show` cannot be read or validated, exclude the model.
-                let Ok(show_info) = fetch_show_bounded(&client, &show_url, name, deadline).await
-                else {
-                    continue;
-                };
+                let show_info =
+                    match fetch_show_bounded(&client, &show_url, name, auth.as_ref(), deadline)
+                        .await
+                    {
+                        Ok(info) => info,
+                        Err(ProviderError::Authentication) => {
+                            return Err(ProviderError::Authentication);
+                        }
+                        Err(_) => continue,
+                    };
                 if is_remote_or_cloud_model(name, &show_info) {
                     continue;
                 }
@@ -155,7 +319,7 @@ impl OllamaProvider {
             .ok_or(ProviderError::UnknownModel)
     }
 
-    fn build_payload(&self, request: &Request) -> Value {
+    fn build_payload(&self, request: &Request, is_thinking: bool) -> Value {
         let mut system_prompt = request.system_policy().instructions().to_owned();
         let mut messages = Vec::<Value>::new();
 
@@ -216,12 +380,16 @@ impl OllamaProvider {
             "num_predict": request.output_cap,
         });
         if is_ocr {
-            // Vision + thinking models (e.g. Qwen3-VL) exceed Ollama's default 4096 context
-            // once image tokens (~1.3k) and thinking traces are combined; low non-zero
-            // temperature avoids greedy-decoding thinking loops.
+            // Vision models exceed Ollama's default 4096 context once image tokens (~1.3k)
+            // and structured output are combined; low non-zero temperature avoids greedy
+            // decoding loops. For non-thinking (Instruct) models, repeat_penalty prevents
+            // repetition loops on illegible scribbles without disturbing Thinking traces.
             options["num_ctx"] = json!(8_192);
             options["temperature"] = json!(0.2);
             options["top_p"] = json!(0.95);
+            if !is_thinking {
+                options["repeat_penalty"] = json!(1.15);
+            }
         }
         let mut payload = json!({
             "model": request.model_id,
@@ -230,7 +398,7 @@ impl OllamaProvider {
             "options": options,
         });
         if is_ocr {
-            payload["format"] = json!("json");
+            payload["format"] = ocr_response_json_schema();
         }
         payload
     }
@@ -274,7 +442,7 @@ impl OllamaProvider {
                 Input::Explain { evidence, .. }
                     if evidence.iter().any(|e| matches!(e.content, EvidenceContent::Image(_)))
             );
-        race_cancel(
+        let is_thinking = race_cancel(
             cancel,
             verify_local_model_live(
                 &client,
@@ -283,18 +451,23 @@ impl OllamaProvider {
                 &model.model_id,
                 expected_digest,
                 needs_vision,
+                self.bridge_auth.as_ref(),
                 deadline,
             ),
         )
         .await??;
 
-        let payload = self.build_payload(request);
+        let payload = self.build_payload(request, is_thinking);
 
         // Final check directly before inference HTTP I/O; emit Started before transmitting (R06).
         cancel.check()?;
         emit(Event::Started);
 
-        let send_fut = client.post(&chat_url).json(&payload).send();
+        let (chat_req, chat_nonce) = apply_bridge_headers(
+            client.post(&chat_url).json(&payload),
+            self.bridge_auth.as_ref(),
+        );
+        let send_fut = chat_req.send();
         let response = race_cancel(cancel, tokio::time::timeout_at(deadline, send_fut))
             .await?
             .map_err(|_| ProviderError::Transport)?
@@ -302,6 +475,7 @@ impl OllamaProvider {
 
         let status = response.status();
         let headers = response.headers().clone();
+        verify_bridge_response(&headers, self.bridge_auth.as_ref(), chat_nonce.as_deref())?;
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(ProviderError::UnknownModel);
         }
@@ -409,12 +583,20 @@ impl OllamaProvider {
 async fn fetch_tags_bounded(
     client: &reqwest::Client,
     tags_url: &str,
+    bridge_auth: Option<&IsolatedBridgeAuth>,
     deadline: Instant,
 ) -> Result<Value, ProviderError> {
-    let resp = tokio::time::timeout_at(deadline, client.get(tags_url).send())
+    let (req, nonce) = apply_bridge_headers(client.get(tags_url), bridge_auth);
+    let resp = tokio::time::timeout_at(deadline, req.send())
         .await
         .map_err(|_| ProviderError::Transport)?
         .map_err(|_| ProviderError::Transport)?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        || resp.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(ProviderError::Authentication);
+    }
+    verify_bridge_response(resp.headers(), bridge_auth, nonce.as_deref())?;
     if !resp.status().is_success() {
         return Err(ProviderError::Transport);
     }
@@ -426,18 +608,23 @@ async fn fetch_show_bounded(
     client: &reqwest::Client,
     show_url: &str,
     model_name: &str,
+    bridge_auth: Option<&IsolatedBridgeAuth>,
     deadline: Instant,
 ) -> Result<Value, ProviderError> {
-    let resp = tokio::time::timeout_at(
-        deadline,
-        client
-            .post(show_url)
-            .json(&json!({ "name": model_name }))
-            .send(),
-    )
-    .await
-    .map_err(|_| ProviderError::Transport)?
-    .map_err(|_| ProviderError::Transport)?;
+    let (req, nonce) = apply_bridge_headers(
+        client.post(show_url).json(&json!({ "name": model_name })),
+        bridge_auth,
+    );
+    let resp = tokio::time::timeout_at(deadline, req.send())
+        .await
+        .map_err(|_| ProviderError::Transport)?
+        .map_err(|_| ProviderError::Transport)?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        || resp.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(ProviderError::Authentication);
+    }
+    verify_bridge_response(resp.headers(), bridge_auth, nonce.as_deref())?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(ProviderError::UnknownModel);
     }
@@ -448,6 +635,7 @@ async fn fetch_show_bounded(
     serde_json::from_slice(&body).map_err(|_| ProviderError::MalformedResponse)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_local_model_live(
     client: &reqwest::Client,
     tags_url: &str,
@@ -455,9 +643,10 @@ async fn verify_local_model_live(
     model_id: &str,
     expected_digest: &str,
     needs_vision: bool,
+    bridge_auth: Option<&IsolatedBridgeAuth>,
     deadline: Instant,
-) -> Result<(), ProviderError> {
-    let tags = fetch_tags_bounded(client, tags_url, deadline).await?;
+) -> Result<bool, ProviderError> {
+    let tags = fetch_tags_bounded(client, tags_url, bridge_auth, deadline).await?;
     let entries = tags
         .get("models")
         .and_then(Value::as_array)
@@ -473,14 +662,25 @@ async fn verify_local_model_live(
     if current_digest != expected_digest {
         return Err(ProviderError::InvalidRequest);
     }
-    let show = fetch_show_bounded(client, show_url, model_id, deadline).await?;
+    let show = fetch_show_bounded(client, show_url, model_id, bridge_auth, deadline).await?;
     if is_remote_or_cloud_model(model_id, &show) {
         return Err(ProviderError::InvalidRequest);
     }
     if needs_vision && !detect_vision_capability(&show) {
         return Err(ProviderError::UnsupportedImage);
     }
-    Ok(())
+    Ok(detect_thinking_capability(&show))
+}
+
+fn detect_thinking_capability(show: &Value) -> bool {
+    show.get("capabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| {
+            caps.iter().any(|c| {
+                c.as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("thinking"))
+            })
+        })
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -614,6 +814,7 @@ fn default_local_models() -> Vec<ModelSpec> {
     // `model_version: None` marks them as unverified static recommendations so
     // inference is strictly blocked until live discovery verifies their local digest.
     vec![
+        build_local_spec("qwen3-vl:8b-instruct", None, 32_768, true),
         build_local_spec("qwen2.5vl:7b", None, 32_768, true),
         build_local_spec("qwen3-vl:8b", None, 32_768, true),
         build_local_spec("llama3.2-vision:11b", None, 16_384, true),

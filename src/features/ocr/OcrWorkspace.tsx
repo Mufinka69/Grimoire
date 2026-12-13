@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, Crop, FileOutput, ImagePlus, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
+import { ArrowLeft, Crop, Eye, EyeOff, FileOutput, ImagePlus, RefreshCw, RotateCcw, RotateCw, ShieldAlert, ShieldCheck, Undo2, XCircle } from "lucide-react";
 import sampleImage from "../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png?inline";
 import type {
   LocalOcrAdapter,
@@ -9,6 +9,7 @@ import type {
   OcrPixelRect,
   OcrProposal,
   OcrRotation,
+  OllamaBridgeStatus,
   OllamaOcrManifest,
 } from "../../platform/contracts/ocr";
 import {
@@ -17,6 +18,7 @@ import {
   estimateOcrCostLocally,
   fixtureOcr,
 } from "../../platform/memory/ocr";
+import { NotePreview } from "../editor/NotePreview";
 import {
   inspectLocalImage,
   prepareLocalTransform,
@@ -41,6 +43,36 @@ type Status = { message: string; error?: boolean };
 function displayError(error: unknown, fallback: string) {
   if (typeof error === "object" && error && "message" in error && typeof error.message === "string") return error.message;
   return fallback;
+}
+
+function formatDurationMs(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1).replace(".", ",")} s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = (seconds - mins * 60).toFixed(1).replace(".", ",");
+  return `${mins} min ${rem} s`;
+}
+
+function fallbackFailureMessage(status: string, code?: string): string {
+  if (status === "limited") {
+    return "Model wyczerpał limit tokenów wyjścia przed zwróceniem kompletnego JSON OCR. Spróbuj wariantu Instruct (np. qwen3-vl:8b-instruct) lub przytnij kadr zdjęcia.";
+  }
+  switch (code) {
+    case "authentication":
+      return "Błąd uwierzytelnienia izolowanego mostka Ollama — wykryto niezgodny token lub brak dowodu HMAC.";
+    case "transport":
+      return "Nie udało się połączyć z lokalnym serwerem Ollama lub upłynął limit czasu odpowiedzi.";
+    case "malformedResponse":
+      return "Model Ollama zwrócił odpowiedź niezgodną ze schematem JSON OCR — zachowano dotychczasową zawartość edytora.";
+    case "incompleteResponse":
+    case "incompleteStream":
+      return "Strumień odpowiedzi lokalnego modelu Ollama został przerwany przed zakończeniem.";
+    case "invalidRequest":
+      return "Żądanie OCR zostało odrzucone przez bramkę weryfikacji (niezgodny digest, model chmurowy lub nieprawidłowe parametry).";
+    default:
+      return "Lokalny model Ollama nie zwrócił poprawnego wyniku OCR.";
+  }
 }
 
 function fixtureFile() {
@@ -108,14 +140,20 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     [catalog, selectedKey],
   );
 
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaBridgeStatus>();
   const [image, setImage] = useState<InspectedLocalImage>();
   const [nativeEstimate, setNativeEstimate] = useState<OcrCostEstimate>();
   const [localManifest, setLocalManifest] = useState<OllamaOcrManifest>();
   const [proposal, setProposal] = useState<OcrProposal>();
   const [source, setSource] = useState("");
+  const [previousManualEdit, setPreviousManualEdit] = useState<string | null>(null);
   const [exported, setExported] = useState<string>();
   const [status, setStatus] = useState<Status>();
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState("");
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
+  const [showLatexPreview, setShowLatexPreview] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [approvedBinding, setApprovedBinding] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState({ x: "0", y: "0", width: "", height: "" });
@@ -139,10 +177,16 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     : (image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null);
   const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
 
-  // Load authoritative native Rust model catalog when running inside Tauri desktop.
+  function refreshOllamaStatus() {
+    if (!nativePort?.ollamaStatus) return;
+    void nativePort.ollamaStatus().then((info) => setOllamaStatus(info)).catch(() => {});
+  }
+
+  // Load authoritative native Rust model catalog & isolated Ollama bridge status when running inside Tauri desktop.
   useEffect(() => {
     if (!nativePort) {
       setCatalog(fallbackCatalog);
+      setOllamaStatus(undefined);
       return;
     }
     let cancelled = false;
@@ -154,8 +198,24 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     }).catch(() => {
       if (!cancelled) setCatalog(fallbackCatalog);
     });
+    if (nativePort.ollamaStatus) {
+      void nativePort.ollamaStatus().then((info) => {
+        if (!cancelled) setOllamaStatus(info);
+      }).catch(() => {});
+    }
     return () => { cancelled = true; };
   }, [fallbackCatalog, nativePort]);
+
+  // Live elapsed-time ticker during any long-running OCR operation.
+  useEffect(() => {
+    if (!busy) return;
+    const started = performance.now();
+    setElapsedMs(0);
+    const id = window.setInterval(() => {
+      setElapsedMs(performance.now() - started);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [busy]);
 
   // Request authoritative preflight estimate from Rust when nativePort is wired.
   useEffect(() => {
@@ -203,22 +263,42 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     });
   }
 
-  async function run<T>(message: string, operation: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
+  function cancelActiveOperation() {
+    if (activeLocalAttemptId.current && nativePort?.cancelOllamaOcr) {
+      void nativePort.cancelOllamaOcr(activeLocalAttemptId.current);
+    }
+    active.current?.abort();
+    setBusyLabel("Anulowanie operacji…");
+    setStatus({ message: "Anulowanie…" });
+  }
+
+  async function run<T>(
+    message: string,
+    operation: (signal: AbortSignal) => Promise<T>,
+    apply: (result: T, durationMs: number) => void,
+  ) {
     if (active.current || activeExport.current) return;
     const controller = new AbortController();
     active.current = controller;
+    const started = performance.now();
     setBusy(true);
+    setBusyLabel(message);
     setStatus({ message });
     try {
       const result = await operation(controller.signal);
+      const durationMs = performance.now() - started;
       controller.signal.throwIfAborted();
-      apply(result);
+      setLastDurationMs(durationMs);
+      apply(result, durationMs);
     } catch (error) {
+      const durationMs = performance.now() - started;
+      setLastDurationMs(durationMs);
       if (controller.signal.aborted) setStatus({ message: "Anulowano." });
       else setStatus({ message: displayError(error, "Nie udało się wykonać lokalnej operacji."), error: true });
     } finally {
       active.current = null;
       setBusy(false);
+      setBusyLabel("");
     }
   }
 
@@ -272,6 +352,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       setLocalManifest(undefined);
       setProposal(undefined);
       setSource("");
+      setPreviousManualEdit(null);
       setExported(undefined);
       setApprovedBinding(null);
       setStatus({ message: "Wczytano i przygotowano zdjęcie bez metadanych." });
@@ -287,6 +368,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   function discoverOllama() {
     if (!nativePort?.discoverOllama) return;
     void run("Wykrywanie lokalnych modeli Ollama (127.0.0.1)…", () => nativePort.discoverOllama!(), (discovered) => {
+      refreshOllamaStatus();
       if (discovered.length === 0) {
         setStatus({ message: "Serwer Ollama działa, ale nie wykryto lokalnych (niechmurowych) modeli." });
         return;
@@ -295,7 +377,18 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         const withoutOldOllama = prev.filter((item) => item.providerId !== "ollama");
         return [...withoutOldOllama, ...discovered];
       });
-      setStatus({ message: `Wykryto ${discovered.length} lokalnych modeli Ollama (wyłącznie loopback).` });
+      const preferredVision = discovered.find((m) => m.supportsVision && m.liveEnabled && m.modelId.toLowerCase().includes("instruct"))
+        ?? discovered.find((m) => m.supportsVision && m.liveEnabled);
+      if (preferredVision) {
+        setSelectedKey(modelKey(preferredVision));
+        setLocalManifest(undefined);
+        setApprovedBinding(null);
+      }
+      setStatus({
+        message: preferredVision
+          ? `Wykryto ${discovered.length} lokalnych modeli Ollama (wybrano ${preferredVision.modelId}).`
+          : `Wykryto ${discovered.length} lokalnych modeli Ollama (wyłącznie loopback).`,
+      });
     });
   }
 
@@ -405,16 +498,19 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             activeLocalAttemptId.current = null;
           }
         },
-        (result) => {
+        (result, wallMs) => {
+          const effectiveMs = result.durationMs ?? wallMs;
+          setLastDurationMs(effectiveMs);
           setLocalManifest(undefined);
           setApprovedBinding(null);
           if (result.status === "cancelled") {
-            setStatus({ message: "Anulowano lokalne rozpoznawanie OCR." });
+            setStatus({ message: "Anulowano." });
             return;
           }
           if (result.status !== "complete" || !result.latex || !result.origin) {
+            const detail = result.failureMessage ?? fallbackFailureMessage(result.status, result.failure);
             setStatus({
-              message: result.failure ?? "Lokalny model Ollama nie zwrócił poprawnego wyniku OCR.",
+              message: dirty ? `${detail} Zachowano ręczną korektę.` : detail,
               error: true,
             });
             return;
@@ -425,6 +521,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           if (dirty && !window.confirm("Zastąpić ręczną korektę wynikiem lokalnego OCR?")) {
             setStatus({ message: "Zachowano ręczną korektę." });
             return;
+          }
+          if (dirty && source.trim()) {
+            setPreviousManualEdit(source);
           }
           setProposal({
             latex: result.latex,
@@ -443,7 +542,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           setSource(result.latex);
           setExported(undefined);
           setStatus({
-            message: `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · digest ${result.origin.modelVersion.slice(0, 12)}…). Zweryfikuj i popraw LaTeX przed eksportem.`,
+            message: `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · digest ${result.origin.modelVersion.slice(0, 12)}… · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
           });
         },
       );
@@ -475,11 +574,29 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         setStatus({ message: "Zachowano ręczną korektę." });
         return;
       }
+      if (dirty && source.trim()) {
+        setPreviousManualEdit(source);
+      }
       setProposal(result);
       setSource(result.latex);
       setExported(undefined);
       setStatus({ message: "Wczytano deterministyczną transkrypcję testową." });
     });
+  }
+
+  function restorePreviousManualEdit() {
+    if (previousManualEdit === null) return;
+    setSource(previousManualEdit);
+    setPreviousManualEdit(null);
+    setStatus({ message: "Przywrócono poprzednią ręczną korektę." });
+  }
+
+  function revertToRecognizedDraft() {
+    if (!proposal) return;
+    if (dirty && !window.confirm("Cofnąć ręczne poprawki do surowego wyniku OCR?")) return;
+    if (source.trim()) setPreviousManualEdit(source);
+    setSource(proposal.latex);
+    setStatus({ message: "Przywrócono surowy wynik rozpoznania OCR." });
   }
 
   async function exportTranscript() {
@@ -511,8 +628,46 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
     <p className="ocr-notice">
-      Tryb testowy OCR (T30/O05 · {nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania produkcyjne pozostają zablokowane do decyzji O03.
+      Tryb testowy OCR (T30/O05 · {nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania zdalne pozostają zablokowane do decyzji O03.
     </p>
+
+    {ollamaStatus && (
+      <div
+        className={`ocr-bridge-badge ${
+          ollamaStatus.configError
+            ? "ocr-bridge-error"
+            : ollamaStatus.isolatedVerified
+              ? "ocr-bridge-verified"
+              : ollamaStatus.bridgeAuthConfigured
+                ? "ocr-bridge-configured"
+                : "ocr-bridge-warning"
+        }`}
+        aria-label="Status powiązania z lokalnym Ollama"
+      >
+        {ollamaStatus.configError ? (
+          <>
+            <ShieldAlert size={15} aria-hidden="true" />
+            <span>Błąd konfiguracji izolowanego Ollama: {ollamaStatus.configError}</span>
+          </>
+        ) : ollamaStatus.isolatedVerified ? (
+          <>
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>Zweryfikowany izolowany mostek Ollama ({ollamaStatus.endpoint} · uwierzytelnienie HMAC aktywne)</span>
+          </>
+        ) : ollamaStatus.bridgeAuthConfigured ? (
+          <>
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>Skonfigurowano izolowany mostek Ollama ({ollamaStatus.endpoint}) — kliknij „Wykryj lokalne modele Ollama”, aby zweryfikować dowód HMAC</span>
+          </>
+        ) : (
+          <>
+            <ShieldAlert size={15} aria-hidden="true" />
+            <span>Uwaga: adres {ollamaStatus.endpoint} nie ma skonfigurowanego uwierzytelnionego mostka izolacji. Uruchom przez <code>tools/ocr/run-mathnotes-isolated.sh</code>.</span>
+          </>
+        )}
+      </div>
+    )}
+
     <div className="ocr-toolbar">
       <button type="button" disabled={locked} onClick={() => {
         if (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")) onClose();
@@ -527,13 +682,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           <RefreshCw size={15} aria-hidden="true" /> Wykryj lokalne modele Ollama
         </button>
       )}
-      {busy && <button type="button" onClick={() => {
-        if (activeLocalAttemptId.current && nativePort?.cancelOllamaOcr) {
-          void nativePort.cancelOllamaOcr(activeLocalAttemptId.current);
-        }
-        active.current?.abort();
-        setStatus({ message: "Anulowanie…" });
-      }}>Anuluj operację</button>}
+      {busy && <button type="button" className="ocr-cancel-btn" onClick={cancelActiveOperation}>
+        <XCircle size={15} aria-hidden="true" /> Anuluj operację
+      </button>}
       {image && isVerifiedLocalOllama && (
         <button type="button" disabled={locked} onClick={prepareOllamaManifest}>
           Przygotuj manifest OCR
@@ -547,6 +698,16 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             : "Pokaż transkrypcję testową"}
       </button>}
     </div>
+
+    {busy && (
+      <div className="ocr-progress-banner" aria-label="Postęp przetwarzania OCR">
+        <span className="ocr-spinner" aria-hidden="true" />
+        <span className="ocr-progress-label">{busyLabel || "Przetwarzanie…"}</span>
+        <span className="ocr-elapsed" aria-label="Czas trwania bieżącej operacji">
+          Czas trwania: <strong>{formatDurationMs(elapsedMs)}</strong>
+        </span>
+      </div>
+    )}
 
     {image && <div className="ocr-prep-panel" aria-label="Przygotowanie obrazu, wybór modelu i wycena">
       <div className="ocr-prep-row">
@@ -602,7 +763,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       {isVerifiedLocalOllama && localManifest && (
         <div className="ocr-estimate-row" aria-label="Niezmienny manifest lokalnego OCR">
           <span>
-            Manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> · model <strong>{localManifest.modelId}</strong> (digest <code>{localManifest.modelVersion.slice(0, 12)}…</code>) · obraz <code>{localManifest.imageSha256.slice(0, 12)}…</code> ({localManifest.width}×{localManifest.height}) · odbiorca <strong>{localManifest.recipientId}</strong> (uwaga R12: loopback sam w sobie nie gwarantuje izolacji sieciowej procesu Ollama) · koszt: <strong>0,0000 USD</strong>
+            Manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> · model <strong>{localManifest.modelId}</strong> (digest <code>{localManifest.modelVersion.slice(0, 12)}…</code>) · obraz <code>{localManifest.imageSha256.slice(0, 12)}…</code> ({localManifest.width}×{localManifest.height}) · odbiorca <strong>{localManifest.recipientId}</strong> ({ollamaStatus?.isolatedVerified ? "zweryfikowany mostek izolowany" : "uwaga R12: loopback bez potwierdzenia mostka"}) · koszt: <strong>0,0000 USD</strong>
           </span>
         </div>
       )}
@@ -624,14 +785,42 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       )}
     </div>}
 
-    {status && <p role={status.error ? "alert" : "status"}>{status.message}</p>}
+    {(status || (!busy && lastDurationMs !== null)) && (
+      <div className="ocr-feedback-row">
+        {status && <p className={status.error ? "ocr-status-error" : "ocr-status-ok"} role={status.error ? "alert" : "status"}>{status.message}</p>}
+        {!busy && lastDurationMs !== null && (
+          <span className="ocr-duration-pill" aria-label="Czas ostatniej operacji">
+            Czas operacji: <strong>{formatDurationMs(lastDurationMs)}</strong>
+          </span>
+        )}
+      </div>
+    )}
+
     {image && <div className="ocr-comparison">
       <section aria-labelledby="ocr-original-title">
         <h3 id="ocr-original-title">Oryginał (dokładny podgląd do wysłania)</h3>
         <OriginalImage image={image} proposal={proposal} />
       </section>
       <section aria-labelledby="ocr-draft-title">
-        <h3 id="ocr-draft-title">Roboczy LaTeX i ręczna korekta</h3>
+        <div className="ocr-section-header">
+          <h3 id="ocr-draft-title">Roboczy LaTeX i ręczna korekta</h3>
+          <div className="ocr-draft-actions">
+            {dirty && <span className="ocr-dirty-badge">Ręczna korekta</span>}
+            {previousManualEdit !== null && (
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={restorePreviousManualEdit}>
+                <Undo2 size={14} aria-hidden="true" /> Przywróć poprzednią korektę
+              </button>
+            )}
+            {proposal && dirty && (
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={revertToRecognizedDraft}>
+                Cofnij do surowego OCR
+              </button>
+            )}
+            <button type="button" className="ocr-mini-btn" onClick={() => setShowLatexPreview((v) => !v)}>
+              {showLatexPreview ? <><EyeOff size={14} aria-hidden="true" /> Ukryj podgląd LaTeX</> : <><Eye size={14} aria-hidden="true" /> Pokaż podgląd LaTeX</>}
+            </button>
+          </div>
+        </div>
         {proposal && (
           <p>
             {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : "Wynik testowy"} · {proposal.origin.fixtureId} · {proposal.origin.adapterId === "ollama-local-loopback" ? "digest" : "korpus"} {proposal.origin.fixtureVersion}
@@ -641,6 +830,11 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         )}
         <textarea value={source} onChange={(event) => setSource(event.target.value)} aria-label="Roboczy LaTeX"
           spellCheck={false} readOnly={locked} maxLength={MAX_TRANSCRIPT_LENGTH} />
+        {showLatexPreview && (
+          <div className="ocr-latex-preview" aria-label="Podgląd wygenerowanego LaTeX">
+            <NotePreview source={source} />
+          </div>
+        )}
         {proposal && (proposal.uncertainties.length > 0 || illegibleBlocks.length > 0) && <div className="ocr-uncertainty">
           <strong>Oznaczenia nieczytelności i niepewności</strong>
           <ul>

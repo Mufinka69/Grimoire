@@ -541,3 +541,204 @@ fn actual_spend_migration_upgrades_v6_and_preserves_open_and_settled_ledger() {
     assert_eq!(running_cost, 20);
     assert_eq!(running_kind, "conservative");
 }
+
+#[test]
+fn cost_kind_migration_0008_classifies_incomplete_and_non_final_usage_conservatively() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..7].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+
+    let session = "11111111-1111-4111-8111-111111111111";
+    let conv = "22222222-2222-4222-8222-222222222222";
+    let consent = "33333333-3333-4333-8333-333333333333";
+    before
+        .execute(
+            "INSERT INTO ai_sessions (id, budget, debited, actual_spent, open_reserved)
+             VALUES (?1, 1000, 320, 320, 0)",
+            [session],
+        )
+        .unwrap();
+    before
+        .execute("INSERT INTO ai_conversations (id) VALUES (?1)", [conv])
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO ai_consents (id, conversation_id, session_id, target, authorized_sources,
+                 effective_sources, per_attempt, total, debited, actual_spent, open_reserved)
+             VALUES (?1, ?2, ?3, '{}', '[]', '[]', 200, 1000, 320, 320, 0)",
+            params![consent, conv, session],
+        )
+        .unwrap();
+
+    // Cases:
+    // 1. Complete + valid final usage -> confirmed (actual_cost = 40)
+    // 2. Complete + non-final usage (final=false) -> conservative (actual_cost = 50)
+    // 3. Complete + missing outputTokens (null) -> conservative (actual_cost = 60)
+    // 4. Limited + missing inputTokens (null) -> conservative (actual_cost = 70)
+    // 5. Complete + malformed non-JSON usage -> conservative (actual_cost = 30)
+    // 6. Complete + unpriced manifest (price_version: null) -> conservative (actual_cost = 25)
+    // 7. Cancelled before start (reserved=40, released=40, actual_cost=0) -> confirmed (0)
+    // 8. Cancelled after start with 0 reserve (reserved=0, released=0) -> conservative (0)
+    // 9. Failed with authoritative overrun (actual_cost=45 > reserved=20, final usage) -> confirmed (45)
+    type AttemptRow<'a> = (&'a str, &'a str, &'a str, i64, i64, i64, Option<&'a str>);
+    let cases: [AttemptRow<'_>; 9] = [
+        (
+            "a0000000-0000-4000-8000-000000000001",
+            "complete",
+            r#"{"price_version":"2026-12-12"}"#,
+            50,
+            10,
+            40,
+            Some(r#"{"inputTokens":120,"outputTokens":80,"imageUnits":null,"final":true}"#),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000002",
+            "complete",
+            r#"{"price_version":"2026-12-12"}"#,
+            50,
+            0,
+            50,
+            Some(r#"{"inputTokens":120,"outputTokens":80,"imageUnits":null,"final":false}"#),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000003",
+            "complete",
+            r#"{"price_version":"2026-12-12"}"#,
+            60,
+            0,
+            60,
+            Some(r#"{"inputTokens":120,"outputTokens":null,"imageUnits":null,"final":true}"#),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000004",
+            "limited",
+            r#"{"price_version":"2026-12-12"}"#,
+            70,
+            0,
+            70,
+            Some(r#"{"inputTokens":null,"outputTokens":80,"imageUnits":null,"final":true}"#),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000005",
+            "complete",
+            r#"{"price_version":"2026-12-12"}"#,
+            30,
+            0,
+            30,
+            Some("{broken-json"),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000006",
+            "complete",
+            r#"{"price_version":null}"#,
+            25,
+            0,
+            25,
+            Some(r#"{"inputTokens":10,"outputTokens":10,"imageUnits":null,"final":true}"#),
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000007",
+            "cancelled",
+            r#"{"price_version":"2026-12-12"}"#,
+            40,
+            40,
+            0,
+            None,
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000008",
+            "cancelled",
+            r#"{"price_version":"local-free"}"#,
+            0,
+            0,
+            0,
+            None,
+        ),
+        (
+            "a0000000-0000-4000-8000-000000000009",
+            "failed",
+            r#"{"price_version":"2026-12-12"}"#,
+            20,
+            0,
+            45,
+            Some(r#"{"inputTokens":200,"outputTokens":150,"imageUnits":null,"final":true}"#),
+        ),
+    ];
+
+    for (idx, (id, status, manifest, reserved, released, actual_cost, usage)) in
+        cases.iter().enumerate()
+    {
+        before
+            .execute(
+                "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                     authorization, reserved, released, actual_cost, status, usage, session_id, consent_id)
+                 VALUES (?1, ?2, ?3, ?4, 'manual', '{}', ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    conv,
+                    manifest,
+                    format!("{idx:064x}"),
+                    reserved,
+                    released,
+                    actual_cost,
+                    status,
+                    usage,
+                    session,
+                    consent
+                ],
+            )
+            .unwrap();
+    }
+    drop(before);
+
+    let profile = Profile::open(&root).unwrap();
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
+
+    let expected = [
+        ("a0000000-0000-4000-8000-000000000001", "confirmed"),
+        ("a0000000-0000-4000-8000-000000000002", "conservative"),
+        ("a0000000-0000-4000-8000-000000000003", "conservative"),
+        ("a0000000-0000-4000-8000-000000000004", "conservative"),
+        ("a0000000-0000-4000-8000-000000000005", "conservative"),
+        ("a0000000-0000-4000-8000-000000000006", "conservative"),
+        ("a0000000-0000-4000-8000-000000000007", "confirmed"),
+        ("a0000000-0000-4000-8000-000000000008", "conservative"),
+        ("a0000000-0000-4000-8000-000000000009", "confirmed"),
+    ];
+    for (id, want) in expected {
+        let got: String = writer
+            .query_row(
+                "SELECT cost_kind FROM ai_attempts WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, want, "wrong cost_kind for attempt {id}");
+    }
+
+    // Confirmed = 40 (case 1) + 0 (case 7) + 45 (case 9) = 85; conservative = 320 - 85 = 235.
+    for table in ["ai_sessions", "ai_consents"] {
+        let sql = format!("SELECT actual_spent, confirmed_spent, conservative_spent FROM {table}");
+        let (actual, confirmed, conservative): (i64, i64, i64) = writer
+            .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(actual, 320);
+        assert_eq!(confirmed, 85);
+        assert_eq!(conservative, 235);
+        assert_eq!(confirmed + conservative, actual);
+    }
+}

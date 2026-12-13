@@ -43,6 +43,7 @@
     "allow-ai-credential-set",
     "allow-ai-credential-remove",
     "allow-ai-ocr-catalog",
+    "allow-ai-ollama-status",
     "allow-ai-ocr-prepare",
     "allow-ai-ocr-estimate",
     "allow-ai-ollama-discover",

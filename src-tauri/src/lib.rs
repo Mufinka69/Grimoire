@@ -104,6 +104,7 @@ pub fn run() {
             ai::secrets_commands::ai_credential_set,
             ai::secrets_commands::ai_credential_remove,
             ai::ocr_commands::ai_ocr_catalog,
+            ai::ocr_commands::ai_ollama_status,
             ai::ocr_commands::ai_ocr_prepare,
             ai::ocr_commands::ai_ocr_estimate,
             ai::ocr_commands::ai_ollama_discover,

@@ -3,6 +3,7 @@ import type {
   NativeOcrPreparePort,
   OcrCostEstimate,
   OcrModelOption,
+  OllamaBridgeStatus,
   OllamaOcrManifest,
   OllamaOcrRunResult,
 } from "../contracts/ocr";
@@ -73,6 +74,7 @@ export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
       const rows = await invoke<RawCatalogEntry[]>("ai_ocr_catalog");
       return sortCatalog(rows.map(toOption));
     },
+    ollamaStatus: () => invoke<OllamaBridgeStatus>("ai_ollama_status"),
     async discoverOllama() {
       const rows = await invoke<RawCatalogEntry[]>("ai_ollama_discover");
       return rows.map(toOption);
