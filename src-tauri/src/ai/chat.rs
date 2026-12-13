@@ -504,7 +504,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         image: Image,
         output_cap: u32,
     ) -> Result<PreparedOcr, Failure> {
-        if output_cap == 0 || output_cap > 2_000 {
+        if output_cap == 0 || output_cap > 6_144 {
             return Err(Failure::InvalidInput);
         }
         let model = self.model(target)?;

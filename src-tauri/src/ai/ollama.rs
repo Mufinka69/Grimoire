@@ -37,6 +37,7 @@ pub const PROVIDER_ID: &str = "ollama";
 pub const RECIPIENT_ID: &str = "127.0.0.1";
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
+const LOCAL_OLLAMA_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_DISCOVERED_MODELS: usize = 64;
 pub(super) const MAX_TAGS_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_SHOW_BYTES: usize = 512 * 1024;
@@ -62,7 +63,10 @@ impl OllamaProvider {
         Self {
             models: default_local_models(),
             base_url: DEFAULT_BASE_URL.to_owned(),
-            timeouts: Timeouts::default(),
+            timeouts: Timeouts {
+                total: LOCAL_OLLAMA_TOTAL_TIMEOUT,
+                ..Timeouts::default()
+            },
         }
     }
 
@@ -75,7 +79,10 @@ impl OllamaProvider {
         Ok(Self {
             models,
             base_url,
-            timeouts: Timeouts::default(),
+            timeouts: Timeouts {
+                total: LOCAL_OLLAMA_TOTAL_TIMEOUT,
+                ..Timeouts::default()
+            },
         })
     }
 
@@ -204,14 +211,28 @@ impl OllamaProvider {
         }
 
         // Local streaming inference only; no tools exposed.
-        json!({
+        let is_ocr = matches!(request.input, Input::Transcribe { .. });
+        let mut options = json!({
+            "num_predict": request.output_cap,
+        });
+        if is_ocr {
+            // Vision + thinking models (e.g. Qwen3-VL) exceed Ollama's default 4096 context
+            // once image tokens (~1.3k) and thinking traces are combined; low non-zero
+            // temperature avoids greedy-decoding thinking loops.
+            options["num_ctx"] = json!(8_192);
+            options["temperature"] = json!(0.2);
+            options["top_p"] = json!(0.95);
+        }
+        let mut payload = json!({
             "model": request.model_id,
             "messages": messages,
             "stream": true,
-            "options": {
-                "num_predict": request.output_cap,
-            },
-        })
+            "options": options,
+        });
+        if is_ocr {
+            payload["format"] = json!("json");
+        }
+        payload
     }
 
     async fn run_request(
@@ -580,7 +601,7 @@ fn build_local_spec(
         model_version: verified_digest,
         execution: Execution::Local,
         input_window,
-        output_limit: 4_096,
+        output_limit: 6_144,
         image_limits: supports_vision.then(vision_limits),
         price_version: Some("local-free".into()),
         pricing: None,

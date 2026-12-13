@@ -48,7 +48,14 @@ pub(crate) struct LocalOllamaOcrState {
 
 impl Default for LocalOllamaOcrState {
     fn default() -> Self {
-        Self::with_base_url(ollama::DEFAULT_BASE_URL)
+        let base_url = std::env::var("MATHNOTES_OLLAMA_URL")
+            .ok()
+            .filter(|url| {
+                let chat_url = format!("{}/api/chat", url.trim_end_matches('/'));
+                super::http_stream::validate_endpoint(&chat_url, ollama::RECIPIENT_ID, true).is_ok()
+            })
+            .unwrap_or_else(|| ollama::DEFAULT_BASE_URL.to_owned());
+        Self::with_base_url(base_url)
     }
 }
 
@@ -1242,5 +1249,125 @@ mod tests {
         shutdown.store(true, Ordering::SeqCst);
         let _ = std::net::TcpStream::connect(addr);
         let _ = server.join();
+    }
+
+    #[test]
+    #[ignore = "requires an already-running isolated local Ollama instance with qwen3-vl:8b on 127.0.0.1:11434"]
+    fn live_isolated_qwen3_vl_ocr_pipeline_on_synthetic_samples() {
+        use std::time::Instant;
+
+        const SAMPLES: [(&str, &[u8]); 4] = [
+            (
+                "pl-01",
+                include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-01.png"),
+            ),
+            (
+                "pl-02",
+                include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-02.png"),
+            ),
+            (
+                "pl-03",
+                include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png"),
+            ),
+            (
+                "pl-04",
+                include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-04.png"),
+            ),
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = storage::Profile::open(&dir.path().join("profile")).unwrap();
+        let state = LocalOllamaOcrState::default();
+
+        let discovered = discover_ollama_into_state(&state).expect("discover isolated Ollama");
+        println!(
+            "DISCOVERED ({}): {:?}",
+            discovered.len(),
+            discovered
+                .iter()
+                .map(|m| (
+                    &m.model_id,
+                    &m.model_version,
+                    m.supports_vision,
+                    m.live_enabled
+                ))
+                .collect::<Vec<_>>()
+        );
+        let qwen = discovered
+            .iter()
+            .find(|m| m.model_id == "qwen3-vl:8b")
+            .expect("qwen3-vl:8b must be discovered as a verified local vision model");
+        assert!(qwen.supports_vision, "qwen3-vl:8b must report vision");
+        assert!(qwen.live_enabled, "qwen3-vl:8b must be live_enabled");
+        let digest = qwen.model_version.as_deref().expect("pinned 64-hex digest");
+        assert_eq!(digest.strip_prefix("sha256:").unwrap_or(digest).len(), 64);
+
+        let mut successes = 0usize;
+        for (sample_id, raw_bytes) in SAMPLES {
+            let t_prep = Instant::now();
+            let prepared = prepare_image_dto(PrepareOcrImageInput {
+                media_type: "image/png".into(),
+                data_base64: BASE64.encode(raw_bytes),
+                rotation: 0,
+                crop: None,
+            })
+            .expect("prepare sample PNG");
+            let prep_ms = t_prep.elapsed().as_millis();
+
+            let manifest = prepare_ollama_manifest_with_profile(
+                &state,
+                &profile,
+                PrepareOllamaOcrManifestInput {
+                    model_id: qwen.model_id.clone(),
+                    model_version: digest.to_owned(),
+                    media_type: prepared.media_type.into(),
+                    width: prepared.width,
+                    height: prepared.height,
+                    prepared_base64: prepared.preview_base64.clone(),
+                    output_cap: 6144,
+                },
+            )
+            .expect("prepare manifest");
+
+            let t_inf = Instant::now();
+            let run = run_ollama_ocr_dto(
+                &state,
+                RunOllamaOcrInput {
+                    attempt_id: manifest.attempt_id.clone(),
+                    manifest_hash: manifest.manifest_hash.clone(),
+                    confirmed_by_user: true,
+                },
+            )
+            .expect("run live local Ollama OCR");
+            let inf_ms = t_inf.elapsed().as_millis();
+
+            println!("\n=== SAMPLE {sample_id} ===");
+            println!(
+                "prep_ms={prep_ms} inf_ms={inf_ms} status={} failure={:?} blocks={} uncertainties={}",
+                run.status,
+                run.failure,
+                run.blocks.len(),
+                run.uncertainties.len()
+            );
+            if let Some(latex) = &run.latex {
+                successes += 1;
+                println!("--- LATEX ---\n{latex}");
+                for (i, b) in run.blocks.iter().enumerate() {
+                    println!("  block[{i}] ({}): {:?}", b.kind, b.content);
+                }
+                for (i, u) in run.uncertainties.iter().enumerate() {
+                    println!("  uncertainty[{i}]: {:?} bounds={:?}", u.label, u.bounds);
+                }
+                let edited = format!("{latex}\n% Ręczna korekta {sample_id}");
+                let tex = crate::latex::standalone(&edited);
+                assert!(tex.contains("\\documentclass"));
+                assert!(tex.contains(&format!("Ręczna korekta {sample_id}")));
+                println!("  .tex export bytes={}", tex.len());
+            }
+        }
+        assert!(
+            successes > 0,
+            "at least one sample should produce a parsed OcrDraft"
+        );
     }
 }

@@ -40,7 +40,7 @@ impl Default for Timeouts {
 
 pub(super) const OCR_JSON_FORMAT_INSTRUCTION: &str = r#"Zwróć wyłącznie poprawny obiekt JSON (bez dodatkowego komentarza) o strukturze:
 {"blocks":[{"kind":"text"|"math"|"illegible","content":"..."}],"uncertainties":[{"label":"...","blockIndex":0,"bounds":{"x":0,"y":0,"width":10,"height":10}}]}.
-Pole blockIndex i bounds mogą być pominięte lub null, jeśli nie dotyczą konkretnego bloku lub prostokąta. Zachowaj dokładnie oryginalną notację, polskie znaki oraz błędy matematyczne autora bez samowolnego poprawiania."#;
+Pole blockIndex i bounds mogą być pominięte lub null, jeśli nie dotyczą konkretnego bloku lub prostokąta. W blokach math zapisuj wzory w czystym LaTeX (np. \lim, \frac, \to, \infty, \begin{pmatrix}, \begin{aligned}) zamiast znaków Unicode. Zachowaj dokładnie oryginalną notację, polskie znaki oraz błędy matematyczne autora bez samowolnego poprawiania."#;
 
 pub(super) struct SseEvent {
     pub event: Option<String>,

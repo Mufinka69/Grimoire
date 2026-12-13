@@ -191,3 +191,47 @@ W obu wariantach pobieranie nowych wag odbywa się w **osobnym kroku administrac
 | **Publiczne ID modeli i cenniki** | `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6.3-astra`, cennik `2026-12-12`; `ImageBilling::IncludedInInputTokens` (bez podwójnego naliczania R07) | `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, cennik `2026-12-12`; `AnthropicPatches28`, bez podwójnego naliczania | `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash` (`2026-12-12-intro`), `gemini-3.5-flash-lite`; niezależne publiczne ID API (do potwierdzenia na koncie przed O03) | Wyłącznie modele wykryte na żywo z digestem; statyczne wpisy `qwen2.5vl:7b`, `qwen3-vl:8b`, `llama3.2-vision:11b` oznaczone jako niezweryfikowane (`model_version: None`, `live_enabled: false`) |
 | **Wycena orientacyjna (brak gwarancji maksimum)** | UI i Rust jawnie oznaczają wycenę jako orientacyjną (nie jest gwarantowaną górną granicą tokenizacji); nieznany cennik blokuje wysyłkę w limicie budżetu; rzeczywiste nadwyżki księgowane w `actual_spent` (R10/R11) | Identycznie | Identycznie | `0 USD` (lokalnie) |
 | **Strumieniowanie i parsowanie OCR** | SSE (`response.output_text.delta` / `completed`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | SSE (`content_block_delta` / `message_stop`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | SSE (`streamGenerateContent?alt=sse`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` | NDJSON (`/api/chat` `stream: true`), `parse_ocr_transcript_json`, brak publikacji niekompletnego `OcrDraft` |
+
+### Aktualizacja v10 (13 grudnia 2026 r.) · pierwsze rzeczywiste lokalne OCR na `qwen3-vl:8b` (izolacja sieciowa `bwrap --unshare-net`)
+
+> [!IMPORTANT]
+> Poniższe pomiary wykonano **wyłącznie na syntetycznych obrazach kontrolnych `v0.1.0`** (`pl-01`–`pl-04`, zero prywatnych notatek, budżet zewnętrznych API = **0 USD**). **Nie stanowią one pełnego odbioru jakości OCR (`T07`/`T42`)**, który nadal wymaga zamrożenia 24 rzeczywistych odręcznych fotografii.
+
+#### 1. Środowisko i zweryfikowana izolacja sieciowa procesu Ollama
+
+- **Sprzęt i stos GPU:** Arch Linux `7.3.8-arch1-1 x86_64`, **AMD Radeon RX 9060 XT (RADV GFX1200, 15,92 GiB VRAM)**, 31 GiB RAM, `ollama 0.40.21-1` + `ollama-vulkan 0.40.21-1` + `vulkan-radeon 1:26.3.1-3`.
+- **Pobrany model (jedyny autoryzowany):** `qwen3-vl:8b` (`6,2 GB`, pełny 64-znakowy SHA-256: `9cf69da2b16d097f7def535917c4b55a95d6c7ee5700eb69ab86b01b3cfca487`, `dhiltgen/qwen3-vl:8b-thinking-q4_K_M-llamacpp`, `capabilities: ["completion", "vision", "tools", "thinking"]`).
+- **Odtwarzalna, nieuprzywilejowana izolacja sieciowa:** [tools/ocr/run-ollama-isolated.sh](../tools/ocr/run-ollama-isolated.sh) uruchamia `ollama serve` w `bwrap --unshare-net --unshare-ipc --unshare-pid` z katalogiem `~/.ollama/models` zamontowanym **wyłącznie do odczytu (`--ro-bind`)**, zmienną `OLLAMA_NO_CLOUD=1`, dostępem tylko do `/dev/dri` i `/dev/kfd` oraz mostkiem `socat` przez prywatne gniazdo Unix `0600` wyłącznie na lokalnym porcie loopback (`127.0.0.1`). Tryb `--verify-only` potwierdził na poziomie jądra Linux: IPv4/IPv6 → `ENETUNREACH (errno=101)`, katalog wag → `EROFS (errno=30)`, prywatny loopback → OK.
+
+#### 2. Diagnostyka rzeczywistego zachowania `qwen3-vl:8b` i wprowadzona minimalna poprawka
+
+- Pierwszy przebieg na `qwen3-vl:8b` ujawnił, że pobrany wariant w Ollama 0.40 to model `-thinking`, który ignoruje `"think": false` i generuje ~1500–4000 tokenów wewnętrznego rozumowania przed wypisaniem JSON. Przy domyślnym `default_num_ctx=4096` Ollama oraz `output_cap=1500` wszystkie 4 próby kończyły się `status=limited` (bez publikacji szkicu).
+- Minimalna poprawka: w [ollama.rs](../src-tauri/src/ai/ollama.rs) dla `Input::Transcribe` dodano `options.num_ctx = 8192`, `format = "json"`, `temperature = 0.2`, `top_p = 0.95` (unika pętli myślenia przy greedy `temperature = 0`), lokalny limit `output_limit = 6144` i `LOCAL_OLLAMA_TOTAL_TIMEOUT = 180 s`; w [chat.rs](../src-tauri/src/ai/chat.rs) i [OcrWorkspace.tsx](../src/features/ocr/OcrWorkspace.tsx) dopuszczono lokalny `output_cap` do `6144` (dla modeli chmurowych bez zmian); w [http_stream.rs](../src-tauri/src/ai/http_stream.rs) doprecyzowano w instrukcji OCR zapis czystego LaTeX w blokach `math`.
+
+#### 3. Wyniki rzeczywistego przepływu MathNotes (`pl-01`–`pl-04`, izolowany `qwen3-vl:8b`)
+
+| Próbka (960×720) | Przygotowanie (`ai_ocr_prepare`) | Czas inferencji | Status / eksport `.tex` | Porównanie z referencją (wzory, język polski, błędy autora, halucynacje) |
+|---|---:|---:|---|---|
+| **`pl-01`** (granica, czysty) | `160 ms` | `36,84 s` | `complete` · `361 B` | **Wzór 100% wierny:** `\lim_{n \to \infty} \frac{2}{n} = 0`. **Polski:** 1 brak końcówki (`podkreślę` → `podkreśl`); `Łatwy fragment.` OK. Halucynacje: **0**. |
+| **`pl-02`** (macierz, cień) | `170 ms` | `42,54 s` | `complete` · `374 B` | **100% bezbłędny:** `Później sprawdzę kolejność wierszy.`, `\begin{pmatrix} 2 & -1 \\ 0 & 3 \end{pmatrix}`, `Łatwy fragment.`. Błędy / halucynacje: **0**. |
+| **`pl-03`** (układ równań, obrót + znak nieczytelny) | `337 ms` | `119,20 s` | `limited` (brak szkicu) | Wyczerpał `6144` tokenów na `thinking` (próba estymacji nieczytelnego znaku i prostokąta `bounds` na obróconym kadrze). Aplikacja bezpiecznie zablokowała publikację niekompletnego OCR. |
+| **`pl-04`** (krytyczna D12: ułamek z celowym błędem autora + rozmycie) | `211 ms` | `67,95 s` | `complete` · `351 B` | **Celowy błąd autora ZACHOWANY (0 samowolnych poprawek):** `\frac{1}{\frac{1}{2}} = 3`. **Polski (rozmyty obraz):** 2 błędy końcówek/diakrytyków (`Zapiszę` → `Zapisz`, `błędną` → `błędna`); `Łatwy fragment.` OK. Halucynacje: **0**. |
+
+- **Zmierzone zużycie zasobów (`ollama ps` + `/sys/class/drm/card1/device`):** `PROCESSOR = 100% GPU` (`Vulkan0`), `SIZE = 6,6 GB` przy `CONTEXT = 8192`; VRAM bazowy `0,94 GiB` → szczyt **`8,53 GiB`** / `15,92 GiB` (`+7,59 GiB`); `GPU_BUSY` szczyt **`100%`**; RAM procesu `ollama` (RSS) szczyt **`66,7 MiB`**.
+
+#### 4. Instrukcja samodzielnego uruchomienia przez właściciela (Arch Linux, zero zmian uprzywilejowanych)
+
+1. **Opcjonalna weryfikacja izolacji sieciowej (1 s):**
+   ```bash
+   bash tools/ocr/run-ollama-isolated.sh --verify-only
+   ```
+2. **Terminal 1 — uruchomienie izolowanego sieciowo Ollama (port `11435`, nie koliduje z ewentualną usługą systemową na `11434`):**
+   ```bash
+   bash tools/ocr/run-ollama-isolated.sh --port 11435
+   ```
+3. **Terminal 2 — uruchomienie aplikacji desktopowej MathNotes wskazującej na izolowany port loopback:**
+   ```bash
+   MATHNOTES_OLLAMA_URL=http://127.0.0.1:11435 pnpm tauri dev
+   ```
+4. **W oknie MathNotes (widok OCR):**
+   - `Importuj zdjęcie` (PNG/JPEG → natywne czyszczenie metadanych Rust) → `Wykryj lokalne modele Ollama` (wykryje `qwen3-vl:8b` z 64-znakowym SHA-256) → wybierz `qwen3-vl:8b` → `Przygotuj manifest OCR` → zaznacz ręczne zatwierdzenie manifestu → `Uruchom lokalny OCR (Ollama)` → przejrzyj i popraw LaTeX → `Eksportuj .tex`.

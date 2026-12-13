@@ -26,6 +26,7 @@ import {
 import "./ocr.css";
 
 const MAX_TRANSCRIPT_LENGTH = 256 * 1024;
+const LOCAL_OLLAMA_OCR_OUTPUT_CAP = 6144;
 
 interface OcrWorkspaceProps {
   onClose(): void;
@@ -171,7 +172,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       width: image.source.width,
       height: image.source.height,
       preparedBase64: image.preparedBase64,
-      outputCap: DEFAULT_OCR_OUTPUT_CAP,
+      outputCap: selectedModel.providerId === "ollama" ? LOCAL_OLLAMA_OCR_OUTPUT_CAP : DEFAULT_OCR_OUTPUT_CAP,
     }).then((result) => {
       if (!cancelled) setNativeEstimate(result);
     }).catch(() => {
@@ -353,7 +354,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         width: image.source.width,
         height: image.source.height,
         preparedBase64: image.preparedBase64,
-        outputCap: DEFAULT_OCR_OUTPUT_CAP,
+        outputCap: LOCAL_OLLAMA_OCR_OUTPUT_CAP,
       }),
       (manifest) => {
         setLocalManifest(manifest);
