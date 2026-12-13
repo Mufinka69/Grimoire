@@ -580,6 +580,10 @@ pub(crate) struct OllamaOcrRunDto {
     pub failure_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_latex: Option<String>,
+    #[serde(default)]
+    pub normalization_notes: Vec<String>,
     #[serde(default)]
     pub blocks: Vec<OllamaOcrBlockDto>,
     #[serde(default)]
@@ -921,13 +925,17 @@ pub(crate) fn run_ollama_ocr_dto(
                 })
                 .collect();
             let origin = draft.origin();
+            let raw_latex = draft.render_latex();
+            let normalized = draft.render_normalized_latex();
             return Ok(OllamaOcrRunDto {
                 attempt_id: outcome.attempt.id.to_string(),
                 status,
                 duration_ms,
                 failure: None,
                 failure_message: None,
-                latex: Some(draft.render_latex()),
+                latex: Some(normalized.latex),
+                raw_latex: Some(raw_latex),
+                normalization_notes: normalized.applied_rules,
                 blocks,
                 uncertainties,
                 origin: Some(OllamaOcrOriginDto {
@@ -950,6 +958,8 @@ pub(crate) fn run_ollama_ocr_dto(
             failure: outcome.attempt.failure,
             failure_message,
             latex: None,
+            raw_latex: None,
+            normalization_notes: Vec::new(),
             blocks: Vec::new(),
             uncertainties: Vec::new(),
             origin: None,
@@ -1697,6 +1707,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(value, 42);
+    }
+
+    #[test]
+    fn v10_2_native_prepared_fixture_hashes_are_deterministic() {
+        let p3 = Image::prepare_from_untrusted(
+            ImageMediaType::Png,
+            include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png"),
+        )
+        .unwrap();
+        let p4 = Image::prepare_from_untrusted(
+            ImageMediaType::Png,
+            include_bytes!("../../../tests/fixtures/ocr/v0.1.0/images/pl-04.png"),
+        )
+        .unwrap();
+        assert_eq!(
+            p3.sha256(),
+            "34e581a29e16d2a8f739ba5c3ea32c7fa2060b187e9c358c2c9b0a568468ea98"
+        );
+        assert_eq!(
+            p4.sha256(),
+            "01b95d6ef47ffad12d82c8de2658e7f5a863c402881485c5ae9aadd80f67f309"
+        );
+        assert_eq!(p3.dimensions(), (960, 720));
+        assert_eq!(p4.dimensions(), (960, 720));
     }
 
     #[test]

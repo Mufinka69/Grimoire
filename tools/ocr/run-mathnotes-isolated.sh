@@ -30,6 +30,10 @@ CHECK_ONLY=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --port)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Brak wartości dla opcji --port" >&2
+        exit 2
+      fi
       PORT="$2"
       shift 2
       ;;
@@ -42,11 +46,19 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --binary)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Brak ścieżki dla opcji --binary" >&2
+        exit 2
+      fi
       MODE="binary"
       BINARY_PATH="$2"
       shift 2
       ;;
     --check-binary)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Brak ścieżki dla opcji --check-binary" >&2
+        exit 2
+      fi
       CHECK_ONLY="$2"
       shift 2
       ;;
@@ -81,12 +93,16 @@ if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
 data = bin_path.read_bytes()
 is_elf = data.startswith(b"\x7fELF")
 
+if not is_elf:
+    print("plik nie jest natywnym binarium ELF (odrzucono skrypt lub nieznany format)")
+    sys.exit(1)
+
 if b"MATHNOTES_FRONTEND_KIND=probe;" in data:
     print("binarium zawiera testowy frontend sondy (Odbiór IPC i CSP / PDF probe), a nie aplikację MathNotes")
     sys.exit(1)
 
-if is_elf and expected_marker not in data:
-    print("binarium pochodzi ze starszej wersji lub sondy testowej (brak aktualnego znacznika MathNotes v10.1 / schema v9)")
+if expected_marker not in data:
+    print("binarium pochodzi ze starszej wersji lub sondy testowej (brak aktualnego znacznika MathNotes / schema v9)")
     sys.exit(1)
 
 if check_freshness:
@@ -176,12 +192,14 @@ preferred = sys.argv[1]
 if preferred:
     p = int(preferred)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", p))
     print(p)
 else:
     for candidate in (11435, 0):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("127.0.0.1", candidate))
                 print(s.getsockname()[1])
                 sys.exit(0)
@@ -199,9 +217,14 @@ TOKEN_FILE="$SESSION_DIR/bridge.token"
 READY_FILE="$SESSION_DIR/bridge.ready"
 OLLAMA_LOG="$SESSION_DIR/ollama-isolated.log"
 OLLAMA_PID=""
+APP_PID=""
 
 cleanup() {
   local rc=$?
+  if [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2>/dev/null; then
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+  fi
   if [ -n "$OLLAMA_PID" ] && kill -0 "$OLLAMA_PID" 2>/dev/null; then
     kill "$OLLAMA_PID" 2>/dev/null || true
     wait "$OLLAMA_PID" 2>/dev/null || true
@@ -245,8 +268,12 @@ echo "[MathNotes] Izolowany mostek gotowy: ${MATHNOTES_OLLAMA_URL} (wymagane wza
 
 if [ -n "$SELECTED_EXEC" ]; then
   echo "[MathNotes] Uruchamianie zweryfikowanego pliku wykonywalnego: $SELECTED_EXEC" >&2
-  "$SELECTED_EXEC"
+  "$SELECTED_EXEC" &
+  APP_PID=$!
+  wait "$APP_PID"
 else
   cd "$REPO_ROOT"
-  pnpm tauri dev
+  pnpm tauri dev &
+  APP_PID=$!
+  wait "$APP_PID"
 fi

@@ -97,28 +97,22 @@ def run(binary: Path, screenshots: Path, profile: Path, ollama_url: str, token_f
         sp.run(["xdotool", "windowfocus", win], check=True)
         pause(0.2)
 
-        # 1. Open OCR workspace and verify configured isolated bridge badge.
+        # 1. Open OCR workspace and verify isolated bridge auto-verification & model discovery.
         click("Zdjęcie notatki", "button")
-        wait_text("Skonfigurowano izolowany mostek Ollama", timeout=15)
-        print("OK GUI: otwarto widok OCR i potwierdzono konfigurację izolowanego mostka", flush=True)
+        wait_text("Zweryfikowany izolowany mostek Ollama", timeout=15)
+        print("OK GUI: otwarto widok OCR i automatycznie zweryfikowano mostek HMAC", flush=True)
 
         # 2. Load synthetic sample PNG (pl-03.png via 'Wczytaj próbkę').
         click("Wczytaj próbkę", "button")
         wait_text("Wczytano i przygotowano zdjęcie bez metadanych.", timeout=15)
         print("OK GUI: wczytano i przygotowano próbkę syntetyczną natywnie (R13)", flush=True)
 
-        # 3. Discover live isolated Ollama models -> HMAC verified + auto-selects qwen3-vl:8b-instruct.
-        click("Wykryj lokalne modele Ollama", "button")
-        wait_text("Zweryfikowany izolowany mostek Ollama", timeout=15)
+        # 3. Verify qwen3-vl:8b-instruct selected and immutable OCR manifest sealed automatically (without extra click).
         wait_text("qwen3-vl:8b-instruct", timeout=15)
-        print("OK GUI: wykryto modele Ollama przez zweryfikowany mostek HMAC (qwen3-vl:8b-instruct)", flush=True)
+        wait_text("Jawnie zatwierdzam manifest", timeout=15)
+        print("OK GUI: automatycznie przygotowano niezmienny manifest OCR dla qwen3-vl:8b-instruct", flush=True)
 
-        # 4. Prepare immutable OCR manifest.
-        click("Przygotuj manifest OCR", "button")
-        wait_text("Zatwierdź ręcznie przed inferencją.", timeout=15)
-        print("OK GUI: przygotowano niezmienny manifest OCR", flush=True)
-
-        # 5. Explicitly approve the manifest and run real local Ollama OCR!
+        # 4. Explicitly approve the manifest and run real local Ollama OCR!
         click_checkbox("Jawnie zatwierdzam manifest")
         click("Uruchom lokalny OCR (Ollama)", "button")
 
@@ -161,8 +155,7 @@ def run(binary: Path, screenshots: Path, profile: Path, ollama_url: str, token_f
         focus("Roboczy LaTeX")
         key("ctrl+a")
         paste(extra_edit)
-        click("Przygotuj manifest OCR", "button")
-        wait_text("Zatwierdź ręcznie przed inferencją.", timeout=15)
+        wait_text("Jawnie zatwierdzam manifest", timeout=15)
         click_checkbox("Jawnie zatwierdzam manifest")
         click("Uruchom lokalny OCR (Ollama)", "button")
         # Immediately click cancel while processing

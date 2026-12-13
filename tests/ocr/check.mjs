@@ -56,6 +56,7 @@ async function click(label) {
 
 const source = "document.querySelector('textarea').value";
 try {
+  await send("browsingContext.setViewport", { context, viewport: { width: 1280, height: 900 } });
   await send("browsingContext.navigate", { context, url: `${url}/tests/ocr/`, wait: "complete" });
   await click("Wczytaj próbkę");
   await waitFor("document.querySelector('canvas')?.width === 960");
@@ -96,14 +97,72 @@ try {
   await waitFor("ocrScenario.exportInput() !== undefined");
   assert.equal(await evaluate("ocrScenario.exportInput().source"), edited);
 
-  // T30 preparation controls: rotation, crop, SHA-256 change, model catalog, text-only rejection & remote approval gate.
+  // T30 preparation controls: rotation, mouse crop, zoom/pan, Zaawansowane, LaTeX validation, model catalog & approval gate.
   const beforeCaption = await evaluate("document.querySelector('figcaption').textContent");
+  assert.equal(await evaluate("document.querySelector('.ocr-advanced').open"), false);
   await click("Obróć +90°");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('obrót 90°')");
   const rotatedCaption = await evaluate("document.querySelector('figcaption').textContent");
   assert.notEqual(rotatedCaption, beforeCaption);
   await click("Resetuj kadr");
   await waitFor("!document.querySelector('figcaption')?.textContent.includes('obrót 90°')");
+
+  // v10.2 UX: zoom controls, graphical mouse crop, Zaawansowane toggle, and live LaTeX validation distinction.
+  await evaluate(`document.querySelector('button[aria-label="Przybliż podgląd zdjęcia"]').click()`);
+  await waitFor("document.querySelector('.ocr-zoom-readout')?.textContent.trim() === '125%'");
+  await evaluate(`document.querySelector('button[aria-label="Dopasuj widok zdjęcia"]').click()`);
+  await waitFor("document.querySelector('.ocr-zoom-readout')?.textContent.trim() === '100%'");
+
+  await click("Kadruj myszą");
+  await waitFor("Boolean(document.querySelector('.ocr-crop-hint'))");
+  const cropRect = await evaluate(`(() => {
+    const vp = document.querySelector('.ocr-viewport');
+    vp.scrollIntoView({ block: 'center' });
+    const r = vp.getBoundingClientRect();
+    return JSON.stringify({
+      x1: Math.round(r.left + r.width * 0.2),
+      y1: Math.round(r.top + r.height * 0.2),
+      x2: Math.round(r.left + r.width * 0.7),
+      y2: Math.round(r.top + r.height * 0.7),
+    });
+  })()`);
+  const { x1, y1, x2, y2 } = JSON.parse(cropRect);
+  await send("input.performActions", {
+    context,
+    actions: [{
+      type: "pointer",
+      id: "mouse",
+      parameters: { pointerType: "mouse" },
+      actions: [
+        { type: "pointerMove", x: x1, y: y1 },
+        { type: "pointerDown", button: 0 },
+        { type: "pointerMove", x: x2, y: y2, duration: 50 },
+        { type: "pointerUp", button: 0 },
+      ],
+    }],
+  });
+  await waitFor("Boolean(document.querySelector('.ocr-crop-confirm'))");
+  await click("Zastosuj zaznaczony kadr");
+  await waitFor("document.querySelector('figcaption')?.textContent.includes('kadr ')");
+  await click("Resetuj kadr");
+  await waitFor("!document.querySelector('figcaption')?.textContent.includes('kadr ')");
+
+  // Live LaTeX validation: valid KaTeX vs valid LaTeX unsupported by KaTeX (tabular) vs syntax error (tabular + $$).
+  const setEditorValue = (val) => evaluate(`(() => {
+    const ta = document.querySelector('textarea[aria-label="Roboczy LaTeX"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, ${JSON.stringify(val)});
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await setEditorValue("\\[\\begin{array}{|c|c|}\\hline \\text{Przedział} & x < 0 \\\\\\hline\\end{array}\\]");
+  await waitFor("Boolean(document.querySelector('.ocr-validation-valid'))");
+  await setEditorValue("\\begin{tabular}{|c|c|}\\hline Przedział & $x < 0$ \\\\\\hline\\end{tabular}");
+  await waitFor("Boolean(document.querySelector('.ocr-validation-unsupported'))");
+  assert.match(await evaluate("document.querySelector('.ocr-validation-panel').textContent"), /Nieobsługiwane przez KaTeX/);
+  await setEditorValue("\\begin{tabular}{|c|c|}\\hline Przedział & $$x < 0$$ \\\\\\hline\\end{tabular}");
+  await waitFor("Boolean(document.querySelector('.ocr-validation-invalid'))");
+  assert.match(await evaluate("document.querySelector('.ocr-validation-panel').textContent"), /Błąd składni LaTeX/);
+  await setEditorValue(edited);
 
   // Switch to text-only model -> pre-send rejection.
   await evaluate(`(() => {

@@ -531,6 +531,9 @@ h3 { margin: 0; font-size: .9rem; }
 .preview-paper .preview-more { display: block; margin-top: 12px; }
 .formula-display { display: block; overflow: auto hidden; }
 .formula-error { background: #fceee7; color: #822e22; padding: 2px 4px; border-radius: 4px; }
+.formula-error[data-category="unsupported"] { background: #fbf4e6; color: #6c4712; border: 1px solid #d5ab66; }
+.formula-unsupported-env { display: grid; gap: 4px; margin: 6px 0; padding: 8px 10px; }
+.formula-unsupported-env code { font-size: .82rem; white-space: pre-wrap; }
 .formula-diagnostic { margin-inline: 5px; font: .78rem/1.5 system-ui, sans-serif; white-space: normal; }
 .document-sheet .composition-status { font-size: .79rem; }
 .latex-composition { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }

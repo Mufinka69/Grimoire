@@ -60,6 +60,8 @@ export interface OcrCostEstimate {
 
 export interface OcrProposal {
   readonly latex: string;
+  readonly rawLatex?: string;
+  readonly normalizationNotes?: readonly string[];
   readonly blocks?: readonly OcrBlock[];
   readonly uncertainties: readonly OcrUncertainty[];
   readonly origin: {
@@ -115,6 +117,8 @@ export interface OllamaOcrRunResult {
   readonly failure?: string;
   readonly failureMessage?: string;
   readonly latex?: string;
+  readonly rawLatex?: string;
+  readonly normalizationNotes?: readonly string[];
   readonly blocks: readonly OcrBlock[];
   readonly uncertainties: readonly OcrUncertainty[];
   readonly origin?: {

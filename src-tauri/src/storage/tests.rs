@@ -891,35 +891,252 @@ fn migration_0009_upgrades_existing_v10_schema_8_db_preserves_notes_and_reclassi
     assert_eq!(backups.len(), 1);
 }
 
+/// Verbatim historical `0008_ai_cost_kind.sql` shipped in superseded commit `4dc9697`,
+/// used solely to prove real schema-8 -> schema-9 upgrade compatibility without
+/// modifying any committed migration file.
+const HISTORICAL_4DC9697_MIGRATION_0008: &str = "\
+-- Distinguish provider-confirmed actual costs from conservatively retained
+-- reservations on failed, interrupted, or post-start cancelled attempts (v10/v10.1).
+ALTER TABLE ai_attempts ADD COLUMN cost_kind TEXT CHECK (cost_kind IS NULL OR cost_kind IN ('confirmed', 'conservative'));
+
+ALTER TABLE ai_sessions ADD COLUMN confirmed_spent INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_spent >= 0);
+ALTER TABLE ai_sessions ADD COLUMN conservative_spent INTEGER NOT NULL DEFAULT 0 CHECK (conservative_spent >= 0);
+
+ALTER TABLE ai_consents ADD COLUMN confirmed_spent INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_spent >= 0);
+ALTER TABLE ai_consents ADD COLUMN conservative_spent INTEGER NOT NULL DEFAULT 0 CHECK (conservative_spent >= 0);
+
+-- Classify historical attempts fail-closed: only treat usage-based settlements
+-- as 'confirmed' when the stored usage JSON is a valid object carrying an
+-- authoritative final report (`final == true`) with non-negative integer
+-- `inputTokens` and `outputTokens` (matching `Provider::settle_usage`), or
+-- when a paid reservation was fully refunded before HTTP dispatch.
+UPDATE ai_attempts
+SET cost_kind = CASE
+    WHEN status IN ('complete', 'limited')
+         AND usage IS NOT NULL
+         AND json_valid(usage) = 1
+         AND json_type(usage) = 'object'
+         AND json_type(usage, '$.final') = 'true'
+         AND json_type(usage, '$.inputTokens') = 'integer'
+         AND json_extract(usage, '$.inputTokens') >= 0
+         AND json_type(usage, '$.outputTokens') = 'integer'
+         AND json_extract(usage, '$.outputTokens') >= 0
+         AND (
+             NOT (json_valid(manifest) = 1 AND json_type(manifest) = 'object')
+             OR COALESCE(json_type(manifest, '$.price_version'), '') != 'null'
+         )
+         THEN 'confirmed'
+    WHEN actual_cost IS NOT NULL
+         AND actual_cost > reserved
+         AND usage IS NOT NULL
+         AND json_valid(usage) = 1
+         AND json_type(usage) = 'object'
+         AND json_type(usage, '$.final') = 'true'
+         AND json_type(usage, '$.inputTokens') = 'integer'
+         AND json_extract(usage, '$.inputTokens') >= 0
+         AND json_type(usage, '$.outputTokens') = 'integer'
+         AND json_extract(usage, '$.outputTokens') >= 0
+         THEN 'confirmed'
+    WHEN status = 'cancelled' AND reserved > 0 AND released = reserved THEN 'confirmed'
+    ELSE 'conservative'
+END
+WHERE status != 'running';
+
+UPDATE ai_sessions
+SET confirmed_spent = MIN(
+        actual_spent,
+        COALESCE(
+            (SELECT SUM(COALESCE(actual_cost, 0)) FROM ai_attempts
+             WHERE ai_attempts.session_id = ai_sessions.id AND ai_attempts.cost_kind = 'confirmed'),
+            0
+        )
+    );
+
+UPDATE ai_sessions
+SET conservative_spent = MAX(0, actual_spent - confirmed_spent);
+
+UPDATE ai_consents
+SET confirmed_spent = MIN(
+        actual_spent,
+        COALESCE(
+            (SELECT SUM(COALESCE(actual_cost, 0)) FROM ai_attempts
+             WHERE ai_attempts.consent_id = ai_consents.id AND ai_attempts.cost_kind = 'confirmed'),
+            0
+        )
+    );
+
+UPDATE ai_consents
+SET conservative_spent = MAX(0, actual_spent - confirmed_spent);
+";
+
 #[test]
 fn migration_0009_accepts_superseded_4dc9697_v8_checksum_and_rejects_tampered_checksum() {
-    // 1. Database created on superseded commit 4dc9697 upgrades 8 -> 9 cleanly.
+    // Verify the embedded historical SQL matches commit 4dc9697 byte-for-byte.
+    let real_4dc9697_checksum = migration_checksum(HISTORICAL_4DC9697_MIGRATION_0008);
+    assert_eq!(
+        real_4dc9697_checksum,
+        SUPERSEDED_V10_1_MIGRATION_0008_CHECKSUM
+    );
+
+    // 1. Database created with the ACTUAL historical 4dc9697 migration 0008 upgrades 8 -> 9 cleanly.
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("profile-4dc9697");
     create_private_dir(&root).unwrap();
     create_private_dir(&root.join("objects")).unwrap();
     let before = Connection::open(root.join("profile.sqlite3")).unwrap();
-    for (index, migration) in MIGRATIONS[..8].iter().enumerate() {
+    for (index, migration) in MIGRATIONS[..7].iter().enumerate() {
         let version = (index + 1) as i64;
         before.execute_batch(migration).unwrap();
-        let checksum = if version == 8 {
-            SUPERSEDED_V10_1_MIGRATION_0008_CHECKSUM.to_owned()
-        } else {
-            migration_checksum(migration)
-        };
         before
             .execute(
                 "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
-                params![version, checksum],
+                params![version, migration_checksum(migration)],
             )
             .unwrap();
         before.pragma_update(None, "user_version", version).unwrap();
     }
+
+    // Seed realistic user data + AI ledger entries prior to applying historical 4dc9697 migration 0008.
+    before
+        .execute(
+            "INSERT INTO folders (id, name) VALUES ('f4dc9697-0000-4000-8000-000000000001', 'Tablice')",
+            [],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO notes (id, title, folder_id) VALUES ('n4dc9697-0000-4000-8000-000000000001', 'Notatka z 4dc9697', 'f4dc9697-0000-4000-8000-000000000001')",
+            [],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO note_working_copies (note_id, latex, generation) VALUES ('n4dc9697-0000-4000-8000-000000000001', 'Zachowana z commitu 4dc9697.', 2)",
+            [],
+        )
+        .unwrap();
+    let session = "51111111-1111-4111-8111-111111111111";
+    let consent = "52222222-2222-4222-8222-222222222222";
+    let conv = "53333333-3333-4333-8333-333333333333";
+    before
+        .execute(
+            "INSERT INTO ai_sessions (id, budget, debited, actual_spent, open_reserved)
+             VALUES (?1, 500, 125, 125, 0)",
+            [session],
+        )
+        .unwrap();
+    before
+        .execute("INSERT INTO ai_conversations (id) VALUES (?1)", [conv])
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO ai_consents (id, conversation_id, session_id, target, authorized_sources,
+                 effective_sources, per_attempt, total, debited, actual_spent, open_reserved)
+             VALUES (?1, ?2, ?3, '{}', '[]', '[]', 200, 500, 125, 125, 0)",
+            params![consent, conv, session],
+        )
+        .unwrap();
+    // Valid final usage (45) -> confirmed
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, actual_cost, status, usage, session_id, consent_id)
+             VALUES ('c0000000-0000-4000-8000-000000000001', ?1, '{\"price_version\":\"2026-12-12\"}',
+                 ?2, 'manual', '{}', 50, 5, 45, 'complete',
+                 '{\"inputTokens\":100,\"outputTokens\":50,\"final\":true}', ?3, ?4)",
+            params![conv, "a".repeat(64), session, consent],
+        )
+        .unwrap();
+    // Incomplete usage (outputTokens: null, 55) -> conservative
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, actual_cost, status, usage, session_id, consent_id)
+             VALUES ('c0000000-0000-4000-8000-000000000002', ?1, '{\"price_version\":\"2026-12-12\"}',
+                 ?2, 'manual', '{}', 55, 0, 55, 'complete',
+                 '{\"inputTokens\":100,\"outputTokens\":null,\"final\":true}', ?3, ?4)",
+            params![conv, "b".repeat(64), session, consent],
+        )
+        .unwrap();
+    // Missing price_version (null, 25) -> conservative
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, actual_cost, status, usage, session_id, consent_id)
+             VALUES ('c0000000-0000-4000-8000-000000000003', ?1, '{\"price_version\":null}',
+                 ?2, 'manual', '{}', 25, 0, 25, 'complete',
+                 '{\"inputTokens\":10,\"outputTokens\":10,\"final\":true}', ?3, ?4)",
+            params![conv, "c".repeat(64), session, consent],
+        )
+        .unwrap();
+
+    // Execute the ACTUAL historical 4dc9697 migration 0008 SQL!
+    before
+        .execute_batch(HISTORICAL_4DC9697_MIGRATION_0008)
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO schema_migrations (version, checksum) VALUES (8, ?1)",
+            [&real_4dc9697_checksum],
+        )
+        .unwrap();
+    before.pragma_update(None, "user_version", 8i64).unwrap();
     drop(before);
 
+    // Upgrade 8 -> 9 via Profile::open must succeed, create backup, preserve notes and keep exact cost totals.
     let profile = Profile::open(&root).unwrap();
-    assert_eq!(schema(&profile.writer.lock().unwrap()), SCHEMA_VERSION);
+    {
+        let writer = profile.writer.lock().unwrap();
+        assert_eq!(schema(&writer), SCHEMA_VERSION);
+        let (title, latex): (String, String) = writer
+            .query_row(
+                "SELECT n.title, w.latex FROM notes n JOIN note_working_copies w ON w.note_id = n.id
+                 WHERE n.id = 'n4dc9697-0000-4000-8000-000000000001'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Notatka z 4dc9697");
+        assert_eq!(latex, "Zachowana z commitu 4dc9697.");
+
+        for (id, want) in [
+            ("c0000000-0000-4000-8000-000000000001", "confirmed"),
+            ("c0000000-0000-4000-8000-000000000002", "conservative"),
+            ("c0000000-0000-4000-8000-000000000003", "conservative"),
+        ] {
+            let got: String = writer
+                .query_row(
+                    "SELECT cost_kind FROM ai_attempts WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                got, want,
+                "wrong cost_kind after 4dc9697 -> v9 upgrade for {id}"
+            );
+        }
+        for table in ["ai_sessions", "ai_consents"] {
+            let sql =
+                format!("SELECT actual_spent, confirmed_spent, conservative_spent FROM {table}");
+            let (actual, confirmed, conservative): (i64, i64, i64) = writer
+                .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            assert_eq!((actual, confirmed, conservative), (125, 45, 80));
+        }
+    }
+    let backups: Vec<_> = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("schema-8-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
     drop(profile);
+
+    // Re-opening upgraded database is idempotent.
+    let reopened = Profile::open(&root).unwrap();
+    assert_eq!(schema(&reopened.writer.lock().unwrap()), SCHEMA_VERSION);
+    drop(reopened);
 
     // 2. Arbitrary tampered checksum at version 8 is still strictly rejected fail-closed.
     let root_bad = temporary.path().join("profile-tampered");

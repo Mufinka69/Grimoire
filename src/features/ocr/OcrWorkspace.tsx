@@ -1,5 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, Crop, Eye, EyeOff, FileOutput, ImagePlus, RefreshCw, RotateCcw, RotateCw, ShieldAlert, ShieldCheck, Undo2, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Crop,
+  Eye,
+  EyeOff,
+  FileOutput,
+  ImagePlus,
+  Info,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Undo2,
+  XCircle,
+} from "lucide-react";
 import sampleImage from "../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png?inline";
 import type {
   LocalOcrAdapter,
@@ -18,7 +34,9 @@ import {
   estimateOcrCostLocally,
   fixtureOcr,
 } from "../../platform/memory/ocr";
+import { validateLatexDocument, type LatexDiagnostic } from "../editor/latexValidation";
 import { NotePreview } from "../editor/NotePreview";
+import { ImageViewport } from "./ImageViewport";
 import {
   inspectLocalImage,
   prepareLocalTransform,
@@ -28,7 +46,8 @@ import {
 import "./ocr.css";
 
 const MAX_TRANSCRIPT_LENGTH = 256 * 1024;
-const LOCAL_OLLAMA_OCR_OUTPUT_CAP = 6144;
+const DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP = 6144;
+const LOCAL_OUTPUT_CAP_OPTIONS = [2048, 4096, 6144, 8192] as const;
 
 interface OcrWorkspaceProps {
   onClose(): void;
@@ -102,42 +121,6 @@ function nextRotation(current: OcrRotation, delta: 90 | 270): OcrRotation {
   return ((current + delta) % 360) as OcrRotation;
 }
 
-function OriginalImage({ image, proposal }: { image: InspectedLocalImage; proposal?: OcrProposal }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    canvas.current?.getContext("2d")?.drawImage(image.preview, 0, 0);
-  }, [image]);
-
-  const sizeKiB = (image.source.byteLength / 1024).toFixed(1).replace(".", ",");
-  const exifNote = image.source.exifOrientationApplied && image.source.exifOrientationApplied > 1
-    ? ` · EXIF #${image.source.exifOrientationApplied} znormalizowany`
-    : "";
-  const transformNote = image.rotation !== 0 || image.crop
-    ? ` · obrót ${image.rotation}°${image.crop ? ` · kadr ${image.crop.width}×${image.crop.height}` : ""}`
-    : "";
-  const engineNote = image.preparedByNative ? " · oczyszczono natywnie (Rust)" : " · oczyszczono lokalnie";
-  const originalDiffers = image.originalSource.sha256 !== image.source.sha256;
-  const originalNote = originalDiffers
-    ? ` (oryginał: ${image.originalSource.width} × ${image.originalSource.height}, SHA-256: ${image.originalSource.sha256.slice(0, 12)}…)`
-    : "";
-
-  return <figure className="ocr-original">
-    <div className="ocr-raster">
-      <canvas ref={canvas} width={image.preview.width} height={image.preview.height} aria-label="Podgląd przygotowanego zdjęcia do wysłania" />
-      {proposal?.uncertainties.some(({ bounds }) => bounds) && (
-        <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" className="ocr-markers">
-          {proposal.uncertainties.map(({ label, bounds }, index) => bounds && (
-            <rect key={`${label}-${index}`} {...bounds} vectorEffect="non-scaling-stroke" />
-          ))}
-        </svg>
-      )}
-    </div>
-    <figcaption>
-      {image.name} · przygotowany: {image.source.width} × {image.source.height} · {sizeKiB} KiB · SHA-256: {image.source.sha256.slice(0, 12)}…{exifNote}{transformNote}{engineNote}{originalNote}
-    </figcaption>
-  </figure>;
-}
-
 export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = fixtureOcr, nativePort }: OcrWorkspaceProps) {
   const fallbackCatalog = useMemo(() => adapter.catalog?.() ?? defaultOcrCatalog, [adapter]);
   const [catalog, setCatalog] = useState<readonly OcrModelOption[]>(fallbackCatalog);
@@ -150,7 +133,11 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [ollamaStatus, setOllamaStatus] = useState<OllamaBridgeStatus>();
   const [image, setImage] = useState<InspectedLocalImage>();
   const [nativeEstimate, setNativeEstimate] = useState<OcrCostEstimate>();
+  const [localOutputCap, setLocalOutputCap] = useState<number>(DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP);
   const [localManifest, setLocalManifest] = useState<OllamaOcrManifest>();
+  const [manifestBusy, setManifestBusy] = useState(false);
+  const [manifestError, setManifestError] = useState<string | null>(null);
+  const [manifestGeneration, setManifestGeneration] = useState(0);
   const [proposal, setProposal] = useState<OcrProposal>();
   const [source, setSource] = useState("");
   const [previousManualEdit, setPreviousManualEdit] = useState<string | null>(null);
@@ -164,9 +151,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [exporting, setExporting] = useState(false);
   const [approvedBinding, setApprovedBinding] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState({ x: "0", y: "0", width: "", height: "" });
+
   const active = useRef<AbortController | null>(null);
   const activeLocalAttemptId = useRef<string | null>(null);
   const activeExport = useRef(false);
+  const currentManifestRef = useRef<OllamaOcrManifest | undefined>(undefined);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
   const originalDraft = exported ?? proposal?.latex ?? "";
   const dirty = source !== originalDraft;
 
@@ -179,17 +170,61 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       && nativePort?.prepareOllamaManifest
       && nativePort?.runOllamaOcr,
   );
+
+  const manifestMatchesCurrent = Boolean(
+    localManifest
+      && image
+      && isVerifiedLocalOllama
+      && selectedModel.modelVersion
+      && localManifest.imageSha256 === image.source.sha256
+      && localManifest.width === image.source.width
+      && localManifest.height === image.source.height
+      && localManifest.mediaType === image.source.mediaType
+      && localManifest.modelId === selectedModel.modelId
+      && localManifest.modelVersion === selectedModel.modelVersion
+      && localManifest.outputCap === localOutputCap,
+  );
+
   const currentBinding = isVerifiedLocalOllama
-    ? (localManifest ? `manifest::${localManifest.manifestHash}` : null)
+    ? (manifestMatchesCurrent && localManifest ? `manifest::${localManifest.manifestHash}` : null)
     : (image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null);
   const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
+
+  const validation = useMemo(() => validateLatexDocument(source), [source]);
+
+  function invalidatePendingManifest(existing?: OllamaOcrManifest) {
+    const target = existing ?? currentManifestRef.current;
+    currentManifestRef.current = undefined;
+    setLocalManifest(undefined);
+    setApprovedBinding(null);
+    setManifestError(null);
+    if (target && target.attemptId !== activeLocalAttemptId.current && nativePort?.cancelOllamaOcr) {
+      void nativePort.cancelOllamaOcr(target.attemptId).catch(() => {});
+    }
+  }
 
   function refreshOllamaStatus() {
     if (!nativePort?.ollamaStatus) return;
     void nativePort.ollamaStatus().then((info) => setOllamaStatus(info)).catch(() => {});
   }
 
-  // Load authoritative native Rust model catalog & isolated Ollama bridge status when running inside Tauri desktop.
+  function mergeDiscoveredOllama(discovered: readonly OcrModelOption[]) {
+    if (discovered.length === 0) return undefined;
+    setCatalog((prev) => {
+      const withoutOldOllama = prev.filter((item) => item.providerId !== "ollama");
+      return [...withoutOldOllama, ...discovered];
+    });
+    const preferredVision = discovered.find((m) => m.supportsVision && m.liveEnabled && m.modelId.toLowerCase().includes("instruct"))
+      ?? discovered.find((m) => m.supportsVision && m.liveEnabled);
+    if (preferredVision) {
+      setSelectedKey(modelKey(preferredVision));
+      invalidatePendingManifest();
+    }
+    return preferredVision;
+  }
+
+  // Load authoritative native Rust model catalog, isolated Ollama bridge status,
+  // and auto-discover verified local Ollama models when an isolated bridge is configured.
   useEffect(() => {
     if (!nativePort) {
       setCatalog(fallbackCatalog);
@@ -207,11 +242,86 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     });
     if (nativePort.ollamaStatus) {
       void nativePort.ollamaStatus().then((info) => {
-        if (!cancelled) setOllamaStatus(info);
+        if (cancelled) return;
+        setOllamaStatus(info);
+        if (info.bridgeAuthConfigured && !info.configError && nativePort.discoverOllama) {
+          void nativePort.discoverOllama().then((discovered) => {
+            if (cancelled) return;
+            refreshOllamaStatus();
+            mergeDiscoveredOllama(discovered);
+          }).catch(() => {});
+        }
       }).catch(() => {});
     }
     return () => { cancelled = true; };
   }, [fallbackCatalog, nativePort]);
+
+  // Automatic immutable manifest sealing whenever photo, model, or parameters change.
+  // Any change immediately invalidates the prior manifest (on both frontend and Rust backend)
+  // and resets user consent so conscious opt-in is always required for the exact current manifest.
+  const manifestParamsKey = isVerifiedLocalOllama && image && selectedModel.modelVersion
+    ? JSON.stringify([
+        image.source.sha256,
+        image.source.width,
+        image.source.height,
+        image.source.mediaType,
+        image.rotation,
+        image.crop ?? null,
+        selectedModel.providerId,
+        selectedModel.recipientId,
+        selectedModel.modelId,
+        selectedModel.modelVersion,
+        localOutputCap,
+        manifestGeneration,
+      ])
+    : null;
+
+  useEffect(() => {
+    invalidatePendingManifest();
+    if (!manifestParamsKey || !image || !isVerifiedLocalOllama || !nativePort?.prepareOllamaManifest || !selectedModel.modelVersion) {
+      setManifestBusy(false);
+      return;
+    }
+    let cancelled = false;
+    setManifestBusy(true);
+    setManifestError(null);
+    void nativePort.prepareOllamaManifest({
+      modelId: selectedModel.modelId,
+      modelVersion: selectedModel.modelVersion,
+      mediaType: image.source.mediaType,
+      width: image.source.width,
+      height: image.source.height,
+      preparedBase64: image.preparedBase64,
+      outputCap: localOutputCap,
+    }).then((manifest) => {
+      if (cancelled) {
+        if (nativePort.cancelOllamaOcr) {
+          void nativePort.cancelOllamaOcr(manifest.attemptId).catch(() => {});
+        }
+        return;
+      }
+      currentManifestRef.current = manifest;
+      setLocalManifest(manifest);
+      setApprovedBinding(null);
+      setManifestBusy(false);
+    }).catch((error) => {
+      if (cancelled) return;
+      setManifestBusy(false);
+      setManifestError(displayError(error, "Nie udało się automatycznie przygotować manifestu OCR."));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [manifestParamsKey]);
+
+  // Cleanup any pending manifest on unmount.
+  useEffect(() => () => {
+    active.current?.abort();
+    const pending = currentManifestRef.current;
+    if (pending && nativePort?.cancelOllamaOcr) {
+      void nativePort.cancelOllamaOcr(pending.attemptId).catch(() => {});
+    }
+  }, [nativePort]);
 
   // Live elapsed-time ticker during any long-running OCR operation.
   useEffect(() => {
@@ -239,14 +349,14 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       width: image.source.width,
       height: image.source.height,
       preparedBase64: image.preparedBase64,
-      outputCap: selectedModel.providerId === "ollama" ? LOCAL_OLLAMA_OCR_OUTPUT_CAP : DEFAULT_OCR_OUTPUT_CAP,
+      outputCap: selectedModel.providerId === "ollama" ? localOutputCap : DEFAULT_OCR_OUTPUT_CAP,
     }).then((result) => {
       if (!cancelled) setNativeEstimate(result);
     }).catch(() => {
       if (!cancelled) setNativeEstimate(undefined);
     });
     return () => { cancelled = true; };
-  }, [image, nativePort, selectedModel]);
+  }, [image, localOutputCap, nativePort, selectedModel]);
 
   const estimate = useMemo(() => {
     if (!image || !selectedModel.supportsVision) return undefined;
@@ -255,7 +365,6 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     return fn(image.source, selectedModel, DEFAULT_OCR_OUTPUT_CAP);
   }, [adapter, image, nativeEstimate, selectedModel]);
 
-  useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     registerCloseGuard?.(() => !active.current && !activeExport.current && (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")), dirty);
     return () => registerCloseGuard?.(null);
@@ -350,18 +459,15 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (dirty && !window.confirm("Zastąpić zdjęcie i porzucić niewyeksportowaną korektę?")) return;
     void run("Wczytywanie i oczyszczanie zdjęcia…", async (signal) => {
       const inspected = await inspectLocalImage(file, signal);
-      // R13: Always run both PNG and JPEG through preparation (native Rust in desktop mode,
-      // metadata-stripping canvas re-encode in browser mode) while preserving originalSource separately.
       return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
     }, (opened) => {
+      invalidatePendingManifest();
       setImage(opened);
       syncCropDraft(opened);
-      setLocalManifest(undefined);
       setProposal(undefined);
       setSource("");
       setPreviousManualEdit(null);
       setExported(undefined);
-      setApprovedBinding(null);
       setStatus({ message: "Wczytano i przygotowano zdjęcie bez metadanych." });
     });
   }
@@ -380,17 +486,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         setStatus({ message: "Serwer Ollama działa, ale nie wykryto lokalnych (niechmurowych) modeli." });
         return;
       }
-      setCatalog((prev) => {
-        const withoutOldOllama = prev.filter((item) => item.providerId !== "ollama");
-        return [...withoutOldOllama, ...discovered];
-      });
-      const preferredVision = discovered.find((m) => m.supportsVision && m.liveEnabled && m.modelId.toLowerCase().includes("instruct"))
-        ?? discovered.find((m) => m.supportsVision && m.liveEnabled);
-      if (preferredVision) {
-        setSelectedKey(modelKey(preferredVision));
-        setLocalManifest(undefined);
-        setApprovedBinding(null);
-      }
+      const preferredVision = mergeDiscoveredOllama(discovered);
       setStatus({
         message: preferredVision
           ? `Wykryto ${discovered.length} lokalnych modeli Ollama (wybrano ${preferredVision.modelId}).`
@@ -405,11 +501,10 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       "Przygotowywanie kadru bez metadanych…",
       (signal) => prepareWithNativeOrLocal(image, rotation, crop, signal),
       (prepared) => {
+        invalidatePendingManifest();
         setImage(prepared);
         syncCropDraft(prepared);
-        setLocalManifest(undefined);
         setProposal(undefined);
-        setApprovedBinding(null);
         setStatus({ message: label });
       },
     );
@@ -418,10 +513,26 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   function rotate(delta: 90 | 270) {
     if (!image) return;
     const next = nextRotation(image.rotation, delta);
-    applyTransform(next, undefined, `Obrócono obraz (${next}°) i usunięto metadane. Wymagane ponowne zatwierdzenie.`);
+    applyTransform(next, undefined, `Obrócono obraz (${next}°) i usunięto metadane. Poprzedni manifest został unieważniony.`);
   }
 
-  function applyCrop() {
+  function applyViewportCrop(relativeRect: OcrPixelRect) {
+    if (!image) return;
+    // Compose relative to any existing crop on the rotated image so consecutive crops stay exact.
+    const composed: OcrPixelRect = {
+      x: (image.crop?.x ?? 0) + relativeRect.x,
+      y: (image.crop?.y ?? 0) + relativeRect.y,
+      width: relativeRect.width,
+      height: relativeRect.height,
+    };
+    applyTransform(
+      image.rotation,
+      composed,
+      `Zastosowano kadr (${composed.width} × ${composed.height} px) i unieważniono poprzedni manifest.`,
+    );
+  }
+
+  function applyNumericCrop() {
     if (!image) return;
     const x = Number(cropDraft.x);
     const y = Number(cropDraft.y);
@@ -443,27 +554,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     applyTransform(0, undefined, "Przywrócono oryginalny kadr zdjęcia.");
   }
 
-  function prepareOllamaManifest() {
-    if (!image || !isVerifiedLocalOllama || !nativePort?.prepareOllamaManifest || !selectedModel.modelVersion) return;
-    void run(
-      "Przygotowywanie i pieczętowanie manifestu OCR (Ollama)…",
-      () => nativePort.prepareOllamaManifest!({
-        modelId: selectedModel.modelId,
-        modelVersion: selectedModel.modelVersion!,
-        mediaType: image.source.mediaType,
-        width: image.source.width,
-        height: image.source.height,
-        preparedBase64: image.preparedBase64,
-        outputCap: LOCAL_OLLAMA_OCR_OUTPUT_CAP,
-      }),
-      (manifest) => {
-        setLocalManifest(manifest);
-        setApprovedBinding(null);
-        setStatus({
-          message: `Przygotowano manifest ${manifest.manifestHash.slice(0, 12)}… dla ${manifest.modelId}. Zatwierdź ręcznie przed inferencją.`,
-        });
-      },
-    );
+  function retryManifestPreparation() {
+    invalidatePendingManifest();
+    setManifestGeneration((g) => g + 1);
   }
 
   function transcribe() {
@@ -476,9 +569,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       return;
     }
     if (isVerifiedLocalOllama && nativePort?.runOllamaOcr) {
-      if (!localManifest) {
+      if (manifestBusy) {
+        setStatus({ message: "Trwa przygotowywanie niezmiennego manifestu OCR — poczekaj chwilę." });
+        return;
+      }
+      if (!localManifest || !manifestMatchesCurrent) {
         setStatus({
-          message: "Najpierw przygotuj niezmienny manifest OCR dla tego zdjęcia i zweryfikowanego modelu Ollama.",
+          message: "Manifest OCR został unieważniony po zmianie parametrów. Poczekaj na przygotowanie nowego manifestu i zatwierdź go ponownie.",
           error: true,
         });
         return;
@@ -492,6 +589,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       }
       const manifestToRun = localManifest;
       activeLocalAttemptId.current = manifestToRun.attemptId;
+      currentManifestRef.current = undefined;
       void run(
         `Lokalne rozpoznawanie OCR przez Ollama (${manifestToRun.modelId})…`,
         async () => {
@@ -510,6 +608,8 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           setLastDurationMs(effectiveMs);
           setLocalManifest(undefined);
           setApprovedBinding(null);
+          // Automatically seal a fresh single-use manifest for any subsequent run (still requires fresh consent).
+          setManifestGeneration((g) => g + 1);
           if (result.status === "cancelled") {
             setStatus({ message: "Anulowano." });
             return;
@@ -534,6 +634,8 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           }
           setProposal({
             latex: result.latex,
+            rawLatex: result.rawLatex ?? result.latex,
+            normalizationNotes: result.normalizationNotes ?? [],
             blocks: result.blocks,
             uncertainties: result.uncertainties,
             origin: {
@@ -549,7 +651,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           setSource(result.latex);
           setExported(undefined);
           setStatus({
-            message: `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · digest ${result.origin.modelVersion.slice(0, 12)}… · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
+            message: `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
           });
         },
       );
@@ -584,7 +686,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       if (dirty && source.trim()) {
         setPreviousManualEdit(source);
       }
-      setProposal(result);
+      setProposal({ ...result, rawLatex: result.rawLatex ?? result.latex });
       setSource(result.latex);
       setExported(undefined);
       setStatus({ message: "Wczytano deterministyczną transkrypcję testową." });
@@ -600,10 +702,27 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function revertToRecognizedDraft() {
     if (!proposal) return;
-    if (dirty && !window.confirm("Cofnąć ręczne poprawki do surowego wyniku OCR?")) return;
+    if (dirty && !window.confirm("Cofnąć ręczne poprawki do wyniku OCR?")) return;
     if (source.trim()) setPreviousManualEdit(source);
     setSource(proposal.latex);
-    setStatus({ message: "Przywrócono surowy wynik rozpoznania OCR." });
+    setStatus({ message: "Przywrócono wynik rozpoznania OCR." });
+  }
+
+  function loadRawModelOutput() {
+    if (!proposal?.rawLatex) return;
+    if (dirty && !window.confirm("Zastąpić treść edytora surową (nieznormalizowaną) odpowiedzią modelu?")) return;
+    if (source.trim()) setPreviousManualEdit(source);
+    setSource(proposal.rawLatex);
+    setStatus({ message: "Wczytano surową odpowiedź modelu bez normalizacji składniowej." });
+  }
+
+  function jumpToDiagnostic(diag: LatexDiagnostic) {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const selStart = Math.max(0, Math.min(diag.start, source.length));
+    const selEnd = Math.max(selStart, Math.min(diag.end, source.length));
+    el.setSelectionRange(selStart, Math.min(selStart + 40, selEnd));
   }
 
   async function exportTranscript() {
@@ -632,12 +751,10 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const locked = busy || exporting;
   const illegibleBlocks = proposal?.blocks?.filter((b) => b.kind === "illegible") ?? [];
   const requiresExplicitApproval = selectedModel.execution === "remote" || !selectedModel.liveEnabled || isVerifiedLocalOllama;
+  const hasNormalizationNotes = Boolean(proposal?.normalizationNotes && proposal.normalizationNotes.length > 0);
+  const hasRawDiff = Boolean(proposal?.rawLatex && proposal.rawLatex !== proposal.latex);
 
   return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
-    <p className="ocr-notice">
-      Tryb testowy OCR (T30/O05 · {nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania zdalne pozostają zablokowane do decyzji O03.
-    </p>
-
     {ollamaStatus && (
       <div
         className={`ocr-bridge-badge ${
@@ -659,12 +776,12 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         ) : ollamaStatus.isolatedVerified ? (
           <>
             <ShieldCheck size={15} aria-hidden="true" />
-            <span>Zweryfikowany izolowany mostek Ollama ({ollamaStatus.endpoint} · uwierzytelnienie HMAC aktywne)</span>
+            <span>Zweryfikowany izolowany mostek Ollama ({ollamaStatus.endpoint} · HMAC aktywny)</span>
           </>
         ) : ollamaStatus.bridgeAuthConfigured ? (
           <>
             <ShieldCheck size={15} aria-hidden="true" />
-            <span>Skonfigurowano izolowany mostek Ollama ({ollamaStatus.endpoint}) — kliknij „Wykryj lokalne modele Ollama”, aby zweryfikować dowód HMAC</span>
+            <span>Skonfigurowano izolowany mostek Ollama ({ollamaStatus.endpoint})</span>
           </>
         ) : (
           <>
@@ -684,7 +801,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         <input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" aria-label="Importuj zdjęcie" disabled={locked} onChange={selectFile} />
       </label>
       <button type="button" disabled={locked} onClick={() => load(fixtureFile())}>Wczytaj próbkę</button>
-      {nativePort?.discoverOllama && (
+      {nativePort?.discoverOllama && !ollamaStatus?.isolatedVerified && (
         <button type="button" disabled={locked} onClick={discoverOllama}>
           <RefreshCw size={15} aria-hidden="true" /> Wykryj lokalne modele Ollama
         </button>
@@ -692,18 +809,20 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       {busy && <button type="button" className="ocr-cancel-btn" onClick={cancelActiveOperation}>
         <XCircle size={15} aria-hidden="true" /> Anuluj operację
       </button>}
-      {image && isVerifiedLocalOllama && (
-        <button type="button" disabled={locked} onClick={prepareOllamaManifest}>
-          Przygotuj manifest OCR
+      {image && (
+        <button
+          type="button"
+          className="ocr-btn-primary"
+          disabled={locked || (isVerifiedLocalOllama && manifestBusy)}
+          onClick={transcribe}
+        >
+          {isVerifiedLocalOllama
+            ? "Uruchom lokalny OCR (Ollama)"
+            : requiresExplicitApproval
+              ? "Wyślij do wybranego modelu"
+              : "Pokaż transkrypcję testową"}
         </button>
       )}
-      {image && <button type="button" disabled={locked} onClick={transcribe}>
-        {isVerifiedLocalOllama
-          ? "Uruchom lokalny OCR (Ollama)"
-          : requiresExplicitApproval
-            ? "Wyślij do wybranego modelu"
-            : "Pokaż transkrypcję testową"}
-      </button>}
     </div>
 
     {busy && (
@@ -716,18 +835,17 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       </div>
     )}
 
-    {image && <div className="ocr-prep-panel" aria-label="Przygotowanie obrazu, wybór modelu i wycena">
+    {image && <div className="ocr-prep-panel" aria-label="Wybór modelu i zgoda przed uruchomieniem OCR">
       <div className="ocr-prep-row">
         <label className="ocr-model-field">
-          <span>Dostawca i model</span>
+          <span>Model OCR</span>
           <select
             aria-label="Dostawca i model OCR"
             value={modelKey(selectedModel)}
             disabled={locked}
             onChange={(event) => {
               setSelectedKey(event.target.value);
-              setLocalManifest(undefined);
-              setApprovedBinding(null);
+              invalidatePendingManifest();
             }}
           >
             {catalog.map((option) => (
@@ -735,61 +853,148 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             ))}
           </select>
         </label>
-        <div className="ocr-transform-controls">
-          <button type="button" disabled={locked} onClick={() => rotate(270)}>
-            <RotateCcw size={15} aria-hidden="true" /> Obróć −90°
-          </button>
-          <button type="button" disabled={locked} onClick={() => rotate(90)}>
-            <RotateCw size={15} aria-hidden="true" /> Obróć +90°
-          </button>
-          {(image.rotation !== 0 || image.crop) && (
-            <button type="button" disabled={locked} onClick={resetTransform}>Resetuj kadr</button>
-          )}
-        </div>
-      </div>
-
-      <div className="ocr-crop-row">
-        <span className="ocr-crop-label"><Crop size={14} aria-hidden="true" /> Kadr (px):</span>
-        <label>x <input type="number" min={0} value={cropDraft.x} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, x: e.target.value }))} /></label>
-        <label>y <input type="number" min={0} value={cropDraft.y} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, y: e.target.value }))} /></label>
-        <label>szer. <input type="number" min={1} value={cropDraft.width} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, width: e.target.value }))} /></label>
-        <label>wys. <input type="number" min={1} value={cropDraft.height} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, height: e.target.value }))} /></label>
-        <button type="button" disabled={locked} onClick={applyCrop}>Zastosuj kadr</button>
-      </div>
-
-      <div className="ocr-estimate-row">
-        {estimate ? (
-          <span>
-            Szacunek przed wysyłką (orientacyjny, nie jest górną granicą tokenizacji): ~{estimate.inputTokens} tok. wejścia (w tym {estimate.imageUnits ?? 0} tok. obrazu) + maks. {estimate.outputCap} tok. wyjścia · koszt bazowy: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong> · rezerwacja (+20%): <strong>{formatMicroUsd(estimate.budgetDebitMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
-          </span>
-        ) : (
-          <span>Wybrany model nie obsługuje wejścia obrazowego — wycena i wysyłka są zablokowane.</span>
+        {!selectedModel.supportsVision && (
+          <p className="ocr-inline-warning">Wybrany model nie obsługuje wejścia obrazowego.</p>
         )}
       </div>
 
-      {isVerifiedLocalOllama && localManifest && (
-        <div className="ocr-estimate-row" aria-label="Niezmienny manifest lokalnego OCR">
-          <span>
-            Manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> · model <strong>{localManifest.modelId}</strong> (digest <code>{localManifest.modelVersion.slice(0, 12)}…</code>) · obraz <code>{localManifest.imageSha256.slice(0, 12)}…</code> ({localManifest.width}×{localManifest.height}) · odbiorca <strong>{localManifest.recipientId}</strong> ({ollamaStatus?.isolatedVerified ? "zweryfikowany mostek izolowany" : "uwaga R12: loopback bez potwierdzenia mostka"}) · koszt: <strong>0,0000 USD</strong>
-          </span>
+      {isVerifiedLocalOllama && manifestBusy && (
+        <p className="ocr-manifest-pending" role="status">
+          Automatyczne przygotowywanie niezmiennego manifestu OCR dla bieżącego kadru i modelu…
+        </p>
+      )}
+
+      {isVerifiedLocalOllama && manifestError && (
+        <div className="ocr-status-error" role="alert">
+          <span>{manifestError}</span>{" "}
+          <button type="button" className="ocr-mini-btn" disabled={locked} onClick={retryManifestPreparation}>
+            Ponów przygotowanie manifestu
+          </button>
         </div>
       )}
 
-      {requiresExplicitApproval && (!isVerifiedLocalOllama || localManifest) && (
+      {requiresExplicitApproval && (!isVerifiedLocalOllama || manifestMatchesCurrent) && (
         <label className="ocr-approval-check">
           <input
             type="checkbox"
             checked={imageApproved}
-            disabled={locked}
+            disabled={locked || (isVerifiedLocalOllama && manifestBusy)}
             onChange={(event) => setApprovedBinding(event.target.checked ? currentBinding : null)}
           />
           <span>
             {isVerifiedLocalOllama && localManifest
-              ? <>Jawnie zatwierdzam manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> (obraz <code>{localManifest.imageSha256.slice(0, 12)}…</code>, model <strong>{localManifest.modelId}</strong> · digest <code>{localManifest.modelVersion.slice(0, 12)}…</code>) do lokalnego uruchomienia na <strong>{localManifest.recipientId}</strong>.</>
-              : <>Jawnie zatwierdzam przekazanie dokładnie tego przygotowanego obrazu (<code>{image.source.sha256.slice(0, 12)}…</code>, {image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).</>}
+              ? <>Jawnie zatwierdzam manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> — przetworzenie tego kadru ({localManifest.width}×{localManifest.height}) lokalnym modelem <strong>{localManifest.modelId}</strong> na <strong>{localManifest.recipientId}</strong> (0,0000 USD).</>
+              : <>Jawnie zatwierdzam przekazanie dokładnie tego przygotowanego obrazu ({image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).</>}
           </span>
         </label>
       )}
+
+      <details className="ocr-advanced">
+        <summary>
+          <SlidersHorizontal size={14} aria-hidden="true" /> Zaawansowane
+        </summary>
+        <div className="ocr-advanced-body">
+          <p className="ocr-notice">
+            Tryb OCR ({nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania zdalne pozostają zablokowane do decyzji O03.
+          </p>
+
+          {nativePort?.discoverOllama && (
+            <div className="ocr-advanced-row">
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={discoverOllama}>
+                <RefreshCw size={14} aria-hidden="true" /> Wykryj lokalne modele Ollama
+              </button>
+              {isVerifiedLocalOllama && (
+                <button type="button" className="ocr-mini-btn" disabled={locked || manifestBusy} onClick={retryManifestPreparation}>
+                  Odśwież manifest OCR
+                </button>
+              )}
+            </div>
+          )}
+
+          {isVerifiedLocalOllama && (
+            <div className="ocr-advanced-row">
+              <label className="ocr-cap-field">
+                <span>Limit tokenów wyjścia (zmiana unieważnia manifest)</span>
+                <select
+                  aria-label="Limit tokenów wyjścia OCR"
+                  value={localOutputCap}
+                  disabled={locked}
+                  onChange={(event) => {
+                    const nextCap = Number(event.target.value);
+                    setLocalOutputCap(nextCap);
+                    invalidatePendingManifest();
+                  }}
+                >
+                  {LOCAL_OUTPUT_CAP_OPTIONS.map((cap) => (
+                    <option key={cap} value={cap}>{cap} tokenów</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+
+          <div className="ocr-crop-row">
+            <span className="ocr-crop-label"><Crop size={14} aria-hidden="true" /> Dokładny kadr (px):</span>
+            <label>x <input type="number" min={0} value={cropDraft.x} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, x: e.target.value }))} /></label>
+            <label>y <input type="number" min={0} value={cropDraft.y} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, y: e.target.value }))} /></label>
+            <label>szer. <input type="number" min={1} value={cropDraft.width} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, width: e.target.value }))} /></label>
+            <label>wys. <input type="number" min={1} value={cropDraft.height} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, height: e.target.value }))} /></label>
+            <button type="button" className="ocr-mini-btn" disabled={locked} onClick={applyNumericCrop}>Zastosuj kadr</button>
+          </div>
+
+          <div className="ocr-estimate-row">
+            {estimate ? (
+              <span>
+                Szacunek przed wysyłką (orientacyjny): ~{estimate.inputTokens} tok. wejścia (w tym {estimate.imageUnits ?? 0} tok. obrazu) + maks. {estimate.outputCap} tok. wyjścia · koszt bazowy: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong> · rezerwacja (+20%): <strong>{formatMicroUsd(estimate.budgetDebitMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
+              </span>
+            ) : (
+              <span>Wybrany model nie obsługuje wejścia obrazowego — wycena i wysyłka są zablokowane.</span>
+            )}
+          </div>
+
+          <div className="ocr-tech-meta">
+            <span>
+              Obraz przygotowany: SHA-256 <code>{image.source.sha256.slice(0, 16)}…</code> · {(image.source.byteLength / 1024).toFixed(1).replace(".", ",")} KiB
+              {image.source.exifOrientationApplied && image.source.exifOrientationApplied > 1 ? ` · EXIF #${image.source.exifOrientationApplied}` : ""}
+              {image.preparedByNative ? " · oczyszczono natywnie (Rust)" : " · oczyszczono lokalnie"}
+              {image.originalSource.sha256 !== image.source.sha256 ? ` · oryginał ${image.originalSource.width}×${image.originalSource.height}` : ""}
+            </span>
+          </div>
+
+          {isVerifiedLocalOllama && localManifest && manifestMatchesCurrent && (
+            <div className="ocr-tech-meta" aria-label="Szczegóły niezmiennego manifestu lokalnego OCR">
+              <span>
+                Manifest <code>{localManifest.manifestHash}</code> · próba <code>{localManifest.attemptId.slice(0, 8)}…</code> · digest modelu <code>{localManifest.modelVersion.slice(0, 16)}…</code> · polityka <code>{localManifest.policyVersion}</code> · schemat <code>{localManifest.schemaVersion}</code> · limit wyjścia {localManifest.outputCap} tok.
+              </span>
+            </div>
+          )}
+
+          {proposal?.rawLatex && (
+            <div className="ocr-raw-box" aria-label="Surowa odpowiedź modelu OCR">
+              <div className="ocr-raw-header">
+                <strong>Surowa odpowiedź modelu (przed normalizacją składniową)</strong>
+                {hasRawDiff && (
+                  <button type="button" className="ocr-mini-btn" disabled={locked} onClick={loadRawModelOutput}>
+                    Wstaw surową odpowiedź do edytora
+                  </button>
+                )}
+              </div>
+              {hasNormalizationNotes && (
+                <ul className="ocr-norm-notes">
+                  {proposal.normalizationNotes!.map((rule, idx) => <li key={idx}>{rule}</li>)}
+                </ul>
+              )}
+              <textarea
+                readOnly
+                value={proposal.rawLatex}
+                aria-label="Surowa odpowiedź modelu"
+                spellCheck={false}
+                rows={4}
+              />
+            </div>
+          )}
+        </div>
+      </details>
     </div>}
 
     {(status || (!busy && lastDurationMs !== null)) && (
@@ -805,8 +1010,15 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
     {image && <div className="ocr-comparison">
       <section aria-labelledby="ocr-original-title">
-        <h3 id="ocr-original-title">Oryginał (dokładny podgląd do wysłania)</h3>
-        <OriginalImage image={image} proposal={proposal} />
+        <h3 id="ocr-original-title">Oryginał (kadrowanie i podgląd)</h3>
+        <ImageViewport
+          image={image}
+          proposal={proposal}
+          locked={locked}
+          onApplyCrop={applyViewportCrop}
+          onRotate={rotate}
+          onResetTransform={resetTransform}
+        />
       </section>
       <section aria-labelledby="ocr-draft-title">
         <div className="ocr-section-header">
@@ -820,7 +1032,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             )}
             {proposal && dirty && (
               <button type="button" className="ocr-mini-btn" disabled={locked} onClick={revertToRecognizedDraft}>
-                Cofnij do surowego OCR
+                Cofnij do wyniku OCR
               </button>
             )}
             <button type="button" className="ocr-mini-btn" onClick={() => setShowLatexPreview((v) => !v)}>
@@ -829,14 +1041,83 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           </div>
         </div>
         {proposal && (
-          <p>
-            {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : "Wynik testowy"} · {proposal.origin.fixtureId} · {proposal.origin.adapterId === "ollama-local-loopback" ? "digest" : "korpus"} {proposal.origin.fixtureVersion}
-            {proposal.origin.modelId ? ` · model ${proposal.origin.modelId}` : ""}
+          <p className="ocr-origin-line">
+            {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : "Wynik testowy"} · {proposal.origin.modelId ?? proposal.origin.fixtureId}
             {dirty ? " · zawiera ręczną korektę" : " · zgodny z rozpoznaniem"}
+            {hasNormalizationNotes ? ` · znormalizowano składnię (${proposal.normalizationNotes!.length} reguł; surowa odpowiedź w „Zaawansowane”)` : ""}
           </p>
         )}
-        <textarea value={source} onChange={(event) => setSource(event.target.value)} aria-label="Roboczy LaTeX"
-          spellCheck={false} readOnly={locked} maxLength={MAX_TRANSCRIPT_LENGTH} />
+        <textarea
+          ref={textareaRef}
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+          aria-label="Roboczy LaTeX"
+          spellCheck={false}
+          readOnly={locked}
+          maxLength={MAX_TRANSCRIPT_LENGTH}
+        />
+
+        {source.trim().length > 0 && (
+          <div
+            className={`ocr-validation-panel ocr-validation-${validation.status}`}
+            aria-label="Walidacja składni LaTeX i zgodności z KaTeX"
+          >
+            <div className="ocr-validation-summary">
+              {validation.status === "valid" ? (
+                <>
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                  <span>
+                    Składnia LaTeX i podgląd KaTeX poprawne ({validation.renderedBlockCount} {validation.renderedBlockCount === 1 ? "blok matematyczny" : "bloków matematycznych"}).
+                  </span>
+                </>
+              ) : validation.status === "unsupported" ? (
+                <>
+                  <Info size={15} aria-hidden="true" />
+                  <span>
+                    Poprawny LaTeX, ale {validation.unsupportedItems.length} {validation.unsupportedItems.length === 1 ? "element nie jest obsługiwany" : "elementy nie są obsługiwane"} przez podgląd KaTeX (pełny eksport .tex działa bez zmian).
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle size={15} aria-hidden="true" />
+                  <span>
+                    Wykryto błędy składni LaTeX: {validation.syntaxErrors.length + validation.limitErrors.length}
+                    {validation.unsupportedItems.length > 0
+                      ? ` oraz ${validation.unsupportedItems.length} nieobsługiwanych przez KaTeX`
+                      : ""}. Popraw ręcznie poniżej.
+                  </span>
+                </>
+              )}
+            </div>
+            {validation.diagnostics.length > 0 && (
+              <ul className="ocr-validation-list">
+                {validation.diagnostics.map((diag, idx) => (
+                  <li key={`${diag.code}-${diag.start}-${idx}`} className={`ocr-diag-${diag.severity}`}>
+                    <div className="ocr-diag-head">
+                      <span className="ocr-diag-badge">
+                        {diag.severity === "syntax"
+                          ? "Błąd składni LaTeX"
+                          : diag.severity === "unsupported"
+                            ? "Nieobsługiwane przez KaTeX"
+                            : "Limit podglądu"}
+                      </span>
+                      <button
+                        type="button"
+                        className="ocr-diag-loc"
+                        onClick={() => jumpToDiagnostic(diag)}
+                      >
+                        Wiersz {diag.line}, kol. {diag.column}
+                      </button>
+                    </div>
+                    <p className="ocr-diag-msg">{diag.message}</p>
+                    {diag.hint && <p className="ocr-diag-hint">{diag.hint}</p>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {showLatexPreview && (
           <div className="ocr-latex-preview" aria-label="Podgląd wygenerowanego LaTeX">
             <NotePreview source={source} />

@@ -7,6 +7,7 @@ pub mod gemini;
 mod http_stream;
 pub mod ocr;
 pub(crate) mod ocr_commands;
+pub mod ocr_normalize;
 pub mod ollama;
 pub mod openai;
 pub mod provider;

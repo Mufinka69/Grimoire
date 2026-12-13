@@ -286,3 +286,36 @@ Wszystkie pomiary wykonano przez ten sam izolowany, uwierzytelniony mostek HMAC 
   ```
   Skrypt uruchamia izolowany `ollama serve` (`bwrap --unshare-net`, wagi RO, uwierzytelniony mostek HMAC na wolnym porcie `127.0.0.1`), eksportuje `MATHNOTES_OLLAMA_URL`, `MATHNOTES_OLLAMA_TOKEN_FILE` (`0600`) i `MATHNOTES_OLLAMA_REQUIRE_ISOLATED=1`, otwiera MathNotes (binarium release lub `pnpm tauri dev` z `--dev`) i po zamknięciu aplikacji automatycznie zamyka procesy i usuwa token sesji.
 - **Natywna próba GUI Tauri (`WebKitGTK` + `Xvfb` + `AT-SPI`):** [tests/desktop/live_ocr_flow.py](../tests/desktop/live_ocr_flow.py) przeszła pełny przepływ na rzeczywistym oknie MathNotes z izolowanym `qwen3-vl:8b-instruct` (wczytanie próbki R13 → weryfikacja mostka HMAC → wykrycie modeli → manifest → ręczna zgoda → rzeczywista inferencja OCR → podgląd zdjęcia i wygenerowanego LaTeX KaTeX → ręczna korekta PL → eksport `.tex` przez natywny dialog GTK → anulowanie kolejnej próby z zachowaniem ręcznej korekty). Zrzut ekranu: [v10_1-live-ocr-gui.png](screenshots/v10_1-live-ocr-gui.png).
+
+---
+
+### v10.2 · walidacja LaTeX, zgodność z KaTeX, złożony korpus syntetyczny i porównanie przed/po (13 grudnia 2026 r.)
+
+> [!IMPORTANT]
+> Poniższe wyniki mierzą wpływ zmian v10.2 (prompt `ocr-pl-math-v2` + bezpieczna deterministyczna normalizacja [ocr_normalize.rs](../src-tauri/src/ai/ocr_normalize.rs) + walidacja [latexValidation.ts](../src/features/editor/latexValidation.ts)) na nowym, 12-próbkowym **syntetycznym korpusie złożonej matematyki `v0.2.0-complex`** (`1120 × 760` px, [make_complex_controls.py](../tools/ocr/make_complex_controls.py)) uruchomionym na tym samym lokalnym modelu **`qwen3-vl:8b-instruct`** przez izolowany mostek HMAC (budżet API = **0 USD**, zero prywatnych notatek, bez pobierania nowych modeli). Wyniki syntetyczne nadal **nie zastępują** pełnego odbioru na rzeczywistym piśmie odręcznym (`T07`/`T42`/`O03`).
+
+#### 1. Rozszerzony korpus syntetyczny (`tests/fixtures/ocr/v0.2.0-complex/`)
+
+Korpus obejmuje 12 syntetycznych stron z polskimi opisami i złożonymi strukturami matematycznymi:
+- **Tabele matematyczne (4 próbki):** `cx-01-table-signs` (tabela znaków pochodnej z `<`, `>`, `-1 < x < 2`), `cx-02-table-values-error` (tabela wartości z `≤`, `>` i celowym błędem autora `g(2) = 5`), `cx-09-photo-table-inequalities` (pochylona z cieniem i rozmyciem tabela nierówności z `∈`, `≠`, `≤`, `≥`), `cx-10-photo-table-series` (pochylona tabela kryteriów d'Alemberta i Cauchy'ego) oraz `cx-11-textbook-table-prose` (pochylona tabela podręcznikowa z długim polskim tekstem, nierównościami i logarytmami).
+- **Macierze, funkcje przedziałowe, całki, ułamki piętrowe, sumy/granice, przekreślenia i nieczytelność:** `cx-03-matrix-3x3` (macierz 3×3 + wyznacznik), `cx-04-piecewise` (funkcja przedziałowa `\begin{cases}` z polskimi warunkami `dla ...`), `cx-05-integral` (całka oznaczona z ułamkiem wymiernym i indeksem `I_1`), `cx-06-nested-frac-error` (ułamek piętrowy z celowym błędem autora `= 5`), `cx-07-sum-limit-pl` (granica sumy z pełnym zestawem diakrytyków `Żółć, gęślą jaźń i źródło`), `cx-08-cancel-illegible` (układ z przekreśleniem i nieczytelnym bazgrołem), `cx-12-system-integral-error` (układ nierówności i całka z błędem autora `= 3`).
+
+#### 2. Porównanie ilościowe PRZED (`v10.1` `39ca075`) vs PO (`v10.2`) — osobno składnia, renderowanie KaTeX i wierność transkrypcji
+
+Pomiar wykonano odtwarzalnymi skryptami [eval_complex_ocr.py](../tools/ocr/eval_complex_ocr.py) i [score_complex_ocr.mjs](../tools/ocr/score_complex_ocr.mjs) z użyciem produkcyjnego walidatora `validateLatexDocument` i KaTeX `0.19.1` (`strict: "error"`, `trust: false`).
+
+| Metryka (12 próbek `v0.2.0-complex`, `qwen3-vl:8b-instruct`) | **PRZED** (`v10.1` `39ca075`, bez normalizacji) | **PO** (`v10.2` surowe wyjście modelu) | **PO** (`v10.2` prompt + deterministyczna normalizacja) | Kontrola: normalizator v10.2 na surowych wynikach `v10.1` |
+|---|---|---|---|---|
+| **Poprawność JSON Schema** | `12/12` (100%) | `12/12` (100%) | **`12/12` (100%)** | `12/12` (100%) |
+| **1. Poprawność składni LaTeX (0 błędów składni)** | `12/12` (0 błędów) | `12/12` (0 błędów) | **`12/12` (0 błędów)** | `12/12` (0 błędów) |
+| **2. Poprawność renderowania KaTeX (`strict: "error"`)** | **`10/12`** (`12/14` bloków · **2 porażki**: `cx-11` `\begin{tabular}`, `cx-12` `\mbox`) | **`11/12`** (`13/14` bloków · 1 porażka: `cx-04` `\mbox`) | **`12/12` (`14/14` bloków · 0 porażek, 0 nieobsługiwanych)** | **`12/12`** (`14/14` bloków · 0 porażek) |
+| **3a. Wierność polskich słów i diakrytyków** | `74/77` (`96,1%` — zgubione zdania pod wzorem w `cx-04` i `cx-11`) | `75/77` (`97,4%` — odzyskane zdania dolne w `cx-04` i `cx-11`) | **`75/77` (`97,4%`)** | `74/77` (`96,1%`) |
+| **3b. Wierność kluczowych tokenów mat. i nierówności** | `58/58` (`100,0%`) | `58/58` (`100,0%`) | **`58/58` (`100,0%`)** | `58/58` (`100,0%`) |
+| **3c. Zachowanie celowych błędów autora (bez auto-poprawiania)** | `3/3` (`g(2)=5`, `a_{n+1}=5`, `\int = 3`) | `3/3` | **`3/3` (0 samowolnych poprawek)** | `3/3` |
+| **3d. Oznaczenie nieczytelnego fragmentu (bez zgadywania)** | `1/1` (`cx-08`) | `1/1` (`cx-08`) | **`1/1` (`cx-08`)** | `1/1` |
+| **Średni czas odpowiedzi (warm)** | `4555 ms` | `4699 ms` | **`4699 ms`** (+144 ms) | — |
+
+**Najważniejsze obserwacje jakościowe:**
+- **Eliminacja niekompatybilności tabel z KaTeX:** w najtrudniejszej tabeli tekstowo-matematycznej (`cx-11-textbook-table-prose`) model pod v10.1 emitował `\begin{tabular}` z gołymi polskimi słowami w komórkach i pomijał końcowe zdanie. Pod v10.2 sam model wygenerował poprawne `\begin{array}{|c|c|c|}` z `\text{...}` oraz odzyskał zdanie dolne, a deterministyczny normalizator dodatkowo stanowi bezpieczną siatkę dla przypadków, w których model nadal wyemituje `\begin{tabular}` (bez `\multicolumn`/`\multirow`), `\mbox{...}`, zagnieżdżone `$`/`$$` w trybie matematycznym lub surowe operatory Unicode (`−`, `≤`, `≥`, `≠`, `∞`).
+- **Uczciwie odnotowane pozostałe ograniczenia OCR:** na pochylonej i rozmytej próbce `cx-11` model popełnił dwie drobne literówki wizyjne w polskim tekście (`Monotonicznłość`, `Żródlo`), a w `cx-08` przekreślenie objęło sam symbol `\cancel{x_1} = 4` zamiast całej równości `\cancel{x_1 = 4}`. Oba błędy wymagają i pozwalają na natychmiastową ręczną korektę w edytorze z podglądem KaTeX na żywo.
+- **Natywna weryfikacja w GUI Tauri:** [tests/desktop/v10_2_gui_flow.py](../tests/desktop/v10_2_gui_flow.py) zweryfikował pełny przepływ v10.2 na tabeli `cx-11` (auto-weryfikacja HMAC, import GTK, auto-manifest, zoom, kadrowanie myszą z unieważnieniem manifestu i wyzerowaniem zgody, świadome zatwierdzenie, rzeczywisty OCR z czystym renderowaniem tabeli w KaTeX, walidacja na żywo i eksport `.tex`). Zrzut ekranu: [v10_2-table-ocr-gui.png](screenshots/v10_2-table-ocr-gui.png).

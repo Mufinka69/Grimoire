@@ -7,8 +7,8 @@ import type {
 } from "../contracts/ocr";
 
 export const DEFAULT_OCR_OUTPUT_CAP = 1024;
-// Mirrors Rust `ocr::POLICY` + `http_stream::OCR_JSON_FORMAT_INSTRUCTION` + prompt bytes (~860 B -> ~430 tok + framing).
-const OCR_PROMPT_AND_SCHEMA_TOKENS = 530;
+// Mirrors Rust `ocr::POLICY` + `http_stream::OCR_JSON_FORMAT_INSTRUCTION` + prompt bytes (~1.9 KiB -> ~920 tok + framing).
+const OCR_PROMPT_AND_SCHEMA_TOKENS = 920;
 
 // Mirrors Rust `ocr_commands::default_registry()` catalog (exact provider/recipient/model IDs & pricing).
 export const defaultOcrCatalog: readonly OcrModelOption[] = [
@@ -317,39 +317,47 @@ export function estimateOcrCostLocally(
   };
 }
 
-const fixtures = new Map<string, Omit<OcrProposal, "origin"> & { id: string }>([
-  ["3a43d9b31a877c2d6e923a254e067b7746269e367a4261bac2dba5725124f7c7", {
-    id: "pl-03",
-    blocks: [
-      { kind: "text", content: "W dowodzie użyję dwóch równości." },
-      { kind: "math", content: String.raw`\begin{aligned}a_{2}+1&=3\\a_{2}&=2\end{aligned}` },
-      { kind: "text", content: "Łatwy fragment." },
-      { kind: "illegible", content: "Nieczytelny znak na marginesie" },
-    ],
-    latex: String.raw`W dowodzie użyję dwóch równości.
+const pl03Fixture: Omit<OcrProposal, "origin"> & { id: string } = {
+  id: "pl-03",
+  blocks: [
+    { kind: "text", content: "W dowodzie użyję dwóch równości." },
+    { kind: "math", content: String.raw`\begin{aligned}a_{2}+1&=3\\a_{2}&=2\end{aligned}` },
+    { kind: "text", content: "Łatwy fragment." },
+    { kind: "illegible", content: "Nieczytelny znak na marginesie" },
+  ],
+  latex: String.raw`W dowodzie użyję dwóch równości.
 
 \[\begin{aligned}a_{2}+1&=3\\a_{2}&=2\end{aligned}\]
 
 Łatwy fragment.`,
-    uncertainties: [{
-      label: "Nieczytelny znak na marginesie",
-      bounds: { x: 655 / 960, y: 249 / 720, width: 62 / 960, height: 49 / 720 },
-    }],
+  uncertainties: [{
+    label: "Nieczytelny znak na marginesie",
+    bounds: { x: 655 / 960, y: 249 / 720, width: 62 / 960, height: 49 / 720 },
   }],
-  ["04c6da5f5d7d73338807961144a1c9918f9a146870c29c32aad4d2bf7ab8c92a", {
-    id: "pl-04",
-    blocks: [
-      { kind: "text", content: "Zapiszę ułamek i błędną równość." },
-      { kind: "math", content: String.raw`\frac{1}{\frac{1}{2}}=3` },
-      { kind: "text", content: "Łatwy fragment." },
-    ],
-    latex: String.raw`Zapiszę ułamek i błędną równość.
+};
+
+const pl04Fixture: Omit<OcrProposal, "origin"> & { id: string } = {
+  id: "pl-04",
+  blocks: [
+    { kind: "text", content: "Zapiszę ułamek i błędną równość." },
+    { kind: "math", content: String.raw`\frac{1}{\frac{1}{2}}=3` },
+    { kind: "text", content: "Łatwy fragment." },
+  ],
+  latex: String.raw`Zapiszę ułamek i błędną równość.
 
 \[\frac{1}{\frac{1}{2}}=3\]
 
 Łatwy fragment.`,
-    uncertainties: [],
-  }],
+  uncertainties: [],
+};
+
+// Keys cover both original fixture PNG bytes (browser mode) and deterministic
+// R13 native Rust clean-PNG re-encoding (desktop mode).
+const fixtures = new Map<string, Omit<OcrProposal, "origin"> & { id: string }>([
+  ["3a43d9b31a877c2d6e923a254e067b7746269e367a4261bac2dba5725124f7c7", pl03Fixture],
+  ["34e581a29e16d2a8f739ba5c3ea32c7fa2060b187e9c358c2c9b0a568468ea98", pl03Fixture],
+  ["04c6da5f5d7d73338807961144a1c9918f9a146870c29c32aad4d2bf7ab8c92a", pl04Fixture],
+  ["01b95d6ef47ffad12d82c8de2658e7f5a863c402881485c5ae9aadd80f67f309", pl04Fixture],
 ]);
 
 export const fixtureOcr: LocalOcrAdapter = {

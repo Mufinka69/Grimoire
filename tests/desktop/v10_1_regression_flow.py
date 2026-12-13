@@ -140,16 +140,13 @@ def run(screenshots: Path, xdg_data: Path, port: int):
         wait_text("Nowa notatka po naprawie v10.1", timeout=15)
         print("OK GUI: utworzenie nowej notatki powiodło się i otwarto edytor", flush=True)
 
-        # 3. Verify live isolated Ollama OCR through the launcher's HMAC bridge!
+        # 3. Verify live isolated Ollama OCR through the launcher's HMAC bridge with automatic manifest sealing!
         click("Zdjęcie notatki", "button")
-        wait_text("Skonfigurowano izolowany mostek Ollama", timeout=15)
+        wait_text("Zweryfikowany izolowany mostek Ollama", timeout=15)
         click("Wczytaj próbkę", "button")
         wait_text("Wczytano i przygotowano zdjęcie bez metadanych.", timeout=15)
-        click("Wykryj lokalne modele Ollama", "button")
-        wait_text("Zweryfikowany izolowany mostek Ollama", timeout=15)
         wait_text("qwen3-vl:8b-instruct", timeout=15)
-        click("Przygotuj manifest OCR", "button")
-        wait_text("Zatwierdź ręcznie przed inferencją.", timeout=15)
+        wait_text("Jawnie zatwierdzam manifest", timeout=15)
         click_checkbox("Jawnie zatwierdzam manifest")
         click("Uruchom lokalny OCR (Ollama)", "button")
         wait_text("Zakończono lokalne rozpoznawanie OCR", timeout=90)
