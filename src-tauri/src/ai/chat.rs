@@ -127,6 +127,34 @@ impl Status {
     }
 }
 
+/// Distinguishes provider-confirmed actual spend from conservatively retained
+/// reservations when an attempt fails, is interrupted, or is cancelled after
+/// HTTP dispatch without an authoritative final usage report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CostKind {
+    Confirmed,
+    #[default]
+    Conservative,
+}
+
+impl CostKind {
+    fn read(value: &str) -> Result<Self, Failure> {
+        match value {
+            "confirmed" => Ok(Self::Confirmed),
+            "conservative" => Ok(Self::Conservative),
+            _ => Err(Failure::Storage),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Conservative => "conservative",
+        }
+    }
+}
+
 /// A stored attempt. `response` is partial unless the status is complete or limited.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +166,7 @@ pub struct Attempt {
     pub reserved_microusd: u64,
     pub released_microusd: u64,
     pub actual_cost_microusd: Option<u64>,
+    pub cost_kind: Option<CostKind>,
     pub response: String,
     pub usage: Option<serde_json::Value>,
     pub failure: Option<String>,
@@ -836,7 +865,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         let db = self.db.lock().map_err(|_| Failure::Storage)?;
         let row = db
             .query_row(
-                "SELECT status, manifest, manifest_hash, reserved, released, actual_cost, response, usage, failure
+                "SELECT status, manifest, manifest_hash, reserved, released, actual_cost, cost_kind, response, usage, failure
                  FROM ai_attempts WHERE id = ?1 AND conversation_id = ?2",
                 params![id.to_string(), conversation.to_string()],
                 |row| {
@@ -847,15 +876,26 @@ impl<'db, P: Provider> Chat<'db, P> {
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
                         row.get::<_, Option<i64>>(5)?,
-                        row.get(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                        row.get(8)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get(9)?,
                     ))
                 },
             )
             .optional()?;
-        let (status, manifest, hash, reserved, released, actual_cost, response, usage, failure) =
-            row.ok_or(Failure::NotFound)?;
+        let (
+            status,
+            manifest,
+            hash,
+            reserved,
+            released,
+            actual_cost,
+            cost_kind,
+            response,
+            usage,
+            failure,
+        ) = row.ok_or(Failure::NotFound)?;
         let target = context::read_target(&manifest, &hash)?;
         let usage = usage
             .map(|json| serde_json::from_str(&json))
@@ -865,6 +905,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             .map(u64::try_from)
             .transpose()
             .map_err(|_| Failure::Storage)?;
+        let cost_kind = cost_kind.as_deref().map(CostKind::read).transpose()?;
         Ok(Attempt {
             id,
             target,
@@ -873,6 +914,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             reserved_microusd: u64::try_from(reserved).map_err(|_| Failure::Storage)?,
             released_microusd: u64::try_from(released).map_err(|_| Failure::Storage)?,
             actual_cost_microusd,
+            cost_kind,
             response,
             usage,
             failure,
@@ -1397,22 +1439,43 @@ fn settle_ledger(
     attempt: &str,
     reserved: i64,
     committed_cost: i64,
+    cost_kind: CostKind,
 ) -> rusqlite::Result<()> {
+    let (confirmed_delta, conservative_delta) = match cost_kind {
+        CostKind::Confirmed => (committed_cost, 0),
+        CostKind::Conservative => (0, committed_cost),
+    };
     tx.execute(
         "UPDATE ai_sessions
          SET actual_spent = actual_spent + ?2,
+             confirmed_spent = confirmed_spent + ?3,
+             conservative_spent = conservative_spent + ?4,
              open_reserved = MAX(0, open_reserved - ?1),
              debited = MIN(budget, actual_spent + ?2 + MAX(0, open_reserved - ?1))
-         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?3)",
-        params![reserved, committed_cost, attempt],
+         WHERE id = (SELECT session_id FROM ai_attempts WHERE id = ?5)",
+        params![
+            reserved,
+            committed_cost,
+            confirmed_delta,
+            conservative_delta,
+            attempt
+        ],
     )?;
     tx.execute(
         "UPDATE ai_consents
          SET actual_spent = actual_spent + ?2,
+             confirmed_spent = confirmed_spent + ?3,
+             conservative_spent = conservative_spent + ?4,
              open_reserved = MAX(0, open_reserved - ?1),
              debited = MIN(total, actual_spent + ?2 + MAX(0, open_reserved - ?1))
-         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?3)",
-        params![reserved, committed_cost, attempt],
+         WHERE id = (SELECT consent_id FROM ai_attempts WHERE id = ?5)",
+        params![
+            reserved,
+            committed_cost,
+            confirmed_delta,
+            conservative_delta,
+            attempt
+        ],
     )?;
     Ok(())
 }
@@ -1421,6 +1484,7 @@ fn settle_ledger(
 struct BudgetSettlement {
     released: u64,
     committed_cost: u64,
+    cost_kind: CostKind,
 }
 
 fn apply_gate_settlement(gate: &mut Gate, active: &Active, settlement: BudgetSettlement) {
@@ -1496,6 +1560,7 @@ impl Drop for ActiveGuard<'_> {
                 BudgetSettlement {
                     released: 0,
                     committed_cost: active.debit,
+                    cost_kind: CostKind::Conservative,
                 },
             );
         }
@@ -1520,13 +1585,15 @@ fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str) {
             && tx
                 .execute(
                     "UPDATE ai_attempts
-                     SET status = 'interrupted', failure = ?1, actual_cost = COALESCE(actual_cost, reserved)
+                     SET status = 'interrupted', failure = ?1,
+                         actual_cost = COALESCE(actual_cost, reserved),
+                         cost_kind = COALESCE(cost_kind, 'conservative')
                      WHERE id = ?2 AND status = 'running'",
                     params![failure, attempt],
                 )
                 .ok()
                 == Some(1)
-            && settle_ledger(&tx, attempt, reserved, reserved).is_ok()
+            && settle_ledger(&tx, attempt, reserved, reserved, CostKind::Conservative).is_ok()
         {
             let _ = tx.commit();
         }
@@ -1647,23 +1714,31 @@ impl<'a> Sink<'a> {
             let changed = tx.execute(
                 "UPDATE ai_attempts SET status = ?1, failure = ?2,
                  released = CASE WHEN ?3 > 0 THEN ?3 ELSE released END,
-                 actual_cost = ?4
-                 WHERE id = ?5 AND status = 'running'",
+                 actual_cost = ?4, cost_kind = ?5
+                 WHERE id = ?6 AND status = 'running'",
                 params![
                     status.as_str(),
                     failure,
                     released_sql,
                     committed_sql,
+                    settlement.cost_kind.as_str(),
                     self.attempt
                 ],
             )?;
             let applied = if changed == 1 {
-                settle_ledger(&tx, self.attempt, reserved_sql, committed_sql)?;
+                settle_ledger(
+                    &tx,
+                    self.attempt,
+                    reserved_sql,
+                    committed_sql,
+                    settlement.cost_kind,
+                )?;
                 settlement
             } else {
                 BudgetSettlement {
                     released: 0,
                     committed_cost: reserved,
+                    cost_kind: CostKind::Conservative,
                 }
             };
             tx.commit()?;
@@ -1686,6 +1761,7 @@ fn compute_settlement(
         return BudgetSettlement {
             released: reserved,
             committed_cost: 0,
+            cost_kind: CostKind::Confirmed,
         };
     }
     if let Some(actual) = settled_microusd {
@@ -1693,18 +1769,21 @@ fn compute_settlement(
             return BudgetSettlement {
                 released: 0,
                 committed_cost: actual,
+                cost_kind: CostKind::Confirmed,
             };
         }
         if matches!(status, Status::Complete | Status::Limited) {
             return BudgetSettlement {
                 released: reserved - actual,
                 committed_cost: actual,
+                cost_kind: CostKind::Confirmed,
             };
         }
     }
     BudgetSettlement {
         released: 0,
         committed_cost: reserved,
+        cost_kind: CostKind::Conservative,
     }
 }
 
@@ -1839,24 +1918,32 @@ impl<'a> OcrSink<'a> {
             let changed = tx.execute(
                 "UPDATE ai_attempts SET status = ?1, failure = ?2, response = ?3,
                  released = CASE WHEN ?4 > 0 THEN ?4 ELSE released END,
-                 actual_cost = ?5
-                 WHERE id = ?6 AND status = 'running'",
+                 actual_cost = ?5, cost_kind = ?6
+                 WHERE id = ?7 AND status = 'running'",
                 params![
                     status.as_str(),
                     failure,
                     response,
                     released_sql,
                     committed_sql,
+                    settlement.cost_kind.as_str(),
                     self.attempt
                 ],
             )?;
             let applied = if changed == 1 {
-                settle_ledger(&tx, self.attempt, reserved_sql, committed_sql)?;
+                settle_ledger(
+                    &tx,
+                    self.attempt,
+                    reserved_sql,
+                    committed_sql,
+                    settlement.cost_kind,
+                )?;
                 settlement
             } else {
                 BudgetSettlement {
                     released: 0,
                     committed_cost: reserved,
+                    cost_kind: CostKind::Conservative,
                 }
             };
             tx.commit()?;

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
     concat!(
@@ -23,6 +23,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("../../migrations/0005_ai_attempts.sql"),
     include_str!("../../migrations/0006_ai_ledger.sql"),
     include_str!("../../migrations/0007_ai_actual_spend.sql"),
+    include_str!("../../migrations/0008_ai_cost_kind.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);

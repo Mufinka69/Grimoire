@@ -16,7 +16,7 @@ pub(crate) mod secrets_commands;
 #[cfg(test)]
 mod adapter_tests;
 
-pub use chat::{Attempt, Chat, Consent, Failure, Mode, OcrAttempt, Status};
+pub use chat::{Attempt, Chat, Consent, CostKind, Failure, Mode, OcrAttempt, Status};
 pub use context::{
     EvidenceSlice, HistorySlice, Manifest, OcrManifest, Prepared, PreparedOcr, Source, SourceRange,
     Target,
@@ -30,6 +30,11 @@ pub(crate) fn recover_after_restart(db: &rusqlite::Connection) -> rusqlite::Resu
         "BEGIN IMMEDIATE;
          UPDATE ai_sessions
          SET actual_spent = actual_spent + COALESCE(
+                 (SELECT SUM(reserved) FROM ai_attempts
+                  WHERE ai_attempts.session_id = ai_sessions.id AND ai_attempts.status = 'running'),
+                 0
+             ),
+             conservative_spent = conservative_spent + COALESCE(
                  (SELECT SUM(reserved) FROM ai_attempts
                   WHERE ai_attempts.session_id = ai_sessions.id AND ai_attempts.status = 'running'),
                  0
@@ -48,6 +53,11 @@ pub(crate) fn recover_after_restart(db: &rusqlite::Connection) -> rusqlite::Resu
                   WHERE ai_attempts.consent_id = ai_consents.id AND ai_attempts.status = 'running'),
                  0
              ),
+             conservative_spent = conservative_spent + COALESCE(
+                 (SELECT SUM(reserved) FROM ai_attempts
+                  WHERE ai_attempts.consent_id = ai_consents.id AND ai_attempts.status = 'running'),
+                 0
+             ),
              open_reserved = MAX(0, open_reserved - COALESCE(
                  (SELECT SUM(reserved) FROM ai_attempts
                   WHERE ai_attempts.consent_id = ai_consents.id AND ai_attempts.status = 'running'),
@@ -60,7 +70,8 @@ pub(crate) fn recover_after_restart(db: &rusqlite::Connection) -> rusqlite::Resu
          UPDATE ai_attempts
          SET status = 'interrupted',
              failure = COALESCE(failure, 'processLost'),
-             actual_cost = COALESCE(actual_cost, reserved)
+             actual_cost = COALESCE(actual_cost, reserved),
+             cost_kind = COALESCE(cost_kind, 'conservative')
          WHERE status = 'running';
          COMMIT;",
     )

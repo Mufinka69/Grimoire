@@ -464,7 +464,7 @@ async fn verify_local_model_live(
 
 fn valid_digest(digest: &str) -> bool {
     let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
-    (12..=128).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn extract_verified_digest(entry: &Value) -> Option<String> {
@@ -498,8 +498,10 @@ pub(crate) fn is_remote_or_cloud_model(name: &str, meta: &Value) -> bool {
     if let Some(modelfile) = meta.get("modelfile").and_then(Value::as_str) {
         for line in modelfile.lines() {
             let trimmed = line.trim();
-            if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("FROM ") {
-                let target = trimmed[5..].trim().to_ascii_lowercase();
+            if let Some((directive, rest)) = trimmed.split_once(char::is_whitespace)
+                && directive.eq_ignore_ascii_case("FROM")
+            {
+                let target = rest.trim().to_ascii_lowercase();
                 if target.starts_with("http://")
                     || target.starts_with("https://")
                     || target.contains("ollama.com")

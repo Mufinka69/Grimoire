@@ -510,30 +510,34 @@ fn actual_spend_migration_upgrades_v6_and_preserves_open_and_settled_ledger() {
     let profile = Profile::open(&root).unwrap();
     let writer = profile.writer.lock().unwrap();
     assert_eq!(schema(&writer), SCHEMA_VERSION);
-    let (actual_spent, open_reserved): (i64, i64) = writer
+    let (actual_spent, open_reserved, confirmed_spent, conservative_spent): (i64, i64, i64, i64) =
+        writer
+            .query_row(
+                "SELECT actual_spent, open_reserved, confirmed_spent, conservative_spent FROM ai_sessions WHERE id = ?1",
+                [session],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+    assert_eq!(actual_spent, 35);
+    assert_eq!(open_reserved, 0);
+    assert_eq!(confirmed_spent + conservative_spent, actual_spent);
+
+    let (settled_cost, settled_kind): (i64, String) = writer
         .query_row(
-            "SELECT actual_spent, open_reserved FROM ai_sessions WHERE id = ?1",
-            [session],
+            "SELECT actual_cost, cost_kind FROM ai_attempts WHERE id = ?1",
+            [settled],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(actual_spent, 35);
-    assert_eq!(open_reserved, 0);
-
-    let settled_cost: i64 = writer
+    let (running_cost, running_kind): (i64, String) = writer
         .query_row(
-            "SELECT actual_cost FROM ai_attempts WHERE id = ?1",
-            [settled],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let running_cost: i64 = writer
-        .query_row(
-            "SELECT actual_cost FROM ai_attempts WHERE id = ?1",
+            "SELECT actual_cost, cost_kind FROM ai_attempts WHERE id = ?1",
             [running],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
     assert_eq!(settled_cost, 15);
+    assert_eq!(settled_kind, "conservative");
     assert_eq!(running_cost, 20);
+    assert_eq!(running_kind, "conservative");
 }

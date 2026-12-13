@@ -1298,14 +1298,16 @@ fn ollama_ndjson_text(
 fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_switch() {
     let server = LoopbackServer::start();
 
+    let vision_digest = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+    let text_digest = "1122334455667788112233445566778811223344556677881122334455667788";
     // 1. T38b discovery: local server returns vision model, text-only model, and 3 cloud/remote stubs.
     server.push(ScriptedResponse::Raw {
         status_line: "HTTP/1.1 200 OK",
         extra_headers: "Content-Type: application/json\r\n",
         body: serde_json::json!({
             "models": [
-                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "abcdef1234567890" },
-                { "name": "qwen2.5:14b", "size": 8_900_000_000u64, "digest": "1122334455667788" },
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": vision_digest },
+                { "name": "qwen2.5:14b", "size": 8_900_000_000u64, "digest": text_digest },
                 { "name": "qwen3-vl:cloud", "size": 5_000_000_000u64, "digest": "cloud111" },
                 { "name": "remote-proxy:latest", "size": 1_000u64, "remote_host": "https://ollama.com" },
                 { "name": "empty-stub:latest", "size": 0u64, "digest": "stub000" }
@@ -1479,7 +1481,7 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
         extra_headers: "Content-Type: application/json\r\n",
         body: serde_json::json!({
             "models": [
-                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "abcdef1234567890" }
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": vision_digest }
             ]
         })
         .to_string(),
@@ -1505,7 +1507,7 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
     assert_eq!(prep_o_ocr.manifest().reserved_microusd, 0);
     assert_eq!(
         prep_o_ocr.manifest().model_version.as_deref(),
-        Some("abcdef1234567890")
+        Some(vision_digest)
     );
     let appr_o_ocr = chat.approve_ocr(&prep_o_ocr).unwrap();
     let res_o_ocr = chat.send_ocr(&prep_o_ocr, appr_o_ocr).unwrap();
@@ -1514,7 +1516,7 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
     assert_eq!(draft_o.origin().provider_id, ollama::PROVIDER_ID);
     assert_eq!(
         draft_o.origin().model_version.as_deref(),
-        Some("abcdef1234567890")
+        Some(vision_digest)
     );
     assert_eq!(draft_o.origin().image_sha256, image.sha256());
     let mut rev_o = OcrReview::from_draft(draft_o);
@@ -1876,7 +1878,7 @@ fn r12_ollama_pre_inference_verification_blocks_remote_swap_digest_change_and_ov
         extra_headers: "Content-Type: application/json\r\n",
         body: serde_json::json!({
             "models": [
-                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "ffffffffffffffffffffffffffffffff" }
+                { "name": "qwen2.5vl:7b", "size": 5_200_000_000u64, "digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" }
             ]
         })
         .to_string(),
@@ -1953,4 +1955,92 @@ fn r12_ollama_pre_inference_verification_blocks_remote_swap_digest_change_and_ov
     assert_eq!(res_u.attempt.status, Status::Failed);
     assert_eq!(res_u.attempt.failure.as_deref(), Some("invalid_request"));
     assert_eq!(server.take_requests().len(), 0);
+
+    // 7. v10: Multi-byte UTF-8 lines in Modelfile never panic, and non-64-hex digests are rejected.
+    let utf8_meta = serde_json::json!({
+        "modelfile": "ąb🔥\nżółć\nFROM\t/local/qwen3-vl.gguf\n"
+    });
+    assert!(!ollama::is_remote_or_cloud_model("qwen3-vl:8b", &utf8_meta));
+    let utf8_remote_meta = serde_json::json!({
+        "modelfile": "ąb🔥\nFROM\thttps://ollama.com/library/qwen3-vl:cloud\n"
+    });
+    assert!(ollama::is_remote_or_cloud_model(
+        "qwen3-vl:8b",
+        &utf8_remote_meta
+    ));
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 200 OK",
+        extra_headers: "Content-Type: application/json\r\n",
+        body: serde_json::json!({
+            "models": [
+                { "name": "short-digest:latest", "size": 5_000_000_000u64, "digest": "abcdef1234567890" },
+                { "name": "too-long-digest:latest", "size": 5_000_000_000u64, "digest": "a".repeat(65) }
+            ]
+        })
+        .to_string(),
+    });
+    let rejected_digests = OllamaProvider::discover_loopback(&server.addr).unwrap();
+    assert!(rejected_digests.is_empty());
+    server.take_requests();
+}
+
+#[test]
+fn v10_distinguishes_confirmed_costs_from_conservatively_retained_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+    let server = LoopbackServer::start();
+
+    let store = setup_store();
+    let profile = Profile::open(&root).unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        build_registry(&server),
+        Arc::clone(&store) as Arc<dyn CredentialGate>,
+        50_000,
+    )
+    .unwrap();
+    let conv = chat.create_conversation().unwrap();
+    let tgt = target(openai::PROVIDER_ID, openai::RECIPIENT_ID, "gpt-6.2-sol");
+
+    // 1. Confirmed cost (complete with authoritative final usage: 100 in @ 2/M = 200, 20 out @ 10/M = 200 -> 400).
+    server.push(openai_sse_text(&["ok"], 100, 20));
+    let p1 = chat
+        .prepare_target(conv, &tgt, "q1".into(), vec![], &[], 500)
+        .unwrap();
+    let a1 = chat.approve(&p1).unwrap();
+    let att1 = chat.send(&p1, Mode::Manual { approval: a1 }).unwrap();
+    assert_eq!(att1.status, Status::Complete);
+    assert_eq!(att1.actual_cost_microusd, Some(400));
+    assert_eq!(att1.cost_kind, Some(crate::ai::CostKind::Confirmed));
+
+    // 2. Conservative cost (HTTP 500 error after start -> reservation retained conservatively, NOT confirmed).
+    server.push(ScriptedResponse::Raw {
+        status_line: "HTTP/1.1 500 Internal Server Error",
+        extra_headers: "",
+        body: "upstream failure".into(),
+    });
+    let p2 = chat
+        .prepare_target(conv, &tgt, "q2".into(), vec![], &[], 500)
+        .unwrap();
+    let reserved_p2 = p2.manifest().reserved_microusd;
+    let a2 = chat.approve(&p2).unwrap();
+    let att2 = chat.send(&p2, Mode::Manual { approval: a2 }).unwrap();
+    assert_eq!(att2.status, Status::Failed);
+    assert_eq!(att2.released_microusd, 0);
+    assert_eq!(att2.actual_cost_microusd, Some(reserved_p2));
+    assert_eq!(att2.cost_kind, Some(crate::ai::CostKind::Conservative));
+
+    // 3. Verify SQLite session ledger keeps confirmed_spent and conservative_spent separate while
+    //    actual_spent equals their sum for budget enforcement.
+    let writer = profile.writer.lock().unwrap();
+    let (actual_spent, confirmed_spent, conservative_spent): (i64, i64, i64) = writer
+        .query_row(
+            "SELECT actual_spent, confirmed_spent, conservative_spent FROM ai_sessions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(confirmed_spent, 400);
+    assert_eq!(conservative_spent, reserved_p2 as i64);
+    assert_eq!(actual_spent, confirmed_spent + conservative_spent);
 }
