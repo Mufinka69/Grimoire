@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
     concat!(
@@ -24,8 +24,14 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("../../migrations/0006_ai_ledger.sql"),
     include_str!("../../migrations/0007_ai_actual_spend.sql"),
     include_str!("../../migrations/0008_ai_cost_kind.sql"),
+    include_str!("../../migrations/0009_ai_cost_kind_reclassify.sql"),
 ];
-const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+/// Checksum recorded by databases created during the superseded v10.1 commit
+/// `4dc9697`, where `0008_ai_cost_kind.sql` was briefly modified before being
+/// restored and superseded by forward migration `0009_ai_cost_kind_reclassify.sql`.
+const SUPERSEDED_V10_1_MIGRATION_0008_CHECKSUM: &str =
+    "0911d8cbb6eaebda35cc6f76f1a3955ad62842318e44ddb22d006f2c8506acdd";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
@@ -164,6 +170,13 @@ pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     hex
 }
 
+fn valid_migration_checksum(version: i64, actual: &str, migration: &str) -> bool {
+    if actual == migration_checksum(migration) {
+        return true;
+    }
+    version == 8 && actual == SUPERSEDED_V10_1_MIGRATION_0008_CHECKSUM
+}
+
 fn validate_history(connection: &Connection, version: i64) -> Result<(), ProfileError> {
     if version == 0 {
         return Ok(());
@@ -175,8 +188,10 @@ fn validate_history(connection: &Connection, version: i64) -> Result<(), Profile
     for expected in 1..=version {
         let migration = MIGRATIONS[(expected - 1) as usize];
         let row = entries.next()?.ok_or(ProfileError::InvalidSchema)?;
-        if row.get::<_, i64>(0)? != expected
-            || row.get::<_, String>(1)? != migration_checksum(migration)
+        let recorded_version = row.get::<_, i64>(0)?;
+        let recorded_checksum = row.get::<_, String>(1)?;
+        if recorded_version != expected
+            || !valid_migration_checksum(expected, &recorded_checksum, migration)
         {
             return Err(ProfileError::InvalidSchema);
         }

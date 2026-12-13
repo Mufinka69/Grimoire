@@ -210,6 +210,16 @@ async function checkWorkspaceAndFailures() {
   assert.match(await evaluate('document.querySelector("[role=alert]").textContent'), /Zaktualizuj aplikację/);
   assert.equal(await evaluate('Boolean(document.querySelector("#library-panel .panel-content button"))'), false);
   console.log("T01 newer profile shows the required update");
+
+  await openPage("/tests/browser/library-failure.html?code=invalidSchema", 1280, 800);
+  await waitFor('Boolean(document.querySelector("[role=alert]"))');
+  assert.equal(await evaluate('document.querySelector("#library-panel [role=alert]").textContent'), "Syntetyczny błąd odczytu");
+  assert.equal(await evaluate('Boolean(document.querySelector("#library-panel .panel-content button"))'), false);
+  await evaluate('document.querySelector(".first-note-button").click()');
+  await waitFor('Boolean(document.querySelector(".operation-error"))');
+  assert.match(await evaluate('document.querySelector(".operation-error").textContent'), /Nie można utworzyć notatki: Syntetyczny błąd odczytu/);
+  console.log("v10.1 invalidSchema surfaces real profile error and blocks silent note-creation failure");
+
   await checkFolderRetry();
 }
 

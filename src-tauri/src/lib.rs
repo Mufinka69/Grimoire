@@ -13,13 +13,19 @@ mod pdf_reader;
 mod storage;
 mod tex_export;
 
+use std::borrow::Cow;
+
 use library_commands::ProfileState;
 use serde::Serialize;
+
+/// Compile-time build marker kept in `.rodata` so local launchers can distinguish
+/// a real MathNotes binary from a test probe build (`tests/desktop`) statically.
+pub const BUILD_MARKER: &str = env!("MATHNOTES_BUILD_MARKER");
 
 #[derive(Clone, Serialize)]
 struct CommandError {
     code: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current: Option<Box<library::Note>>,
 }
@@ -29,15 +35,61 @@ impl From<storage::ProfileError> for CommandError {
         match error {
             storage::ProfileError::NewerSchema => Self {
                 code: "newerSchema",
-                message: "Profil wymaga nowszej wersji MathNotes.",
+                message: Cow::Borrowed("Profil wymaga nowszej wersji MathNotes."),
                 current: None,
             },
             storage::ProfileError::Locked => Self {
                 code: "profileLocked",
-                message: "Użyj wcześniej otwartego okna MathNotes i spróbuj ponownie.",
+                message: Cow::Borrowed(
+                    "Użyj wcześniej otwartego okna MathNotes i spróbuj ponownie.",
+                ),
                 current: None,
             },
-            _ => Self::profile_unavailable(),
+            storage::ProfileError::InvalidSchema => {
+                eprintln!("[mathnotes] profile error: {error}");
+                Self {
+                    code: "invalidSchema",
+                    message: Cow::Borrowed(
+                        "Schemat lokalnego profilu MathNotes jest niezgodny lub uszkodzony (błąd weryfikacji historii migracji SQLite).",
+                    ),
+                    current: None,
+                }
+            }
+            storage::ProfileError::UnsafePath => {
+                eprintln!("[mathnotes] profile error: {error}");
+                Self {
+                    code: "unsafePath",
+                    message: Cow::Borrowed(
+                        "Katalog lub plik lokalnego profilu MathNotes ma nieprawidłowe uprawnienia albo nie jest zwykłym plikiem.",
+                    ),
+                    current: None,
+                }
+            }
+            storage::ProfileError::Io(ref io_err) => {
+                eprintln!("[mathnotes] profile error: {error}");
+                Self {
+                    code: "profileUnavailable",
+                    message: Cow::Owned(format!(
+                        "Nie można otworzyć lokalnego profilu MathNotes (błąd I/O: {:?}).",
+                        io_err.kind()
+                    )),
+                    current: None,
+                }
+            }
+            storage::ProfileError::Sqlite(ref sql_err) => {
+                eprintln!("[mathnotes] profile error: {error}");
+                let detail = sql_err
+                    .sqlite_error_code()
+                    .map(|code| format!("{code:?}"))
+                    .unwrap_or_else(|| "błąd bazy".to_owned());
+                Self {
+                    code: "profileUnavailable",
+                    message: Cow::Owned(format!(
+                        "Nie można otworzyć lokalnego profilu MathNotes (SQLite: {detail})."
+                    )),
+                    current: None,
+                }
+            }
         }
     }
 }
@@ -46,7 +98,7 @@ impl CommandError {
     fn profile_unavailable() -> Self {
         Self {
             code: "profileUnavailable",
-            message: "Nie można otworzyć lokalnego profilu MathNotes.",
+            message: Cow::Borrowed("Nie można otworzyć lokalnego profilu MathNotes."),
             current: None,
         }
     }
@@ -114,4 +166,36 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_errors_map_to_distinct_typed_command_errors() {
+        let invalid = CommandError::from(storage::ProfileError::InvalidSchema);
+        assert_eq!(invalid.code, "invalidSchema");
+        assert!(invalid.message.contains("migracji SQLite"));
+
+        let unsafe_path = CommandError::from(storage::ProfileError::UnsafePath);
+        assert_eq!(unsafe_path.code, "unsafePath");
+        assert!(unsafe_path.message.contains("uprawnienia"));
+
+        let newer = CommandError::from(storage::ProfileError::NewerSchema);
+        assert_eq!(newer.code, "newerSchema");
+
+        let locked = CommandError::from(storage::ProfileError::Locked);
+        assert_eq!(locked.code, "profileLocked");
+
+        let io_err = CommandError::from(storage::ProfileError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )));
+        assert_eq!(io_err.code, "profileUnavailable");
+        assert!(io_err.message.contains("PermissionDenied"));
+
+        assert!(BUILD_MARKER.contains("SCHEMA_VERSION=9"));
+        assert!(BUILD_MARKER.contains("IPC_OLLAMA_STATUS=1"));
+    }
 }

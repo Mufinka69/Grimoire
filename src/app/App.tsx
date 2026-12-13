@@ -44,6 +44,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   const [busy, setBusy] = useState(false);
   const [operationError, setOperationError] = useState("");
   const [operationStatus, setOperationStatus] = useState("");
+  const [libraryError, setLibraryError] = useState("");
   const [pdfDocument, setPdfDocument] = useState<PdfInfo>();
   const [pdfImportId, setPdfImportId] = useState<string>();
   const [ocrOpen, setOcrOpen] = useState(false);
@@ -199,6 +200,12 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   function showNewNote() {
     if (compact) setDrawer("library");
     else setWidePanels((previous) => ({ ...previous, library: true }));
+    if (libraryError) {
+      setOperationError(`Nie można utworzyć notatki: ${libraryError}`);
+      setFocusTarget("library");
+      return;
+    }
+    setOperationError("");
     setCreateRequest((previous) => previous + 1);
   }
 
@@ -404,6 +411,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
           </header>
           <div className="panel-content">
             <LibraryList library={library} selectedId={active?.id} refresh={refresh} createRequest={createRequest} locked={busy} onSelect={(item) => void selectItem(item)} onCreate={createNote} onFolders={setFolders}
+              onLibraryError={setLibraryError}
               onImportPdf={pdf ? (id) => void importPdf(id) : undefined}
               onCancelImport={pdfImportId ? () => void cancelPdfImport() : undefined} />
           </div>

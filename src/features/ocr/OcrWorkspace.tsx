@@ -41,7 +41,14 @@ interface OcrWorkspaceProps {
 type Status = { message: string; error?: boolean };
 
 function displayError(error: unknown, fallback: string) {
-  if (typeof error === "object" && error && "message" in error && typeof error.message === "string") return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "object" && error) {
+    const code = "code" in error && typeof error.code === "string" ? error.code : "";
+    const message = "message" in error && typeof error.message === "string" ? error.message.trim() : "";
+    if (message) return message;
+    if (code) return `${fallback} (${code})`;
+  }
   return fallback;
 }
 

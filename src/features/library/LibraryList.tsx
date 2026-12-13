@@ -11,11 +11,32 @@ type LibraryState =
 
 function libraryFailure(error: unknown): LibraryState {
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  const detail = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+    ? error.message.trim()
+    : "";
   switch (code) {
     case "newerSchema":
       return { status: "failed", message: "Profil wymaga nowszej wersji MathNotes. Zaktualizuj aplikację.", canRetry: false };
     case "profileLocked":
       return { status: "failed", message: "Profil jest otwarty w innej instancji MathNotes. Zamknij ją i spróbuj ponownie.", canRetry: true };
+    case "invalidSchema":
+      return {
+        status: "failed",
+        message: detail || "Schemat lokalnego profilu MathNotes jest niezgodny lub uszkodzony.",
+        canRetry: false,
+      };
+    case "unsafePath":
+      return {
+        status: "failed",
+        message: detail || "Katalog lub plik lokalnego profilu MathNotes ma nieprawidłowe uprawnienia.",
+        canRetry: false,
+      };
+    case "profileUnavailable":
+      return {
+        status: "failed",
+        message: detail || "Nie można otworzyć lokalnego profilu MathNotes.",
+        canRetry: true,
+      };
     default:
       return { status: "failed", message: "Nie udało się wczytać biblioteki.", canRetry: true };
   }
@@ -49,11 +70,12 @@ interface LibraryListProps {
   onSelect(item: LibraryItem): void;
   onCreate(title: string, folderId: string | null): Promise<Note | undefined>;
   onFolders(folders: readonly Folder[]): void;
+  onLibraryError?(message: string): void;
   onImportPdf?(folderId: string | null): void;
   onCancelImport?(): void;
 }
 
-export function LibraryList({ library, selectedId, refresh, createRequest, locked, onSelect, onCreate, onFolders, onImportPdf, onCancelImport }: LibraryListProps) {
+export function LibraryList({ library, selectedId, refresh, createRequest, locked, onSelect, onCreate, onFolders, onLibraryError, onImportPdf, onCancelImport }: LibraryListProps) {
   const [state, setState] = useState<LibraryState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [folder, setFolder] = useState<string | null>(null);
@@ -83,11 +105,18 @@ export function LibraryList({ library, selectedId, refresh, createRequest, locke
     setSearchIssue("");
     const timer = window.setTimeout(() => {
       listItems(library, search, count).then(
-        (result) => { if (current) setState({ status: "ready", ...result }); },
+        (result) => {
+          if (!current) return;
+          setState({ status: "ready", ...result });
+          onLibraryError?.("");
+        },
         (error: unknown) => {
           if (!current) return;
-          if (!search) setState(libraryFailure(error));
-          else {
+          if (!search) {
+            const failure = libraryFailure(error);
+            setState(failure);
+            if (failure.status === "failed") onLibraryError?.(failure.message);
+          } else {
             setState({ status: "ready", items: [], more: false });
             setSearchIssue(libraryMessage(error, "Nie udało się przeszukać biblioteki."));
           }
@@ -98,7 +127,7 @@ export function LibraryList({ library, selectedId, refresh, createRequest, locke
       current = false;
       window.clearTimeout(timer);
     };
-  }, [library, attempt, refresh, query, count]);
+  }, [library, attempt, refresh, query, count, onLibraryError]);
 
   useEffect(() => {
     let current = true;

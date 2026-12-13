@@ -16,7 +16,7 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CompileError {
     code: &'static str,
-    message: &'static str,
+    message: std::borrow::Cow<'static, str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<String>,
 }
@@ -63,7 +63,7 @@ impl From<Error> for CompileError {
         };
         Self {
             code,
-            message,
+            message: std::borrow::Cow::Borrowed(message),
             diagnostic,
         }
     }

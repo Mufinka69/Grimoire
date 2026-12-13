@@ -742,3 +742,209 @@ fn cost_kind_migration_0008_classifies_incomplete_and_non_final_usage_conservati
         assert_eq!(confirmed + conservative, actual);
     }
 }
+
+#[test]
+fn migration_0009_upgrades_existing_v10_schema_8_db_preserves_notes_and_reclassifies_costs() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+
+    // Build an existing v10 database at schema version 8 using immutable migrations 1..=8.
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..7].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+
+    // Seed user note + folder + v7 incomplete usage attempt BEFORE applying v10 migration 0008.
+    before
+        .execute(
+            "INSERT INTO folders (id, name) VALUES ('f0000000-0000-4000-8000-000000000001', 'Analiza')",
+            [],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO notes (id, title, folder_id) VALUES ('n0000000-0000-4000-8000-000000000001', 'Notatka użytkownika', 'f0000000-0000-4000-8000-000000000001')",
+            [],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO note_working_copies (note_id, latex, generation) VALUES ('n0000000-0000-4000-8000-000000000001', 'Treść zachowana', 1)",
+            [],
+        )
+        .unwrap();
+
+    let session = "41111111-1111-4111-8111-111111111111";
+    let conv = "42222222-2222-4222-8222-222222222222";
+    before
+        .execute(
+            "INSERT INTO ai_sessions (id, budget, debited, actual_spent, open_reserved)
+             VALUES (?1, 500, 110, 110, 0)",
+            [session],
+        )
+        .unwrap();
+    before
+        .execute("INSERT INTO ai_conversations (id) VALUES (?1)", [conv])
+        .unwrap();
+    // Incomplete usage (outputTokens: null) — v10 migration 0008 wrongly marks this 'confirmed'.
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, actual_cost, status, usage, session_id)
+             VALUES ('b0000000-0000-4000-8000-000000000001', ?1, '{\"price_version\":\"2026-12-12\"}',
+                 ?2, 'manual', '{}', 60, 0, 60, 'complete',
+                 '{\"inputTokens\":100,\"outputTokens\":null,\"final\":true}', ?3)",
+            params![conv, "1".repeat(64), session],
+        )
+        .unwrap();
+    // Complete valid final usage — remains 'confirmed'.
+    before
+        .execute(
+            "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
+                 authorization, reserved, released, actual_cost, status, usage, session_id)
+             VALUES ('b0000000-0000-4000-8000-000000000002', ?1, '{\"price_version\":\"2026-12-12\"}',
+                 ?2, 'manual', '{}', 60, 10, 50, 'complete',
+                 '{\"inputTokens\":100,\"outputTokens\":40,\"final\":true}', ?3)",
+            params![conv, "2".repeat(64), session],
+        )
+        .unwrap();
+
+    // Apply immutable v10 migration 0008 exactly as shipped in commit 0670dcf.
+    let m8 = MIGRATIONS[7];
+    before.execute_batch(m8).unwrap();
+    before
+        .execute(
+            "INSERT INTO schema_migrations (version, checksum) VALUES (8, ?1)",
+            [migration_checksum(m8)],
+        )
+        .unwrap();
+    before.pragma_update(None, "user_version", 8i64).unwrap();
+
+    // Confirm v10 migration 0008 indeed had the misclassification before v9 runs.
+    let pre_kind: String = before
+        .query_row(
+            "SELECT cost_kind FROM ai_attempts WHERE id = 'b0000000-0000-4000-8000-000000000001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pre_kind, "confirmed");
+    drop(before);
+
+    // Opening with current Profile::open must upgrade 8 -> 9 cleanly, keep notes, and fix cost_kind.
+    let profile = Profile::open(&root).unwrap();
+    let writer = profile.writer.lock().unwrap();
+    assert_eq!(schema(&writer), SCHEMA_VERSION);
+
+    let title: String = writer
+        .query_row(
+            "SELECT title FROM notes WHERE id = 'n0000000-0000-4000-8000-000000000001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Notatka użytkownika");
+
+    let post_incomplete: String = writer
+        .query_row(
+            "SELECT cost_kind FROM ai_attempts WHERE id = 'b0000000-0000-4000-8000-000000000001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let post_valid: String = writer
+        .query_row(
+            "SELECT cost_kind FROM ai_attempts WHERE id = 'b0000000-0000-4000-8000-000000000002'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(post_incomplete, "conservative");
+    assert_eq!(post_valid, "confirmed");
+
+    let (confirmed, conservative): (i64, i64) = writer
+        .query_row(
+            "SELECT confirmed_spent, conservative_spent FROM ai_sessions WHERE id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(confirmed, 50);
+    assert_eq!(conservative, 60);
+
+    // Backup for schema-8 must exist.
+    let backups: Vec<_> = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("schema-8-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+}
+
+#[test]
+fn migration_0009_accepts_superseded_4dc9697_v8_checksum_and_rejects_tampered_checksum() {
+    // 1. Database created on superseded commit 4dc9697 upgrades 8 -> 9 cleanly.
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile-4dc9697");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..8].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        let checksum = if version == 8 {
+            SUPERSEDED_V10_1_MIGRATION_0008_CHECKSUM.to_owned()
+        } else {
+            migration_checksum(migration)
+        };
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, checksum],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    drop(before);
+
+    let profile = Profile::open(&root).unwrap();
+    assert_eq!(schema(&profile.writer.lock().unwrap()), SCHEMA_VERSION);
+    drop(profile);
+
+    // 2. Arbitrary tampered checksum at version 8 is still strictly rejected fail-closed.
+    let root_bad = temporary.path().join("profile-tampered");
+    create_private_dir(&root_bad).unwrap();
+    create_private_dir(&root_bad.join("objects")).unwrap();
+    let bad = Connection::open(root_bad.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..8].iter().enumerate() {
+        let version = (index + 1) as i64;
+        bad.execute_batch(migration).unwrap();
+        let checksum = if version == 8 {
+            "f".repeat(64)
+        } else {
+            migration_checksum(migration)
+        };
+        bad.execute(
+            "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+            params![version, checksum],
+        )
+        .unwrap();
+        bad.pragma_update(None, "user_version", version).unwrap();
+    }
+    drop(bad);
+
+    assert!(matches!(
+        Profile::open(&root_bad),
+        Err(ProfileError::InvalidSchema)
+    ));
+}

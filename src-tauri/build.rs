@@ -20,8 +20,35 @@ fn build_local_tex_helper() {
     assert!(status.success(), "local LaTeX helper build failed");
 }
 
+fn detect_frontend_kind() -> &'static str {
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    println!("cargo:rerun-if-changed=../dist/index.html");
+    if let Ok(cfg) = env::var("TAURI_CONFIG") {
+        let lower = cfg.to_ascii_lowercase();
+        if lower.contains("frontenddist")
+            || lower.contains("tests/desktop")
+            || lower.contains("pdf-probe")
+        {
+            return "probe";
+        }
+    }
+    if let Ok(html) = std::fs::read_to_string("../dist/index.html") {
+        if html.contains("Odbiór IPC i CSP") || html.contains("probe.js") {
+            return "probe";
+        }
+        if html.contains("<div id=\"root\">") {
+            return "app";
+        }
+    }
+    "dev"
+}
+
 fn main() {
     build_local_tex_helper();
+    let frontend_kind = detect_frontend_kind();
+    println!(
+        "cargo:rustc-env=MATHNOTES_BUILD_MARKER=MATHNOTES_FRONTEND_KIND={frontend_kind};SCHEMA_VERSION=9;IPC_OLLAMA_STATUS=1"
+    );
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "library_list",

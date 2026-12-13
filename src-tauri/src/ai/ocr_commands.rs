@@ -1027,12 +1027,7 @@ pub(crate) async fn ai_ocr_ollama_prepare_manifest(
 ) -> Result<OllamaOcrManifestDto, OcrCommandError> {
     let profile = library_commands::get_profile(&app, &profile_state)
         .await
-        .map_err(|_| {
-            OcrCommandError::new(
-                "storageUnavailable",
-                "Nie można otworzyć lokalnego profilu MathNotes.",
-            )
-        })?;
+        .map_err(|err| OcrCommandError::new(err.code, err.message.into_owned()))?;
     let local = Arc::clone(ollama_state.inner());
     spawn_os_blocking(
         move || prepare_ollama_manifest_with_profile(&local, &profile, input),

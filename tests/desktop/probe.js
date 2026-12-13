@@ -229,11 +229,27 @@ async function checkOcrNativeIpc() {
   log("OK natywne IPC OCR: catalog (4 dostawców), R13 PNG z tEXt oczyszczony bez obrotu, prepare (obrót+kadr+SHA-256), estimate (OpenAI/Gemini/Ollama), odmowa tekstu oraz bramy lokalnego OCR Ollama (unapproved/unverifiedModel)");
 }
 
+function formatError(error) {
+  if (error instanceof Error) return error.message || error.name;
+  if (error && typeof error === "object") {
+    const code = "code" in error && typeof error.code === "string" ? error.code : "";
+    const message = "message" in error && typeof error.message === "string" ? error.message : "";
+    if (code && message) return `${code}: ${message}`;
+    if (message) return message;
+    try {
+      return JSON.stringify(error);
+    } catch {
+      // fall through
+    }
+  }
+  return String(error);
+}
+
 try {
   await checkT02();
   await checkT05();
   await checkOcrNativeIpc();
   log("PASS P1");
 } catch (error) {
-  log(`FAIL ${String(error)}`);
+  log(`FAIL ${formatError(error)}`);
 }

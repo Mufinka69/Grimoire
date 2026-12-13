@@ -42,7 +42,7 @@ impl From<library::Error> for CommandError {
         };
         Self {
             code,
-            message,
+            message: std::borrow::Cow::Borrowed(message),
             current,
         }
     }

@@ -1,8 +1,8 @@
-# MathNotes · stan przekazania (v10.1 · rzeczywisty OCR w GUI Tauri, Thinking vs Instruct, JSON Schema, mostek HMAC, migracja 0008)
+# MathNotes · stan przekazania (v10.1-fix · naprawa regresji istniejących baz v8, selekcji binarium launchera i raportowania błędów)
 
 ## Gałąź, punkty przywracania i stan Git
 
-- **Gałąź robocza:** `review/v10` (kontynuacja od warunkowo zaakceptowanego v10 `0670dcfc2f53929f4ea6262e6b1c7a432b0968c1`; gotowa do **zewnętrznej recenzji v10.1**; **nie scalać do `master` przed odbiorem właściciela**).
+- **Gałąź robocza:** `review/v10` (kontynuacja od `4dc9697`; gotowa do **zewnętrznej recenzji v10.1**; **nie scalać do `master` przed odbiorem właściciela**).
 - **Główna gałąź produkcyjna:** `master` (odebrany v7, `e1aac572e60467281ad528b0700d42530f0c5584`).
 - **Zachowane wcześniejsze gałęzie (niemodyfikowane):**
   - `review/v9` → `d39c3d8432617870f4668c47fe2bb497d49f2d7d` (warunkowo zaakceptowane v9.2)
@@ -28,20 +28,23 @@
 5. **Skrypt uruchomieniowy jednym poleceniem i bezpieczeństwo mostka lokalnego:**
    - [tools/ocr/run-mathnotes-isolated.sh](tools/ocr/run-mathnotes-isolated.sh) uruchamia izolowane Ollama + MathNotes w jednym terminalu i automatycznie zamyka procesy oraz usuwa token przy wyjściu.
    - [tools/ocr/isolated-ollama-bridge.py](tools/ocr/isolated-ollama-bridge.py) + [tools/ocr/run-ollama-isolated.sh](tools/ocr/run-ollama-isolated.sh) + [ollama.rs](src-tauri/src/ai/ollama.rs) / [ocr_commands.rs](src-tauri/src/ai/ocr_commands.rs): wzajemne uwierzytelnienie token (`0600`, poza przestrzenią montowań `bwrap`) + HMAC-SHA256 (`X-MathNotes-Bridge-Proof`), blokada `Origin` i fałszywego `Host`, biała lista 3 ścieżek (`/api/tags`, `/api/show`, `/api/chat`), brak cichego powrotu na `:11434` przy błędnym `MATHNOTES_OLLAMA_URL`, tryb fail-closed `MATHNOTES_OLLAMA_REQUIRE_ISOLATED=1`.
-6. **Naprawa migracji `0008`:**
-   - [0008_ai_cost_kind.sql](src-tauri/migrations/0008_ai_cost_kind.sql) weryfikuje kompletność i finalność raportu `usage` przez SQLite JSON1 (`json_valid`, obiekt JSON, `$.final == true`, nieujemne całkowite `inputTokens`/`outputTokens`, brak `price_version: null`), zamiast luźnego `usage IS NOT NULL`, klasyfikując niepełne/niefinalne raporty konserwatywnie.
+6. **Naprawa regresji migracji `0008` → `0009`, launchera i raportowania błędów (v10.1-fix):**
+   - Przywrócono niezmienną migrację [0008_ai_cost_kind.sql](src-tauri/migrations/0008_ai_cost_kind.sql) (`4d6a1abad...` z `0670dcf`) i przeniesiono rygorystyczną klasyfikację JSON1 do nowej migracji [0009_ai_cost_kind_reclassify.sql](src-tauri/migrations/0009_ai_cost_kind_reclassify.sql) (`SCHEMA_VERSION = 9`), z obsługą upgrade'u baz z `0670dcf` i `4dc9697` oraz dalszym odrzucaniem zmodyfikowanych checksumów w [storage/mod.rs](src-tauri/src/storage/mod.rs). Rozwiązuje błąd wczytywania biblioteki i tworzenia notatek na istniejących bazach bez usuwania danych użytkownika.
+   - Wprowadzono deterministyczny znacznik `.rodata` (`MATHNOTES_BUILD_MARKER` w [build.rs](src-tauri/build.rs), [lib.rs](src-tauri/src/lib.rs), [main.rs](src-tauri/src/main.rs)) oraz statyczną weryfikację znacznika `app` i świeżości w [tools/ocr/run-mathnotes-isolated.sh](tools/ocr/run-mathnotes-isolated.sh) (`--check-binary`, `--release`), a także przebudowano czyste binarium release z `dist/`. Eliminuje uruchamianie starego/testowego frontendu „Odbiór IPC i CSP”.
+   - Zastąpiono generyczne ukrywanie błędów i `[object Object]` typowanymi komunikatami w [lib.rs](src-tauri/src/lib.rs) (`invalidSchema`, `unsafePath`, szczegóły I/O i SQLite), [LibraryList.tsx](src/features/library/LibraryList.tsx), [App.tsx](src/app/App.tsx), [useNoteDraft.ts](src/features/editor/useNoteDraft.ts), [ocr_commands.rs](src-tauri/src/ai/ocr_commands.rs) i [probe.js](tests/desktop/probe.js).
 
 ## Wyniki testów regresji (Arch Linux x86_64, `rustc 1.100.1`, `--locked --offline`)
 
-- `python3 -B tests/desktop/live_ocr_flow.py` (natywne okno Tauri WebKitGTK + izolowany `qwen3-vl:8b-instruct`): **PASS**
-- `bash tools/ocr/run-ollama-isolated.sh --verify-only`: **PASS** (jądro IPv4/IPv6 `ENETUNREACH`, wagi `EROFS`, niewidoczność tokenu w `bwrap`, mostek `403` bez tokenu/`Origin`/`/api/pull`, dowód HMAC OK)
-- `bash tools/ocr/run-mathnotes-isolated.sh --binary <probe>`: **PASS** (pełny cykl życia + sprzątanie)
-- `bash tools/secrets/run-private-keyring-test.sh`: **PASS (kod wyjścia `0`)** — Etap 1 PASS (0.07 s) + Etap 2 PASS (0.89 s)
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --lib`: **88 passed, 0 failed, 3 ignored**
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --features local-latex --lib`: **89 passed, 0 failed, 4 ignored** (2.20 s)
+- `python3 -B tests/desktop/v10_1_regression_flow.py` (domyślny `bash tools/ocr/run-mathnotes-isolated.sh` bez `--dev`, istniejąca baza v10 schema 8 → v9, biblioteka, nowa notatka, izolowany OCR `qwen3-vl:8b-instruct` + sprzątanie): **PASS**
+- Natywna próba na jednorazowej kopii rzeczywistego profilu użytkownika (`~/.local/share/com.mathnotes.app/profile` → `/tmp`, oryginał nietknięty): **PASS** (`user_version=9`, `3` istniejące + `1` nowa notatka, `1` folder)
+- `run-mathnotes-isolated.sh --check-binary` (odrzucenie starej sondy z 12.12, syntetycznej `probe` i `stale`; akceptacja świeżego `release`) + `--print-build-info`: **PASS**
+- `bash tools/ocr/run-ollama-isolated.sh --verify-only`: **PASS**
+- `bash tools/secrets/run-private-keyring-test.sh`: **PASS (kod wyjścia `0`)** — Etap 1 PASS (0.03 s) + Etap 2 PASS (0.88 s)
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --lib`: **91 passed, 0 failed, 3 ignored**
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline --features local-latex --lib`: **92 passed, 0 failed, 4 ignored** (2.19 s)
 - `cargo fmt --check` + `cargo clippy --locked --offline --all-targets -- -D warnings`: **PASS**
-- `pnpm build`: **PASS** (733 ms)
-- `node tests/ocr/check.mjs` (Firefox BiDi): **PASS** (`Runtime fetch attempts: 0`)
+- `pnpm build`: **PASS** (780 ms)
+- `node tests/browser/workspace.mjs` + `node tests/ocr/check.mjs` (Firefox BiDi): **PASS** (`Runtime fetch attempts: 0`)
 - Szczegóły: [docs/OCR_EVALUATION.md](docs/OCR_EVALUATION.md) · [reports/TEST_RESULTS.md](reports/TEST_RESULTS.md) · [reports/REVIEWER.md](reports/REVIEWER.md) · [reports/ARCHITECT.md](reports/ARCHITECT.md)
 
 ## Pozostałe blokady i ograniczenia
