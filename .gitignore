@@ -16,6 +16,10 @@ __pycache__/
 # Historyczne archiwa recenzyjne przechowywane lokalnie
 /mathnotes-review*.tar.gz
 
+# Prywatny zbiór danych OCR (nigdy nie commitować ani nie wypychać)
+private_ocr_dataset/
+/private_ocr_dataset/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
