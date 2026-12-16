@@ -560,10 +560,18 @@ def summarize_technical_run(run_items: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "count": n,
         "jsonValidCount": sum(1 for x in run_items if x.get("jsonValid")),
-        "rawSyntaxValidCount": sum(1 for x in run_items if x.get("rawSyntax", {}).get("syntaxValid")),
-        "rawKatexCleanCount": sum(1 for x in run_items if x.get("rawSyntax", {}).get("katexRenderClean")),
-        "normSyntaxValidCount": sum(1 for x in run_items if x.get("normSyntax", {}).get("syntaxValid")),
-        "normKatexCleanCount": sum(1 for x in run_items if x.get("normSyntax", {}).get("katexRenderClean")),
+        "rawSyntaxValidCount": sum(
+            1 for x in run_items if x.get("jsonValid") and x.get("rawSyntax", {}).get("syntaxValid")
+        ),
+        "rawKatexCleanCount": sum(
+            1 for x in run_items if x.get("jsonValid") and x.get("rawSyntax", {}).get("katexRenderClean")
+        ),
+        "normSyntaxValidCount": sum(
+            1 for x in run_items if x.get("jsonValid") and x.get("normSyntax", {}).get("syntaxValid")
+        ),
+        "normKatexCleanCount": sum(
+            1 for x in run_items if x.get("jsonValid") and x.get("normSyntax", {}).get("katexRenderClean")
+        ),
         "totalBlocks": sum(x.get("blockCount", 0) for x in run_items),
         "totalMathBlocks": sum(x.get("mathBlockCount", 0) for x in run_items),
         "totalIllegibleBlocks": sum(x.get("illegibleBlockCount", 0) for x in run_items),
