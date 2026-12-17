@@ -13,17 +13,17 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Wybierz **Nowa notatka** albo otwórz istniejącą w **Bibliotece**. Wpisz np. `Suma: $s_n=\sum_{k=1}^n k$.` Oddziel dłuższy wzór przez `\[ … \]`. Widok **Źródło i podgląd** pokazuje oba panele obok siebie. Zmień tytuł lub przenieś pozycję przez **Tytuł i folder**. Pole wyszukiwania przeszukuje tytuły i aktualnie zapisaną treść.
+Wybierz **Nowa notatka** albo otwórz istniejącą w **Bibliotece**. Wpisz np. `Suma: $s_n=\sum_{k=1}^n k$.` Oddziel dłuższy wzór przez `\[ … \]`. Widok **Źródło i podgląd** pokazuje oba panele obok siebie. Zmień tytuł dokumentu przez bibliotekę, menu kontekstowe lub skrót **F2**, a przenieś go przeciąganiem albo z menu kontekstowego. Pole wyszukiwania przeszukuje tytuły i aktualnie zapisaną treść.
 
 Zmiany zapisują się po 750 ms bezczynności, najpóźniej co 5 sekund podczas ciągłego pisania. **Plik → Zapisz** i **Ctrl+S** wymuszają trwały zapis i zachowują wersję, jeśli treść różni się od ostatniej w historii. Punkt okresowy powstaje po 10 minutach pracy ze zmianami. W **Historii** można porównać tekst, przywrócić wersję i wrócić do stanu sprzed przywrócenia. Przy konflikcie wybierz zapis swojego szkicu albo wczytanie wersji z dysku po porównaniu obu treści.
 
-### Biblioteka v10.3
+### Biblioteka i nawigacja (v10.3 / v10.3.1)
 
-**Ctrl+B** ukrywa lub pokazuje panel. **Ctrl+P** otwiera wyszukiwanie po fragmentach nazw i frazach w treści notatek. Strzałka w dół przenosi fokus do drzewa. Strzałki w lewo i prawo zwijają i rozwijają foldery. **Enter** otwiera dokument, **F2** zmienia nazwę, **Delete** otwiera potwierdzenie przeniesienia do kosza, **Escape** zamyka menu. W polach edycji skróty biblioteki pozostają nieaktywne.
+Przycisk panelu bocznego w lewym górnym rogu oraz **Ctrl+B** zwijają lub rozwijają bibliotekę bez przesuwania pozostałych elementów nagłówka. **Ctrl+P** otwiera wyszukiwanie po fragmentach nazw i frazach w treści notatek. Strzałka w dół przenosi fokus do drzewa. Strzałki w lewo i prawo (albo ikona strzałki przy folderze i dwuklik) zwijają i rozwijają foldery niezależnie od ich zaznaczania. Pojedyncze kliknięcie folderu wybiera go jako aktywny folder i aktualizuje klikalną ścieżkę nawigacyjną (`Biblioteka / …`) bez zmiany pozycji przewijania. **Enter** otwiera dokument, **F2** zmienia nazwę zaznaczonej pozycji lub aktywnego dokumentu, **Delete** otwiera potwierdzenie przeniesienia do kosza, **Escape** zamyka menu i okna dialogowe. W polach edycji skróty biblioteki pozostają nieaktywne.
 
-Kliknij folder, aby utworzyć w nim notatkę, podfolder albo zaimportować PDF. Wybierz **Wszystkie pliki**, aby wrócić na poziom główny. Przenieś pozycję myszą na folder lub na **Wszystkie pliki**. Prawy przycisk, wielokropek lub **Shift+F10** otwiera menu, w tym przenoszenie i ulubione. Ustawienia na dole pozwalają ukrywać sekcje, czyścić ostatnie i zwijać foldery. Kosz przywraca pozycje w dotychczasowym miejscu. Najpierw przywróć ich rodzica. Usuwać można tylko puste foldery.
+Kliknij folder, aby utworzyć w nim notatkę, podfolder albo zaimportować PDF. Kliknij dowolny element ścieżki nawigacyjnej (lub **Wszystkie pliki**), aby przejść do wybranego folderu nadrzędnego albo poziomu głównego. Przenieś pozycję myszą na folder, na element ścieżki albo na **Wszystkie pliki**. Prawy przycisk, wielokropek lub **Shift+F10** otwiera menu kontekstowe, które (podobnie jak menu **Plik**) zamyka się automatycznie po kliknięciu poza nim, wybraniu polecenia, otwarciu innego menu, przejściu do innej części aplikacji lub naciśnięciu **Escape**. Ustawienia na dole pozwalają ukrywać sekcje, czyścić ostatnie i zwijać foldery. Kosz przywraca pozycje w dotychczasowym miejscu. Najpierw przywróć ich rodzica. Usuwać można tylko puste foldery.
 
-**Zdjęcie notatki** przyjmuje statyczny PNG, JPEG i WebP niezależnie od rozszerzenia. To wejście do sesji OCR. W drzewie przechowywane są notatki ze źródłem LaTeX i dokumenty PDF.
+**Zdjęcie notatki** otwiera okno transkrypcji z widocznym przyciskiem **×** w prawym górnym rogu, przyciskiem **Anuluj** oraz obsługą **Escape**. Zamknięcie z niezapisanym wynikiem transkrypcji lub trwającą operacją OCR wymaga potwierdzenia i bezpiecznie przerywa aktywne zadanie OCR bez pozostawiania procesów w tle. Importer przyjmuje statyczny PNG, JPEG i WebP niezależnie od rozszerzenia. W drzewie przechowywane są notatki ze źródłem LaTeX i dokumenty PDF.
 
 Zmień szerokość panelu strzałkami po przejściu klawiszem `Tab` na separator. W małym oknie `Escape` zamyka szufladę i przenosi fokus na przycisk jej otwierania.
 

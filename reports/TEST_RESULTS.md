@@ -1,4 +1,45 @@
-# Wyniki prób · v10.3
+# Wyniki prób · v10.3.1
+
+18 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox headless BiDi, WebKitGTK (Tauri 2). Kod aplikacji i testów w commicie `43cc9af055273afab04e0a285364e8b26ac2ee68` na gałęzi `review/v10.3.1` (baza: `review/v10.3` `70ec516`). Budżet zewnętrznych API = **0 USD**, bez pobierania modeli, bez prywatnych danych.
+
+## Wyniki wykonanych prób · v10.3.1
+
+| Próba | Polecenie / zakres | Wynik |
+|---|---|---|
+| Rust formatowanie | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | **PASS** (0 błędów) |
+| Rust Clippy | `cargo clippy --locked --offline --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings` | **PASS** (0 ostrzeżeń, 0 błędów) |
+| Rust testy domyślne | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml` | **PASS** (`103` zaliczone, `0` błędów, `4` pominięte) |
+| Rust testy z `local-latex` | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features local-latex` | **PASS** (`104` zaliczone, `0` błędów, `5` pominiętych) |
+| TypeScript + Vite build | `pnpm exec tsc && pnpm build` | **PASS** (0 błędów TS; znane ostrzeżenie Vite o chunku `document` > 500 kB) |
+| Wydanie Tauri (`--no-bundle`) | `pnpm tauri build --no-bundle -- --locked --offline` | **PASS** (znane ostrzeżenie identyfikatora `.app` dla macOS) |
+| Launcher ELF | `bash tools/ocr/run-mathnotes-isolated.sh --check-binary src-tauri/target/release/mathnotes` | **PASS** (`MATHNOTES_FRONTEND_KIND=app;SCHEMA_VERSION=10;IPC_OLLAMA_STATUS=1`; SHA-256 `8ac974049aba6c6ba51604be028ad8b0b7e4c496b1d11165d3c05fa0273c8e3e`) |
+| LaTeX podgląd i walidacja (Node) | `node tests/editor/preview.mjs` + `node tests/editor/validation.mjs` | **PASS** (`T10` 6/6 + pełny zestaw `validation.mjs`) |
+| Python OCR harness i walidacja próbek | `python3 -B -m unittest discover -s tests/ocr -p 'test_real_benchmark_*.py'` + `python3 -B tools/ocr/rehearse.py --validate-only` | **PASS** (`9/9` testów w `0.739 s`; `24` obrazy, `24` strony, `5` pytań) |
+| Firefox BiDi · `workspace.mjs` | `800×600`, `1280×800`, klawiatura, fokus, panele, `temporary`, `profileLocked`, `newerSchema`, `invalidSchema`, `T13` | **PASS** |
+| Firefox BiDi · `workspace.mjs --library` | Breadcrumbs (`Biblioteka / …`), długie ścieżki z `…` i rozwijaniem, brak `W górę`, brak `Tytuł i folder`, stabilność `top` i `scrollTop`, rozdzielenie zaznaczania folderu od szewronu, niezmienna pozycja przycisku biblioteki w lewym górnym rogu + brak przesunięcia toolbaru + `Ctrl+B`, `F2` w drzewie i na aktywnym dokumencie, auto-zamykanie `Plik` i menu kontekstowego (klik poza menu, `Escape`, otwarcie drugiego menu, zmiana fokusu), okno OCR (`×` w prawym górnym rogu, `Anuluj`, brak `Powrót`, `Escape`, ochrona niezapisanego wyniku OCR bez ręcznej korekty), drag & drop, cykle, kosz, 700 poziomów | **PASS** |
+| Firefox BiDi · `workspace.mjs --editor` | Autosave (`742 ms` / `5002 ms`), `Ctrl+S`, `Plik → Zapisz` z auto-zamknięciem menu, konflikt, historia, przywracanie, `O01`, `T14/T15` | **PASS** |
+| Firefox BiDi · `workspace.mjs --pdf` | `T18/T19/T21`: ponowienie, ≤ 5 canvas, kotwica po obrocie, skok, anulowanie/wznowienie indeksu, brak trafień, skan | **PASS** |
+| Firefox BiDi · `tests/ocr/check.mjs` | PNG/JPEG/WebP.jpg, walidacja LaTeX, 4 dostawców, brak `Powrót`, `Anuluj`, `Escape`, ochrona niezapisanego wyniku oraz przerwanie aktywnego OCR (`AbortSignal`) przy zamknięciu, `Runtime fetch attempts: 0` | **PASS** |
+| Natywny Tauri WebKitGTK · `library_flow.py` | Xvfb `1440×960` + AT-SPI na tymczasowym profilu: foldery, import PDF, breadcrumbs i nawigacja po ścieżce, niezmienna pozycja przycisku `Biblioteka` w lewym górnym rogu po zwinięciu, brak `W górę` i `Tytuł i folder`, auto-zamykanie `Plik` (klik poza menu i `Escape`), przeciąganie myszą, restart i szerokość `328 px`, zmiana nazwy, przenoszenie, kosz/przywrócenie, WebP.jpg, zamknięcie OCR przyciskiem `×` | **PASS** |
+| Natywny Tauri WebKitGTK · `editor_flow.py` | Autosave, `Ctrl+S`, `Plik → Zapisz`, przeniesienie z menu kontekstowego (bez `Tytuł i folder`), `SIGKILL`/restart, wyszukiwanie, historia, przywracanie, zapis przy zamknięciu | **PASS** |
+| Natywny Tauri WebKitGTK · `reader_flow.py` | `T18/T19/T21`: dwa importy GTK (w tym 500-stronicowy PDF), przeniesienie z menu kontekstowego (bez `Tytuł i folder`), kotwica po obrocie i restarcie, indeks, polska fraza, stan skanu | **PASS** |
+| Natywny Tauri WebKitGTK · `tex_flow.py --export-only` | Natywny eksport `.tex` (anulowanie, odmowa i potwierdzenie nadpisania, UTF-8), próbka OCR, ręczna korekta, eksport i zamknięcie okna OCR przez `×` | **PASS** |
+
+## Próby niewykonane w tym cyklu (jawnie odnotowane)
+
+- **Żywy model lokalny Ollama (`live_ocr_flow.py`, `v10_1_regression_flow.py`, `v10_2_gui_flow.py`, ignorowane testy Rust `live_isolated_qwen3_vl...`):** niewykonywane — zakres `v10.3.1` nie modyfikował adaptera ani mostka Ollama.
+- **Prywatny demon Secret Service (`tools/secrets/run-private-keyring-test.sh`, 2 ignorowane testy Rust):** niewykonywane — moduł kluczy nie był zmieniany.
+- **Izolowany skład LaTeX z przypiętym profilem Arch Tectonic (`--features local-latex` test ignorowany, `tex_flow.py` bez `--export-only`):** niewykonywane — brak przypiętego profilu Tectonic w środowisku próby.
+- **Ubuntu 24.04 i Windows:** nieuruchamiane (brak środowisk docelowych w tym cyklu).
+
+## Zrzuty ekranu (dane syntetyczne · natywny WebKitGTK)
+
+- **Przed (`review/v10.3`):** [biblioteka i edytor przed](v10.3.1/before/biblioteka-edytor.png) · [okno OCR przed](v10.3.1/before/ocr-modal.png)
+- **Po (`review/v10.3.1`):** [biblioteka i edytor po](v10.3.1/after/biblioteka-edytor.png) · [biblioteka zwinięta](v10.3.1/after/biblioteka-zwinieta.png) · [menu kontekstowe po](v10.3.1/after/menu.png) · [okno OCR po](v10.3.1/after/ocr-modal.png)
+
+---
+
+## Archiwum · Wyniki prób · v10.3
 
 17 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox 162.0, WebKitGTK 2.54.4. Kod aplikacji i testów w `0893714566c4b44507112637e493cdda4e7170bc`. Poniższe wyniki końcowe zastępują cząstkowe liczby z przebiegu prac.
 

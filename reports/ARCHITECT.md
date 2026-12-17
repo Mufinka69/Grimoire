@@ -1,4 +1,28 @@
-# Architektura · v10.3
+# Architektura · v10.3.1
+
+## v10.3.1 · Dopracowanie ergonomii i nawigacji (18 grudnia 2026 r.)
+
+Na gałęzi `review/v10.3.1` (utworzonej z `review/v10.3` `70ec516`, commit implementacji `43cc9af055273afab04e0a285364e8b26ac2ee68`) dopracowano ergonomię warstwy frontendowej bez zmian w backendzie Rust, schemacie SQLite (pozostaje v10), uprawnieniach IPC ani manifestach zależności (`0` nowych paczek npm/Cargo):
+
+- **Nawigacja po folderach i stabilność drzewa (`tree.ts`, `LibraryList.tsx`, `LibraryTree.tsx`):**
+  - Usunięto warunkowy przycisk strzałki „W górę” (`ArrowUp`) z wnętrza `.library-scroll`, który powodował pionowe skoki drzewa przy zmianie aktywnego folderu.
+  - Dodano `treeIndex.trail(folderId)` (iteracyjne wyznaczanie ścieżki przodków z ochroną przed cyklami) oraz stały jednowierszowy pasek `<nav className="library-breadcrumbs" aria-label="Ścieżka folderu">` (wysokość 30 px, poza `.library-scroll`, bez zawijania). Długie ścieżki (> 2 poziomy zagnieżdżenia) zwijają środkowe segmenty pod klikalnym `…` (`Pokaż pełną ścieżkę`), a każdy segment przycina nazwę przez `text-overflow: ellipsis` z pełnym `title` oraz automatycznym przewinięciem paska w prawo do aktywnego folderu. Elementy ścieżki służą także jako cele upuszczania (`data-folder`).
+  - Rozdzielono **zaznaczanie folderu** (pojedyncze kliknięcie na etykietę `[role="treeitem"]`, `Space`, kliknięcie segmentu breadcrumbs) od **rozwijania/zwijania** (osobny przycisk szewronu `.tree-chevron`, dwuklik, `ArrowRight`/`ArrowLeft`, polecenie „Rozwiń”/„Zwiń” z menu kontekstowego). `reveal()` nie wywołuje nadmiarowych zapisów `setOpen`, gdy przodkowie są już rozwinięci, a `onContextMenu` używa `focus({ preventScroll: true })`, zachowując dokładną pozycję `scrollTop`.
+- **Stały przycisk zwijania biblioteki (`App.tsx`, `App.css`):**
+  - Przeniesiono przełącznik panelu biblioteki do lewego górnego rogu `.app-header` (`.sidebar-toggle`, stały wymiar 36 × 36 px, ikona `PanelLeft`, stabilne `aria-label="Biblioteka"` + `aria-expanded`), usuwając duplikaty przycisku z prawego paska narzędzi i nagłówka panelu bocznego. Zwijanie i rozwijanie zachowuje identyczną pozycję przycisku oraz nie przesuwa paska narzędzi. Skrót `Ctrl+B` pozostał aktywny z pominięciem pól edycji, `.cm-editor` i otwartych dialogów.
+- **Okno transkrypcji OCR (`App.tsx`, `OcrWorkspace.tsx`, `ocr.css`):**
+  - Wydzielono przyklejony nagłówek `.ocr-dialog-header` z wyraźnym przyciskiem `×` w prawym górnym rogu (`aria-label="Zamknij okno transkrypcji"`, `title="Zamknij (Esc)"`), usunięto nieintuicyjny przycisk `← Powrót` z paska narzędzi oraz dodano dolny pasek akcji `.ocr-footer-actions` z `Anuluj` i `Eksportuj .tex`.
+  - Rozdzielono wykrywanie ręcznej korekty (`dirty`) od ochrony niezapisanego wyniku transkrypcji (`hasUnsavedResult = Boolean(source.trim() && source !== exported)`), dzięki czemu zamknięcie okna (`×`, `Anuluj`, `Escape`, kliknięcie tła, zamknięcie okna aplikacji) chroni zarówno surowy nieeksportowany wynik OCR, jak i poprawki użytkownika.
+  - Usunięto lukę pozostawiającą uruchomiony lokalny OCR po zamknięciu/odmontowaniu: `abortAllOcrWork()` i efekt czyszczący anulują zarówno `active.current` (`AbortController`), jak i `activeLocalAttemptId.current` (IPC `ai_ocr_ollama_cancel`) oraz oczekujący manifest `currentManifestRef.current`.
+- **Jednolite automatyczne zamykanie menu (`menuBus.ts`, `App.tsx`, `LibraryMenu.tsx`, `LibraryList.tsx`):**
+  - Zastąpiono `<details className="file-menu">` kontrolowanym menu z przyciskiem `.file-menu-trigger` i panelem `.file-menu-content` (nawigacja `ArrowUp`/`ArrowDown`/`Home`/`End`), a menu kontekstowe biblioteki przełączono na niemodalny `<dialog>.show()` w stałej warstwie (`position: fixed; z-index: 30`) z oddzielnymi funkcjami `closeMenu` i `closeForm`.
+  - Oba menu podłączono do lekkiej szyny `menuBus.ts` (`dismissOtherMenus` / `onDismissMenus`) oraz globalnych nasłuchów w fazie capture (`pointerdown` poza menu, `focusin` poza menu, `Escape`, `blur`, `resize` / przewinięcie drzewa), zapewniając natychmiastowe zamknięcie w jednym kliknięciu przy przejściu do innej części aplikacji lub otwarciu innego menu.
+- **Usunięcie panelu „Tytuł i folder” i maksymalizacja przestrzeni edytora (`NoteWorkspace.tsx`, `App.tsx`, usunięto `PdfMetadata.tsx`):**
+  - Usunięto zduplikowane formularze zarządzania tytułem i folderem z obszaru edytora notatek i czytnika PDF. Nagłówek dokumentu wyświetla wyłącznie ścieżkę folderu (`.document-kind`) oraz tytuł (`#document-title`). Zmiana nazwy odbywa się przez bibliotekę, menu kontekstowe oraz skrót `F2` (zarówno w drzewie, jak i globalnie dla aktywnego dokumentu poza polami edycji i `.cm-editor`), a przenoszenie przez przeciąganie lub menu kontekstowe. Zagęszczono obramowanie nagłówka i zwiększono wysokość pola edytora i podglądu KaTeX bez pełnego redesignu graficznego.
+
+---
+
+## Archiwum · Architektura · v10.3
 
 ## v10.3 · L10.3a
 

@@ -1,6 +1,10 @@
 # Stan projektu
 
-## v10.3 · gotowe do zewnętrznej recenzji, 17 grudnia 2026
+## v10.3.1 · dopracowanie ergonomii i nawigacji · gotowe do zewnętrznej recenzji, 18 grudnia 2026
+
+Na gałęzi `review/v10.3.1` (utworzonej z `review/v10.3`, bez zmian w backendzie Rust ani schemacie SQLite 10, bez nowych zależności i bez wywołań sieciowych) wdrożono poprawki UX po ręcznych testach właściciela: klikalne breadcrumbs ścieżki folderu zamiast strzałki „W górę”, rozdzielenie zaznaczania folderów od ich rozwijania ze stabilną pozycją przewijania i układu, stały przycisk zwijania biblioteki w lewym górnym rogu aplikacji (`PanelLeft`, zachowane `Ctrl+B`), widoczny przycisk `X`, `Anuluj`, `Escape`, ochronę niezapisanych wyników transkrypcji i czyste przerywanie aktywnego OCR w oknie transkrypcji (bez ukrytego przycisku „Powrót”), niezawodne automatyczne zamykanie menu `Plik` i menu kontekstowych oraz usunięcie zbędnego formularza „Tytuł i folder” z obszaru edytora i PDF (zmiana nazwy przez bibliotekę, menu kontekstowe i `F2`, przenoszenie przez przeciąganie lub menu kontekstowe). Przeszły testy Rust, Clippy, TypeScript, Vite/Tauri build, Node, Python, Firefox BiDi (5 zestawów) i natywne WebKitGTK (4 zestawy). Zgoda właściciela i niezależna recenzja ChatGPT przed rozpoczęciem v10.4 oraz scaleniem do `master` pozostają otwarte. [Wyniki](../reports/TEST_RESULTS.md) · [Architektura](../reports/ARCHITECT.md) · [Przegląd](../reports/REVIEWER.md) · [Przekazanie](../NEXT_TASK.md)
+
+## v10.3 · przekazane do recenzji, 17 grudnia 2026
 
 Właściciel zamknął eksperyment v10.2 z uwagi na niewystarczającą dokładność. Na `review/v10.3` zrealizowano import statycznego WebP, odwracalny kosz z migracją 0010, wspólne drzewo, skróty, ustawienia i nawigację. Testy lokalne oraz niezależny przegląd wewnętrzny zakończone. Zgoda na v10.4 i scalenie pozostają otwarte. [Wyniki](../reports/TEST_RESULTS.md) · [Drzewo](../reports/v10.3/biblioteka.png) · [Menu](../reports/v10.3/menu.png) · [Przekazanie](../NEXT_TASK.md)
 

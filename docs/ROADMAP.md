@@ -1,23 +1,25 @@
 # Plan etapów
 
-## Kolejność zatwierdzona przez właściciela 17 grudnia 2026
+## Kolejność zatwierdzona przez właściciela 18 grudnia 2026
 
 Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej. Aplikacja zachowuje pracę lokalną bez internetu i konta.
 
 | Wersja | Zakres |
 |---|---|
 | v10.2 | Zakończony eksperyment lokalnego OCR. Jakość rzeczywistych notatek matematycznych jest niewystarczająca. Zachowujemy kod, integrację Ollama, benchmark i wyniki. |
-| v10.3 | Biblioteka, nawigacja i import WebP. Implementacja przekazana do zewnętrznej recenzji. |
+| v10.3 | Przebudowa biblioteki (wspólne drzewo, odwracalny kosz, zmiana nazw folderów, statyczny WebP). |
+| v10.3.1 | Dopracowanie UX i nawigacji (breadcrumbs folderów, rozdzielenie zaznaczania od rozwijania, przycisk zwijania biblioteki w lewym górnym rogu, ergonomia okna OCR z `X`/`Anuluj`/`Escape` i ochroną niezapisanych wyników, automatyczne zamykanie menu, usunięcie zbędnego panelu „Tytuł i folder”). Przekazane do zewnętrznej recenzji. |
 | v10.4 | OCR chmurowy OpenAI, Anthropic i Gemini |
 | v10.5 | Import wielu zdjęć i tworzenie dokumentów |
 | v11 | Asystent matematyczny AI |
 | v12 | RAG |
-| v13 | Stabilizacja i Windows |
+| v12.1 | Pełny redesign graficzny i identyfikacja wizualna (własna nazwa aplikacji, logo, typografia, kolorystyka, motywy jasny i ciemny oraz spójny system komponentów — bez podejmowania jeszcze decyzji dotyczących ostatecznej nazwy i stylistyki). |
+| v13 | Stabilizacja i obsługa Windows |
 | v14 | Konta i synchronizacja |
-| v15 | WWW |
+| v15 | Aplikacja webowa |
 | v16 | Android i iOS |
 
-Po v10.3 obowiązuje przerwa na zewnętrzną recenzję ChatGPT i decyzję właściciela przed v10.4.
+Po v10.3.1 obowiązuje przerwa na niezależną recenzję ChatGPT i akceptację właściciela przed rozpoczęciem v10.4.
 
 P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuścił warunkowo P2 i odroczył część OCR. Po odbiorze v7 (czytnik P3, eksport `.tex`, lokalny skład Arch P2 i prototyp OCR) właściciel zatwierdził fundament P4 (`v8`). Każdy etap implementacji kończy się działającym scenariuszem i dowodem z próby odbiorowej. [Rejestr decyzji](DECISIONS.md)
 

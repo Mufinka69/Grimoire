@@ -1,4 +1,29 @@
-# Raport przeglądu · v10.3
+# Raport przeglądu · v10.3.1
+
+> [!IMPORTANT]
+> **Autorecenzja (self-review · Gemini 4 Neon):** Przegląd kodu, wykrycie i usunięcie poniższych ustaleń oraz pełna regresja `v10.3.1` zostały wykonane w tej sesji na jednym modelu (**Gemini 4 Neon**). Prace zatrzymano przed `v10.4` w oczekiwaniu na niezależną recenzję ChatGPT i akceptację właściciela.
+
+## Zakres przeglądu i ustalenia wykryte oraz usunięte przed przekazaniem (`43cc9af`)
+
+Backend Rust, schemat SQLite v10, uprawnienia IPC, CSP oraz lockfile pozostały nietknięte. Przegląd objął wszystkie zmienione komponenty frontendowe (`App.tsx`, `LibraryList.tsx`, `LibraryTree.tsx`, `LibraryMenu.tsx`, `tree.ts`, `menuBus.ts`, `NoteWorkspace.tsx`, `OcrWorkspace.tsx`, `App.css`, `ocr.css`), usunięcie `PdfMetadata.tsx` oraz rozszerzone testy Firefox BiDi i natywne WebKitGTK.
+
+| Waga | Ustalenie wykryte podczas weryfikacji v10.3.1 | Poprawka i dowód |
+|---|---|---|
+| Wysoka | W `OcrWorkspace.tsx` (v10.3) zmienna `dirty` porównywała `source !== (exported ?? proposal?.latex ?? "")`, przez co świeży, niewyeksportowany wynik OCR bez ręcznej edycji miał `dirty === false` i mógł zostać utracony bez ostrzeżenia przy zamknięciu. Ponadto cleanup przy odmontowaniu anulował wyłącznie `currentManifestRef`, pomijając trwający przebieg `activeLocalAttemptId`. | Dodano `hasUnsavedResult = Boolean(source.trim() && source !== exported)` w strażniku zamykania oraz `abortAllOcrWork()` i pełny cleanup `activeLocalAttemptId` + `active.current` + `currentManifestRef` w `OcrWorkspace.tsx`. Zweryfikowano w `tests/browser/library.mjs` i `tests/ocr/check.mjs`. |
+| Wysoka | W React 19 `StrictMode` czyszczenie `useLayoutEffect` (`node.close()`) niemodalnego `<dialog>` menu kontekstowego uruchamiało się przed odpięciem nasłuchu `focusin` z `useEffect`, co powodowało natychmiastowe zamknięcie menu zaraz po otwarciu. Dodatkowo otwarcie dialogu modalnego z menu wywoływało `dismissOtherMenus("library-dialog")` zanim stare menu odpięło subskrypcję, co przez wspólny handler `close()` zamykało nowo otwarty modal. | Zabezpieczono nasłuchy warunkiem `node && node.open` w `LibraryMenu.tsx` oraz rozdzielono `closeMenu` i `closeForm` w `LibraryList.tsx`. Zweryfikowano w pełnym scenariuszu Firefox BiDi (`--library`). |
+| Średnia | Opóźnione przywracanie fokusu w `closeFileMenu` przez `requestAnimationFrame` mogło wykonać się już po otwarciu kolejnego menu kontekstowego i zamknąć je zdarzeniem `focusin`. Ponadto `trigger.focus()` w `onContextMenu` mogło wywołać przewinięcie `.library-scroll`. | Zamieniono przywracanie fokusu w `closeFileMenu` na synchroniczne (`App.tsx`) oraz użyto `trigger.focus({ preventScroll: true })` w `LibraryTree.tsx`. Zweryfikowano testami przełączania `Plik` ↔ menu kontekstowe i stabilności `scrollTop`. |
+| Średnia | Przyciski ścieżki breadcrumbs o tej samej dostępnej nazwie co foldery w drzewie (`Analiza`, `Biblioteka`) były niejednoznaczne dla technologii asystujących (AT-SPI) i kolidowały z przyciskiem `Biblioteka` w nagłówku oraz wierszami drzewa. | Nadano przyciskom breadcrumbs jednoznaczne etykiety `aria-label="Przejdź do: Biblioteka"` oraz `aria-label="Przejdź do folderu …"`, pozostawiając skrócony tekst wizualny `Biblioteka / …`. Zweryfikowano w AT-SPI WebKitGTK (`library_flow.py`). |
+| Niska | Przeciągnięcie kadru myszą w oknie OCR kończące się poza krawędzią dialogu mogłoby przypadkowo zamknąć modal przy naiwnej obsłudze kliknięcia tła. | W `App.tsx` i `LibraryMenu.tsx` zamknięcie po kliknięciu tła następuje wyłącznie wtedy, gdy zarówno `pointerdown`, jak i `click` nastąpiły na elemencie `<dialog>`. |
+
+## Ograniczenia (jawnie odnotowane)
+
+- **Brak niezależnej recenzji cross-model w tej sesji:** niniejszy przegląd jest autorecenzją (**Gemini 4 Neon**); niezależna recenzja ChatGPT i decyzja właściciela są wymagane przed `v10.4` i scaleniem do `master`.
+- **Próby niewykonane w tym cyklu:** nie uruchamiano testu z żywym lokalnym modelem Ollama (`live_ocr_flow.py`, `v10_2_gui_flow.py`, ignorowane testy Rust), dwóch ignorowanych prób prywatnego keyringu (kod sekretów niezmieniony), pełnego składu Tectonic w izolacji (brak przypiętego profilu Arch w tym środowisku) ani prób wydaniowych Ubuntu 24.04 / Windows.
+- **Poprzednie ograniczenia v10.3 pozostają bez zmian:** preferencje widoku (rozwinięcie drzewa, ulubione, ostatnie, szerokość panelu) korzystają z lokalnego Web Storage; brak wirtualizacji dla setek jednocześnie rozwiniętych wierszy; brak zmian w chmurowym OCR (`v10.4`), RAG (`v12`) i redesignie graficznym (`v12.1`).
+
+---
+
+## Archiwum · Raport przeglądu · v10.3
 
 ## Niezależna recenzja wewnętrzna
 

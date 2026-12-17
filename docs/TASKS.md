@@ -1,6 +1,15 @@
 # Zadania i kryteria odbioru
 
-Stan na 17 grudnia 2026 r. L10.3a–c wykonane i sprawdzone na Arch. L10.3d przekazane do zewnętrznej recenzji ChatGPT. [Wyniki](../reports/TEST_RESULTS.md) · [Recenzja wewnętrzna](../reports/REVIEWER.md)
+Stan na 18 grudnia 2026 r. L10.3a–c wykonane na `review/v10.3`. Na `review/v10.3.1` zrealizowano dopracowanie ergonomii i nawigacji (L10.3.1a–e) i zweryfikowano w Firefox BiDi oraz natywnym WebKitGTK. Oczekuje na niezależną recenzję ChatGPT i akceptację właściciela przed v10.4. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+
+## v10.3.1 · dopracowanie ergonomii i nawigacji
+
+- L10.3.1a · nawigacja po folderach: usunięcie strzałki „W górę”, kompaktowe klikalne breadcrumbs (`Biblioteka / …`), obsługa długich ścieżek, stabilny układ i pozycja przewijania, rozdzielenie zaznaczania folderu od rozwijania.
+- L10.3.1b · panel biblioteki: stały przycisk zwijania/rozwijania w lewym górnym rogu aplikacji (`PanelLeft`) o niezmiennej pozycji bez przesuwania pozostałych elementów, zachowanie `Ctrl+B` bez kolizji z edytorem.
+- L10.3.1c · okno transkrypcji OCR: widoczny przycisk `X` w prawym górnym rogu, przycisk `Anuluj`, usunięcie przycisku „Powrót”, obsługa `Escape`, ochrona niezapisanych wyników transkrypcji (nie tylko ręcznych korekt) oraz natychmiastowe anulowanie aktywnych procesów OCR przy zamknięciu i odmontowaniu.
+- L10.3.1d · menu i okna kontekstowe: automatyczne zamykanie menu `Plik` i menu kontekstowych biblioteki po kliknięciu poza menu, wyborze akcji, otwarciu innego menu/dialogu, przeniesieniu fokusu do innej części aplikacji, utracie fokusu okna i naciśnięciu `Escape`.
+- L10.3.1e · edytor i dokumenty: usunięcie formularza „Tytuł i folder” z edytora notatek i widoku PDF, zmiana nazwy przez bibliotekę, menu kontekstowe i `F2` (w drzewie oraz dla aktywnego dokumentu), przenoszenie przez drag and drop lub menu kontekstowe, maksymalizacja przestrzeni edytora przy zachowaniu wszystkich metadanych.
+- L10.3.1f · aktualizacja roadmapy (v10.2–v16 w tym v10.3.1 i v12.1), raportów, zrzutów przed/po oraz zatrzymanie przed v10.4 na zewnętrzną recenzję ChatGPT i odbiór właściciela. [Kolejność wersji](ROADMAP.md).
 
 ## v10.3 · zakres zatwierdzony
 
