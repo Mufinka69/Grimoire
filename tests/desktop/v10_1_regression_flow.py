@@ -155,8 +155,14 @@ def run(screenshots: Path, xdg_data: Path, port: int):
         screenshot(screenshots / "v10_1-regression-gui.png")
         print(f"OK GUI: izolowany OCR na porcie {port} zakończony ({len(latex)} znaków LaTeX)", flush=True)
 
-        # Close OCR dialog (discard unsaved proposal if prompted) & main window cleanly.
-        click("Powrót", "button")
+        # Close OCR dialog (confirm discarding unexported OCR result) & main window cleanly.
+        click("Zamknij okno transkrypcji", "button")
+        pause(0.25)
+        ok_btn = find("OK", "push button") or find("OK", "button")
+        if ok_btn:
+            ok_btn.do_action(0)
+        else:
+            key("Return")
         pause(0.2)
         request_close(until(visible_window, "No window to close"))
         assert process.wait(timeout=20) == 0, f"Launcher exited with {process.returncode}"

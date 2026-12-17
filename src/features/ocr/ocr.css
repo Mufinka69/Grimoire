@@ -235,3 +235,14 @@
   color: inherit; font: .78rem/1.4 ui-monospace, monospace;
 }
 .ocr-workspace [role="alert"] { color: #872e23; }
+.ocr-footer-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px;
+  padding-top: 10px; border-top: 1px solid var(--border);
+}
+.ocr-footer-actions button {
+  display: inline-flex; gap: 6px; align-items: center; min-height: 36px;
+  padding: 5px 12px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: inherit; font: 620 .83rem system-ui, sans-serif;
+}
+.ocr-footer-actions button:not(:disabled):hover { background: var(--accent-soft); }
+.ocr-footer-actions button:disabled { opacity: .6; }

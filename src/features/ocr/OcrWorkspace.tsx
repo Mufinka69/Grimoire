@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Columns2,
   Crop,
@@ -198,6 +197,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   const originalDraft = exported ?? proposal?.latex ?? "";
   const dirty = source !== originalDraft;
+  const hasUnsavedResult = Boolean(source.trim() && source !== exported);
 
   const isVerifiedLocalOllama = Boolean(
     selectedModel.providerId === "ollama"
@@ -352,11 +352,27 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     };
   }, [manifestParamsKey]);
 
-  // Cleanup any pending manifest on unmount.
+  function abortAllOcrWork() {
+    const running = activeLocalAttemptId.current;
+    if (running && nativePort?.cancelOllamaOcr) {
+      activeLocalAttemptId.current = null;
+      void nativePort.cancelOllamaOcr(running).catch(() => {});
+    }
+    active.current?.abort();
+    invalidatePendingManifest();
+  }
+
+  // Cleanup any running OCR operation or pending manifest on unmount so no orphan OCR process remains.
   useEffect(() => () => {
     active.current?.abort();
+    const running = activeLocalAttemptId.current;
+    if (running && nativePort?.cancelOllamaOcr) {
+      activeLocalAttemptId.current = null;
+      void nativePort.cancelOllamaOcr(running).catch(() => {});
+    }
     const pending = currentManifestRef.current;
-    if (pending && nativePort?.cancelOllamaOcr) {
+    if (pending && pending.attemptId !== running && nativePort?.cancelOllamaOcr) {
+      currentManifestRef.current = undefined;
       void nativePort.cancelOllamaOcr(pending.attemptId).catch(() => {});
     }
   }, [nativePort]);
@@ -403,10 +419,45 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     return fn(image.source, selectedModel, DEFAULT_OCR_OUTPUT_CAP);
   }, [adapter, image, nativeEstimate, selectedModel]);
 
+  const closeGuardRef = useRef<() => boolean>(() => true);
+  closeGuardRef.current = () => {
+    if (activeExport.current) return false;
+    const running = Boolean(active.current || activeLocalAttemptId.current);
+    if (running) {
+      const message = hasUnsavedResult
+        ? "Trwa przetwarzanie OCR i masz niezapisany wynik transkrypcji. Przerwać operację i zamknąć okno?"
+        : "Trwa przetwarzanie OCR. Przerwać operację i zamknąć okno?";
+      if (!window.confirm(message)) return false;
+      abortAllOcrWork();
+      return true;
+    }
+    if (hasUnsavedResult) {
+      if (!window.confirm("Masz niezapisany wynik transkrypcji. Zamknąć okno i porzucić zmiany?")) return false;
+    }
+    invalidatePendingManifest();
+    return true;
+  };
+
+  function requestClose() {
+    if (closeGuardRef.current()) onClose();
+  }
+
   useEffect(() => {
-    registerCloseGuard?.(() => !active.current && !activeExport.current && (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")), dirty);
-    return () => registerCloseGuard?.(null);
-  }, [dirty, registerCloseGuard]);
+    registerCloseGuard?.(() => closeGuardRef.current(), hasUnsavedResult || busy);
+    return () => registerCloseGuard?.(null, false);
+  }, [busy, hasUnsavedResult, registerCloseGuard]);
+
+  useEffect(() => {
+    if (registerCloseGuard) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        requestClose();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [registerCloseGuard]);
 
   function syncCropDraft(next: InspectedLocalImage) {
     setCropDraft({
@@ -944,9 +995,6 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     )}
 
     <div className="ocr-toolbar">
-      <button type="button" disabled={locked} onClick={() => {
-        if (!dirty || window.confirm("Porzucić niewyeksportowaną korektę?")) onClose();
-      }}><ArrowLeft size={16} aria-hidden="true" /> Powrót</button>
       <label className="ocr-file-choice" data-disabled={locked}>
         <ImagePlus size={16} aria-hidden="true" /> Importuj zdjęcie
         <input type="file" accept="image/png,image/jpeg,image/webp,.webp,.png,.jpg,.jpeg" aria-label="Importuj zdjęcie" disabled={locked} onChange={selectFile} />
@@ -1431,13 +1479,16 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             </div>
           </details>
         )}
-        {onExport && <div className="ocr-toolbar">
-          <button type="button" disabled={locked || !source.trim()} onClick={() => void exportTranscript()}>
-            <FileOutput size={16} aria-hidden="true" /> Eksportuj .tex
-          </button>
-        </div>}
         {!onExport && <p>Eksport jest dostępny w aplikacji desktopowej.</p>}
       </section>
     </div>}
+    <div className="ocr-footer-actions">
+      <button type="button" disabled={exporting} onClick={requestClose}>Anuluj</button>
+      {image && onExport && (
+        <button type="button" className="ocr-btn-primary" disabled={locked || !source.trim()} onClick={() => void exportTranscript()}>
+          <FileOutput size={16} aria-hidden="true" /> Eksportuj .tex
+        </button>
+      )}
+    </div>
   </section>;
 }

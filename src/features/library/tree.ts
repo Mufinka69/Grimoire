@@ -39,6 +39,19 @@ export function treeIndex(folders: readonly Folder[], items: readonly LibraryIte
     return result;
   }
 
+  function trail(id: string | null): Folder[] {
+    const chain: Folder[] = [];
+    const visited = new Set<string>();
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      const entry = byId.get(id);
+      if (!entry || entry.kind !== "folder") break;
+      chain.push(entry);
+      id = entry.parentId;
+    }
+    return chain.reverse();
+  }
+
   const paths = new Map<string, string>();
   function path(id: string | null) {
     if (!id) return "Biblioteka główna";
@@ -81,5 +94,5 @@ export function treeIndex(folders: readonly Folder[], items: readonly LibraryIte
       .map(entry => ({ entry, depth: 1 }));
   }
 
-  return { byId, children, ancestors, rows, matches, path };
+  return { byId, children, ancestors, trail, rows, matches, path };
 }

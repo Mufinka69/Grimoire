@@ -98,8 +98,9 @@ export async function checkEditor({ evaluate, focus, keys, openPage, waitFor }) 
   await waitFor('document.querySelector(".operation-error")?.textContent === "Syntetyczny błąd zamykania okna"');
   await edit("Praca po błędzie zamknięcia");
   await expectSource("Praca po błędzie zamknięcia");
-  await evaluate('document.querySelector(".file-menu summary").click()');
-  await evaluate('document.querySelector(".file-menu button").click()');
+  await evaluate('document.querySelector(".file-menu-trigger").click()');
+  await evaluate('document.querySelector(".file-menu-content button").click()');
+  await waitFor('!document.querySelector(".file-menu-content")');
   await waitFor('(async () => (await scenario.readFirst()).source === "Praca po błędzie zamknięcia")()');
   console.log(`T09/T11 save, retry, switch, conflict, restore and close (idle ${Math.round(idleTime)} ms, continuous ${Math.round(deadline)} ms)`);
 

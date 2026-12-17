@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronRight, Ellipsis, FileText, Folder, FolderOpen, BookOpen, Star } from "lucide-react";
 import { parent, type Entry, type Row } from "./tree";
+import type { LibraryItem } from "../../platform/contracts/library";
 
 export function EntryIcon({ entry, open }: { entry: Entry; open?: boolean }) {
   const Icon = entry.kind === "folder" ? open ? FolderOpen : Folder : entry.kind === "pdf" ? BookOpen : FileText;
@@ -18,7 +19,9 @@ interface TreeProps {
   busy: boolean;
   search: boolean;
   path(entry: Entry): string;
-  onOpen(entry: Entry): void;
+  onSelectFolder(id: string, revealInSearch?: boolean): void;
+  onToggleExpand(id: string): void;
+  onOpenDocument(entry: LibraryItem): void;
   onMenu(menu: Menu): void;
   onAction(action: "rename" | "delete", entry: Entry): void;
   onDrop(entry: Entry, id: string | null): void;
@@ -26,7 +29,7 @@ interface TreeProps {
 }
 
 export function LibraryTree({ rows, expanded, starred, active, current, busy, search, path,
-  onOpen, onMenu, onAction, onDrop, onRoot }: TreeProps) {
+  onSelectFolder, onToggleExpand, onOpenDocument, onMenu, onAction, onDrop, onRoot }: TreeProps) {
   const [cursor, setCursor] = useState<string>();
   const [over, setOver] = useState<string>();
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
@@ -49,12 +52,24 @@ export function LibraryTree({ rows, expanded, starred, active, current, busy, se
       case "ArrowDown": next++; break;
       case "ArrowUp": next--; break;
       case "ArrowRight":
-        if (folder && !expanded.has(entry.id)) onOpen(entry);
+        if (folder && !expanded.has(entry.id)) onToggleExpand(entry.id);
         else if (folder && rows[i + 1]?.depth > rows[i].depth) next++;
         break;
       case "ArrowLeft":
-        if (folder && expanded.has(entry.id)) onOpen(entry);
+        if (folder && expanded.has(entry.id)) onToggleExpand(entry.id);
         else next = rows.findIndex(row => row.entry.id === parent(entry));
+        break;
+      case " ":
+        if (entry.kind === "folder") onSelectFolder(entry.id, search);
+        else onOpenDocument(entry);
+        break;
+      case "Enter":
+        if (entry.kind === "folder") {
+          onSelectFolder(entry.id, search);
+          if (!search && !expanded.has(entry.id)) onToggleExpand(entry.id);
+        } else {
+          onOpenDocument(entry);
+        }
         break;
       case "F2": onAction("rename", entry); break;
       case "Delete": if (!event.repeat) onAction("delete", entry); break;
@@ -96,7 +111,7 @@ export function LibraryTree({ rows, expanded, starred, active, current, busy, se
   }
 
   return <>
-    <button className="tree-root" onClick={onRoot} data-folder="" data-over={over === ""}
+    <button type="button" className="tree-root" onClick={onRoot} data-folder="" data-over={over === ""}
       title="Wybierz poziom główny lub upuść tu pozycję">{search ? "Wyniki" : "Wszystkie pliki"}</button>
     <div role="tree" ref={tree} className="library-list" aria-label="Foldery i dokumenty">
       {rows.map(({ entry, depth }, i) => {
@@ -104,24 +119,56 @@ export function LibraryTree({ rows, expanded, starred, active, current, busy, se
         const open = folder && !search && expanded.has(entry.id);
         const Arrow = open ? ChevronDown : ChevronRight;
         const description = (folder ? "Folder" : entry.kind === "note" ? "Notatka LaTeX" : "PDF") + " · " + path(entry);
+        const indent = Math.min(42, (depth - 1) * 14);
         return <div key={entry.id} className="tree-row" role="none"
           data-folder={folder ? entry.id : undefined} data-over={over === entry.id}
           onContextMenu={event => {
             event.preventDefault();
             if (busy) return;
-            const trigger = event.currentTarget.querySelector("button")!;
-            trigger.focus();
+            const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[role="treeitem"]')!;
+            trigger.focus({ preventScroll: true });
             onMenu({ entry, x: event.clientX, y: event.clientY, trigger });
           }}>
-          <button role="treeitem" className={folder ? "folder-entry" : "document-entry"} title={description}
+          {folder && !search && (
+            <button
+              type="button"
+              className="tree-chevron"
+              tabIndex={-1}
+              disabled={busy}
+              aria-label={(open ? "Zwiń " : "Rozwiń ") + entry.title}
+              aria-expanded={open}
+              style={{ marginLeft: indent + 2 }}
+              onClick={event => {
+                event.stopPropagation();
+                onToggleExpand(entry.id);
+              }}
+            >
+              <Arrow size={13} aria-hidden="true" />
+            </button>
+          )}
+          <button type="button" role="treeitem" className={folder ? "folder-entry" : "document-entry"} title={description}
             aria-label={entry.title} aria-description={description} aria-level={depth}
             aria-expanded={folder && !search ? open : undefined} aria-current={active === entry.id || undefined}
             aria-selected={folder ? current === entry.id : active === entry.id}
             tabIndex={focused?.entry === entry ? 0 : -1} disabled={busy}
-            style={{ paddingLeft: Math.min(42, (depth - 1) * 14) + (folder ? 2 : 18) }}
-            onFocus={() => setCursor(entry.id)} onClick={event => {
-              if (!suppressClick.current || !event.detail) onOpen(entry);
+            style={folder && !search ? undefined : { paddingLeft: indent + (search ? 6 : 24) }}
+            onFocus={() => setCursor(entry.id)}
+            onClick={event => {
+              if (suppressClick.current && event.detail) {
+                suppressClick.current = false;
+                return;
+              }
               suppressClick.current = false;
+              if (entry.kind === "folder") {
+                onSelectFolder(entry.id, search);
+              } else {
+                onOpenDocument(entry);
+              }
+            }}
+            onDoubleClick={event => {
+              if (busy || entry.kind !== "folder" || search) return;
+              event.preventDefault();
+              onToggleExpand(entry.id);
             }}
             onKeyDown={event => key(event, entry, i)}
             onPointerDown={event => {
@@ -137,13 +184,12 @@ export function LibraryTree({ rows, expanded, starred, active, current, busy, se
               if (!busy && drag.current.moved && to !== undefined) onDrop(entry, to || null);
               cancelDrag();
             }}>
-            {folder && <Arrow size={13} aria-hidden="true" />}
             <EntryIcon entry={entry} open={open} />
             <span>{folder ? entry.title : <strong>{entry.title}</strong>}
               {search && <small>{path(entry)}</small>}</span>
             {starred.includes(entry.id) && <Star className="gold" size={12} aria-label="Ulubione" />}
           </button>
-          <button className="tree-more" disabled={busy} aria-haspopup="menu" aria-label={"Opcje " + entry.title} tabIndex={-1}
+          <button type="button" className="tree-more" disabled={busy} aria-haspopup="menu" aria-label={"Opcje " + entry.title} tabIndex={-1}
             onClick={event => {
               const { right, bottom } = event.currentTarget.getBoundingClientRect();
               onMenu({ entry, x: right, y: bottom, trigger: event.currentTarget });

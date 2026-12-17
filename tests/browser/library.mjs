@@ -93,14 +93,155 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await keys("\uE011", Enter);
   await button("Przenieś");
   await waitFor(node(item("Norma")) + '?.getAttribute("aria-level") === "1"');
-  await evaluate('Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Tytuł i folder").click()');
-  await focus(".note-metadata input");
-  await keys(["a", Ctrl], ..."Roboczy");
+  // v10.3.1: "Tytuł i folder" form is removed; dragging active note updates header path while preserving editor draft.
+  assert.equal(await evaluate('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Tytuł i folder")'), false);
+  assert.equal(await evaluate('Boolean(document.querySelector(".note-metadata"))'), false);
   await drag("Norma", "Algebra");
   await waitFor('document.querySelector(".document-kind")?.textContent === "Algebra"');
-  assert.equal(await evaluate('document.querySelector(".note-metadata input").value'), "Roboczy");
-  assert.equal(await evaluate('document.querySelector(".note-metadata select").selectedOptions[0].textContent'), "Algebra");
-  await click(".note-metadata button[type=button]");
+  assert.equal(await evaluate('document.querySelector("#document-title").textContent'), "Norma");
+  assert.equal(await evaluate('document.querySelector(".cm-content").textContent'), "wektor");
+
+  // v10.3.1: F2 rename on active document from header works cleanly.
+  await focus("#document-title");
+  await keys(F2);
+  await waitFor('document.activeElement.matches("dialog input")');
+  await keys(Escape);
+  await gone("dialog");
+
+  // v10.3.1: Folder navigation via terminal-style breadcrumbs, no ArrowUp, separated selection vs expansion, scroll/layout stability.
+  const breadcrumbText = () => evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].map(b => b.textContent.trim()).join(" / ")');
+  assert.equal(await evaluate('Boolean(document.querySelector("[aria-label=\'W górę\']"))'), false);
+  const scrollTopBefore = await evaluate('document.querySelector(".library-scroll").getBoundingClientRect().top');
+  await click(item("Analiza"));
+  // Single click selects folder without collapsing it!
+  assert.equal(await evaluate(node(item("Analiza")) + '.getAttribute("aria-selected")'), "true");
+  assert.equal(await evaluate(node(item("Analiza")) + '.getAttribute("aria-expanded")'), "true");
+  assert.equal(await breadcrumbText(), "Biblioteka / Analiza");
+  assert.equal(await evaluate('document.querySelectorAll(".library-breadcrumbs .breadcrumb-sep").length'), 1);
+  assert.equal(await evaluate('document.querySelector(".library-scroll").getBoundingClientRect().top'), scrollTopBefore);
+  // Click chevron on Algebra to collapse it without changing selected folder (Analiza)!
+  await click('[aria-label="Zwiń Algebra"]');
+  assert.equal(await evaluate(node(item("Algebra")) + '.getAttribute("aria-expanded")'), "false");
+  assert.equal(await evaluate(node(item("Analiza")) + '.getAttribute("aria-selected")'), "true");
+  assert.equal(await breadcrumbText(), "Biblioteka / Analiza");
+  // Re-expand Algebra via chevron so later assertions see Norma inside Algebra.
+  await click('[aria-label="Rozwiń Algebra"]');
+  assert.equal(await evaluate(node(item("Algebra")) + '.getAttribute("aria-expanded")'), "true");
+  // Verify scroll position in library-scroll is preserved across folder selection and breadcrumb clicks.
+  await resize(1280, 420);
+  await waitFor('document.querySelector(".library-scroll").scrollHeight > document.querySelector(".library-scroll").clientHeight');
+  await evaluate('document.querySelector(".library-scroll").scrollTop = 36');
+  const savedScroll = await evaluate('document.querySelector(".library-scroll").scrollTop');
+  assert.ok(savedScroll > 0, "Library list must be scrolled for stability check");
+  await click(item("Algebra"));
+  assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
+  await evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].find(b => b.textContent.trim() === "Biblioteka").click()');
+  assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
+  await resize(1280, 800);
+
+  // Deep nested path -> breadcrumbs collapse middle with "…" and expand on click without layout jump.
+  await click(item("Wektory"));
+  assert.equal(await breadcrumbText(), "Biblioteka / Analiza / Wektory");
+  await create("folder", "Przestrzenie");
+  await create("folder", "Bazy ortogonalne");
+  assert.equal(await breadcrumbText(), "Biblioteka / … / Przestrzenie / Bazy ortogonalne");
+  assert.equal(await evaluate('document.querySelector(".library-scroll").getBoundingClientRect().top'), scrollTopBefore);
+  await click('[aria-label="Pokaż pełną ścieżkę"]');
+  assert.equal(await breadcrumbText(), "Biblioteka / Analiza / Wektory / Przestrzenie / Bazy ortogonalne");
+  // Click an ancestor segment in breadcrumbs to navigate back.
+  await evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].find(b => b.textContent.trim() === "Analiza").click()');
+  assert.equal(await breadcrumbText(), "Biblioteka / Analiza");
+  // Clean up extra nested folders so Algebra/Wektory deletion checks below remain identical.
+  await focus(item("Bazy ortogonalne"));
+  await keys(Delete);
+  await button("Przenieś do kosza");
+  await gone(item("Bazy ortogonalne"));
+  await focus(item("Przestrzenie"));
+  await keys(Delete);
+  await button("Przenieś do kosza");
+  await gone(item("Przestrzenie"));
+
+  // v10.3.1: Library toggle in top-left corner has identical position whether open or closed, and toolbar does not shift.
+  const openToggle = JSON.parse(await evaluate(`(() => {
+    const t = document.querySelector('button[aria-controls="library-panel"]').getBoundingClientRect();
+    const h = document.querySelector('.app-header h1').getBoundingClientRect();
+    const tb = document.querySelector('.toolbar').getBoundingClientRect();
+    return JSON.stringify({ tx: t.x, ty: t.y, tw: t.width, th: t.height, hx: h.x, tbx: tb.x, tby: tb.y });
+  })()`));
+  assert.ok(openToggle.tx < openToggle.hx && openToggle.tx < 40 && openToggle.ty < 40, "Library toggle must be in top-left corner");
+  await click('button[aria-controls="library-panel"]');
+  await waitFor('document.querySelector("#library-panel").hidden');
+  const closedToggle = JSON.parse(await evaluate(`(() => {
+    const t = document.querySelector('button[aria-controls="library-panel"]').getBoundingClientRect();
+    const tb = document.querySelector('.toolbar').getBoundingClientRect();
+    return JSON.stringify({ tx: t.x, ty: t.y, tw: t.width, th: t.height, tbx: tb.x, tby: tb.y });
+  })()`));
+  assert.deepEqual({ tx: closedToggle.tx, ty: closedToggle.ty, tw: closedToggle.tw, th: closedToggle.th },
+    { tx: openToggle.tx, ty: openToggle.ty, tw: openToggle.tw, th: openToggle.th });
+  assert.equal(closedToggle.tbx, openToggle.tbx);
+  assert.equal(closedToggle.tby, openToggle.tby);
+  await click('button[aria-controls="library-panel"]');
+  await waitFor('!document.querySelector("#library-panel").hidden');
+
+  // v10.3.1: Menus ("Plik" and context menu) auto-close on outside click, opening another menu, focus move, and Escape.
+  await click(".file-menu-trigger");
+  await visible(".file-menu-content");
+  await pointer([{ type: "pointerMove", x: 700, y: 200 }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]);
+  await gone(".file-menu-content");
+  await click(".file-menu-trigger");
+  await visible(".file-menu-content");
+  await keys(Escape);
+  await gone(".file-menu-content");
+  await click(".file-menu-trigger");
+  await visible(".file-menu-content");
+  await context("Norma");
+  await gone(".file-menu-content");
+  await visible("[role=menu]");
+  await evaluate(`(() => {
+    const r = document.querySelector(".file-menu-trigger").getBoundingClientRect();
+    window.__filePos = { x: Math.floor(r.left + r.width / 2), y: Math.floor(r.top + r.height / 2) };
+  })()`);
+  const filePos = JSON.parse(await evaluate("JSON.stringify(window.__filePos)"));
+  await pointer([{ type: "pointerMove", x: filePos.x, y: filePos.y }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]);
+  await gone("[role=menu]");
+  await visible(".file-menu-content");
+  await focus("#document-title");
+  await gone(".file-menu-content");
+
+  // v10.3.1: OCR modal has visible top-right X, Anuluj, no Powrót, Escape handling & unsaved transcription protection.
+  await evaluate('[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Zdjęcie notatki").click()');
+  await visible(".ocr-dialog[open]");
+  await visible(".ocr-dialog .ocr-workspace");
+  assert.equal(await evaluate('Boolean(document.querySelector(".ocr-close-btn"))'), true);
+  assert.equal(await evaluate('[...document.querySelectorAll(".ocr-dialog button")].some(b => b.textContent.trim() === "Powrót")'), false);
+  assert.equal(await evaluate('[...document.querySelectorAll(".ocr-dialog button")].some(b => b.textContent.trim() === "Anuluj")'), true);
+  const ocrBtnPos = JSON.parse(await evaluate(`(() => {
+    const d = document.querySelector(".ocr-dialog").getBoundingClientRect();
+    const x = document.querySelector(".ocr-close-btn").getBoundingClientRect();
+    return JSON.stringify({ rightDelta: Math.abs(d.right - x.right), topDelta: Math.abs(x.top - d.top), w: x.width, h: x.height });
+  })()`));
+  assert.ok(ocrBtnPos.w >= 30 && ocrBtnPos.h >= 30 && ocrBtnPos.rightDelta < 40 && ocrBtnPos.topDelta < 30);
+  await keys(Escape);
+  await gone(".ocr-dialog[open]");
+  // Open again, produce an unexported OCR transcription (no manual edit!) -> X / Escape must confirm before discarding.
+  await evaluate('[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Zdjęcie notatki").click()');
+  await visible(".ocr-dialog[open]");
+  await evaluate('[...document.querySelectorAll(".ocr-dialog button")].find(b => b.textContent.trim() === "Wczytaj próbkę").click()');
+  await waitFor('document.querySelector(".ocr-dialog canvas")?.width === 960');
+  await evaluate('[...document.querySelectorAll(".ocr-dialog button")].find(b => b.textContent.trim() === "Pokaż transkrypcję testową").click()');
+  await waitFor('document.querySelector(".ocr-dialog textarea")?.value.length > 0');
+  await evaluate(`(() => {
+    window.__ocrConfirms = [];
+    window.__ocrAllow = false;
+    window.confirm = (m) => { window.__ocrConfirms.push(m); return window.__ocrAllow; };
+  })()`);
+  await click(".ocr-close-btn");
+  assert.equal(await evaluate("window.__ocrConfirms.length"), 1);
+  assert.equal(await evaluate('Boolean(document.querySelector(".ocr-dialog[open]"))'), true);
+  await evaluate("window.__ocrAllow = true");
+  await click(".ocr-close-btn");
+  await gone(".ocr-dialog[open]");
+  assert.equal(await evaluate("window.__ocrConfirms.length"), 2);
   await focus(item("Algebra"));
   await keys(Delete);
   await button("Przenieś do kosza");

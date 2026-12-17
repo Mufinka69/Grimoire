@@ -238,6 +238,33 @@ try {
   await evaluate("document.querySelector('.ocr-history-panel summary').click()");
   await waitFor("Boolean(document.querySelector('.ocr-compare-grid'))");
 
+  // v10.3.1 OCR ergonomic close, Escape, unsaved transcription guard & abort on close.
+  assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Powrót')"), false);
+  assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Anuluj')"), true);
+  // Currently `source` has unexported transcription + manual edit -> Escape / Anuluj must prompt before closing.
+  await evaluate(`(() => {
+    window.__confirms = [];
+    window.__nextConfirm = false;
+    window.confirm = (msg) => { window.__confirms.push(msg); return window.__nextConfirm; };
+  })()`);
+  await click("Anuluj");
+  assert.equal(await evaluate("window.__confirms.length"), 1);
+  assert.match(await evaluate("window.__confirms[0]"), /niezapisany wynik/i);
+  assert.equal(await evaluate("ocrScenario.closedCount()"), 0);
+  // Escape with confirm=false also keeps open.
+  await send("input.performActions", { context, actions: [{ type: "key", id: "esc", actions: [
+    { type: "keyDown", value: "\uE00C" }, { type: "keyUp", value: "\uE00C" },
+  ] }] });
+  assert.equal(await evaluate("window.__confirms.length"), 2);
+  assert.equal(await evaluate("ocrScenario.closedCount()"), 0);
+  // Start a paused OCR operation and close with confirm=true -> must abort running OCR and close.
+  await evaluate("ocrScenario.pauseNext(); window.__nextConfirm = true;");
+  await click("Pokaż transkrypcję testową");
+  await waitFor("ocrScenario.waiting()");
+  await click("Anuluj");
+  await waitFor("ocrScenario.lastAborted() && ocrScenario.closedCount() === 1");
+  assert.match(await evaluate("window.__confirms.at(-1)"), /Trwa przetwarzanie OCR/i);
+
   assert.equal(await evaluate("ocrScenario.fetchAttempts()"), 0);
   console.log("PASS OCR T30/T38 local: PNG/JPEG/WebP (.jpg), provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, 4-provider catalog (OpenAI/Anthropic/Gemini/Ollama), R07 cost estimate, text-only rejection & approval gate. Runtime fetch attempts: 0.");
 } finally {

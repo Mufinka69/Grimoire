@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 
 from editor_flow import Atspi, SOURCE, descendants, focus, key, paste, pause, request_close, until
-from reader_flow import choose_file, click, control, screenshot, visible_window
+from reader_flow import choose_file, click, control, find, screenshot, visible_window
 from v10_2_gui_flow import import_image_via_gtk
 from live_ocr_flow import wait_text
 
@@ -94,7 +94,40 @@ def run(binary, fixtures, images, profile):
         control("Historia", "button")
         assert read("SELECT latex FROM note_working_copies JOIN notes ON note_id=id WHERE title='Szereg geometryczny'") == SOURCE
         sp.run(["xdotool", "mousemove", "900", "115", "click", "1"], check=True)
+        assert find("W górę", "button") is None, "ArrowUp button must be removed"
+        assert find("Tytuł i folder", "button") is None, "Tytuł i folder form must be removed"
+        # Verify breadcrumbs navigation & top-left sidebar toggle invariance in native WebKitGTK.
+        control("Przejdź do: Biblioteka", "button")
+        control("Przejdź do folderu Analiza matematyczna", "button")
+        control("Przejdź do folderu Szeregi", "button")
+        toggle = control("Biblioteka", "button")
+        open_box = toggle.get_extents(Atspi.CoordType.SCREEN)
+        assert open_box.x < 60 and open_box.y < 80, f"Sidebar toggle not in top-left corner: {open_box}"
         screenshot(images / "biblioteka.png")
+        # Navigate via breadcrumb click to Analiza matematyczna, then back to Szeregi.
+        click("Przejdź do folderu Analiza matematyczna", "button")
+        until(lambda: find("Przejdź do folderu Szeregi", "button") is None, "Breadcrumb did not navigate up")
+        click("Szeregi", "button")
+        control("Przejdź do folderu Szeregi", "button")
+        # Collapse library via top-left button and verify identical toggle position & no shift.
+        toggle.do_action(0)
+        pause(.25)
+        closed_box = control("Biblioteka", "button").get_extents(Atspi.CoordType.SCREEN)
+        assert (closed_box.x, closed_box.y, closed_box.width, closed_box.height) == (
+            open_box.x, open_box.y, open_box.width, open_box.height
+        ), f"Toggle moved when collapsing: {open_box} -> {closed_box}"
+        screenshot(images / "biblioteka-zwinieta.png")
+        control("Biblioteka", "button").do_action(0)
+        pause(.25)
+        # Verify Plik menu auto-closes on outside click and Escape.
+        click("Plik")
+        control("Eksportuj do .tex", "button")
+        sp.run(["xdotool", "mousemove", "900", "220", "click", "1"], check=True)
+        until(lambda: find("Eksportuj do .tex", "button") is None, "Plik menu did not close on outside click")
+        click("Plik")
+        control("Eksportuj do .tex", "button")
+        key("Escape")
+        until(lambda: find("Eksportuj do .tex", "button") is None, "Plik menu did not close on Escape")
         window = visible_window()
         menu("Geometria")
         pause(.25)
@@ -127,10 +160,12 @@ def run(binary, fixtures, images, profile):
         image.write_bytes(base64.b64decode(WEBP))
         import_image_via_gtk(image)
         wait_text("Wczytano i przygotowano zdjęcie bez metadanych.", timeout=15)
-        click("Powrót", "button")
+        assert find("Powrót", "button") is None, "Legacy Powrót button must be removed"
+        control("Anuluj", "button")
+        click("Zamknij okno transkrypcji", "button")
         request_close(visible_window())
         assert process.wait(timeout=10) == 0
-        print("PASS native library, PDF, rename, favorite, drag, relaunch, source, WebP.jpg")
+        print("PASS native library, breadcrumbs, toggle invariance, Plik auto-close, PDF, rename, favorite, drag, relaunch, source, WebP.jpg, OCR X close")
     except Exception:
         if visible_window():
             screenshot(images / "library-failure.png")

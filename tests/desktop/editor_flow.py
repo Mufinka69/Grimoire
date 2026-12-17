@@ -177,12 +177,17 @@ def run(binary, images, data):
         click("Nowy folder")
         enter_text("Nazwa folderu", FOLDER)
         click("Utwórz", "button")
-        click("W górę", "button")
+        assert find("W górę", "button") is None, "ArrowUp button should be removed in v10.3.1"
+        click("Biblioteka", "button")
+        if not find("Wszystkie pliki", "button"):
+            click("Biblioteka", "button")
+        click("Wszystkie pliki", "button")
         control(FOLDER, "button")
         click("Nowa notatka", "button")
         enter_text("Tytuł nowej notatki", TITLE)
         click("Utwórz", "button")
         control("Historia", "button")
+        assert find("Tytuł i folder", "button") is None, "Redundant Tytuł i folder form should be removed"
         focus("Źródło LaTeX")
         paste(SOURCE)
         until(lambda: scalar(body) == SOURCE, "Autosave did not persist exact UTF-8")
@@ -192,16 +197,18 @@ def run(binary, images, data):
         click("Plik")
         click("Zapisz", prefix=True)
         assert scalar(count) == 1
-        click("Tytuł i folder")
+        # Move note via library context menu ("Przenieś…") instead of removed "Tytuł i folder".
+        note_btn = control(TITLE, "button")
+        nb = note_btn.get_extents(Atspi.CoordType.SCREEN)
+        sp.run(["xdotool", "mousemove", str(nb.x + nb.width // 2), str(nb.y + nb.height // 2), "click", "3"], check=True)
+        click("Przenieś…", prefix=True)
         control("Folder docelowy", "combo box").grab_focus()
         key("End")
         key("Return")
-        click("Zapisz dane notatki")
+        click("Przenieś", "button")
         until(lambda: scalar("SELECT f.name FROM notes n JOIN folders f ON n.folder_id=f.id WHERE n.title=?") == FOLDER, "Move failed")
         if find("Ukryj czat", "button"):
             click("Ukryj czat")
-        if find(FOLDER, "button"):
-            click(FOLDER, "button")
         screenshot("edytor.png")
 
         # Terminate only this test process, after SQLite confirmed the write.

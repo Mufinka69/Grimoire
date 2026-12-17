@@ -1,8 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
-import { REVISION_PAGE_SIZE, type Folder, type LibraryPort, type NoteRevision } from "../../platform/contracts/library";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { REVISION_PAGE_SIZE, type LibraryPort, type NoteRevision } from "../../platform/contracts/library";
 import { SourceEditor } from "./SourceEditor";
 import { libraryMessage, useNoteDraft } from "./useNoteDraft";
-import { folderPath } from "../library/folderPath";
 import type { TexCompilePort } from "../../platform/contracts/tex";
 import { LatexComposition } from "./LatexComposition";
 
@@ -12,11 +11,9 @@ type DraftController = ReturnType<typeof useNoteDraft>;
 
 interface NoteWorkspaceProps {
   controller: DraftController;
-  folders: readonly Folder[];
   library: LibraryPort;
   locked: boolean;
   onRestore(revisionId: string): Promise<boolean>;
-  onMetadata(title: string, folderId: string | null): Promise<boolean>;
   compiler?: TexCompilePort;
   registerCompileStop(handler: (() => Promise<boolean>) | null): void;
 }
@@ -29,10 +26,9 @@ function draftStatus(controller: DraftController) {
   return "Zapisano";
 }
 
-export function NoteWorkspace({ controller, folders, library, locked, onRestore, onMetadata, compiler, registerCompileStop }: NoteWorkspaceProps) {
+export function NoteWorkspace({ controller, library, locked, onRestore, compiler, registerCompileStop }: NoteWorkspaceProps) {
   const { draft, edit, save, resolveConflict } = controller;
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [metadataOpen, setMetadataOpen] = useState(false);
   const [view, setView] = useState<"split" | "source" | "preview">("split");
   const [copyMessage, setCopyMessage] = useState("");
   const [targetLine, setTargetLine] = useState<{ line: number }>();
@@ -56,7 +52,6 @@ export function NoteWorkspace({ controller, folders, library, locked, onRestore,
     <div className="note-workspace">
       <div className="note-toolbar">
         <div className="editor-actions">
-          <button type="button" aria-expanded={metadataOpen} onClick={() => setMetadataOpen(!metadataOpen)}>Tytuł i folder</button>
           <button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>Historia</button>
           <label>
             <span className="visually-hidden">Widok notatki</span>
@@ -69,18 +64,6 @@ export function NoteWorkspace({ controller, folders, library, locked, onRestore,
         </div>
         <span className="save-status" data-issue={Boolean(issue)} role="status">{draftStatus(controller)}</span>
       </div>
-      {metadataOpen && (
-        <NoteMetadata
-          title={saved.title}
-          folderId={saved.folderId}
-          folders={folders}
-          locked={locked || Boolean(issue)}
-          onSubmit={async (title, folderId) => {
-            if (await onMetadata(title, folderId)) setMetadataOpen(false);
-          }}
-          onCancel={() => setMetadataOpen(false)}
-        />
-      )}
       {issue && (
         <section className="draft-issue" aria-labelledby="draft-issue-title">
           <h3 id="draft-issue-title">{conflict ? "Porównaj obie wersje przed wyborem" : "Szkic pozostaje dostępny"}</h3>
@@ -133,40 +116,6 @@ export function NoteWorkspace({ controller, folders, library, locked, onRestore,
           setTargetLine({ line });
         }} /> : <p className="composition-status">Pełny skład PDF jest niedostępny.</p>}
     </div>
-  );
-}
-
-function NoteMetadata({ title, folderId, folders, locked, onSubmit, onCancel }: {
-  title: string;
-  folderId: string | null;
-  folders: readonly Folder[];
-  locked: boolean;
-  onSubmit(title: string, folderId: string | null): Promise<void>;
-  onCancel(): void;
-}) {
-  const [draftTitle, setTitle] = useState<string>();
-  const [draftFolder, setFolder] = useState<string>();
-  const nextTitle = draftTitle ?? title;
-  const nextFolder = draftFolder ?? folderId ?? "";
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    void onSubmit(nextTitle, nextFolder || null);
-  }
-
-  return (
-    <form className="note-metadata" onSubmit={submit}>
-      <label>Tytuł notatki<input required maxLength={240} value={nextTitle} onChange={(event) => setTitle(event.target.value)} /></label>
-      <label>Folder docelowy
-        <select value={nextFolder} onChange={(event) => setFolder(event.target.value)}>
-          <option value="">Biblioteka główna</option>
-          {folders.map((folder) => <option key={folder.id} value={folder.id}>{folderPath(folder.id, folders)}</option>)}
-        </select>
-      </label>
-      <div className="editor-actions">
-        <button type="submit" disabled={locked || !nextTitle.trim()}>Zapisz dane notatki</button>
-        <button type="button" onClick={onCancel}>Anuluj</button>
-      </div>
-    </form>
   );
 }
 

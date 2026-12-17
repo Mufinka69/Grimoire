@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Clock3, FilePlus2, FolderPlus, Import, Search, Settings, Star, Trash2 } from "lucide-react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Clock3, FilePlus2, FolderPlus, Import, Search, Settings, Star, Trash2 } from "lucide-react";
 import type { Folder, LibraryItem, LibraryPort, Note, TrashEntry } from "../../platform/contracts/library";
 import { pages, parent, treeIndex, type Entry } from "./tree";
 import { useIds } from "./preferences";
@@ -52,6 +52,7 @@ interface LibraryListProps {
   refresh: number;
   searchRevision: number;
   createRequest: number;
+  renameActiveRequest?: number;
   locked: boolean;
   onSelect(item: LibraryItem): void;
   onCreate(title: string, folderId: string | null): Promise<Note | undefined>;
@@ -69,11 +70,12 @@ const titles = {
   move: "Przenieś do folderu", settings: "Ustawienia biblioteki", trash: "Kosz",
 };
 
-export const LibraryList = memo(function LibraryList({ library, selectedId, refresh, searchRevision, createRequest, locked, onSelect, onCreate, onFolders,
+export const LibraryList = memo(function LibraryList({ library, selectedId, refresh, searchRevision, createRequest, renameActiveRequest, locked, onSelect, onCreate, onFolders,
   onLibraryError, onImportPdf, onCancelImport, onChangeDocument, onTrashActive }: LibraryListProps) {
   const [state, setState] = useState<LibraryState>({ status: "loading" });
   const [attempt, retry] = useState(0);
   const [folder, setFolder] = useState<string | null>(null);
+  const [trailExpanded, setTrailExpanded] = useState(false);
   const [folders, setFolders] = useState<readonly Folder[]>([]);
   const [folderIssue, setFolderIssue] = useState("");
   const [query, setQuery] = useState("");
@@ -90,11 +92,22 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   const [recent, setRecent] = useIds("recent");
   const [hidden, setHidden] = useIds("hidden");
   const content = useRef<HTMLDivElement>(null);
+  const breadcrumbsRef = useRef<HTMLElement>(null);
   const busy = working || locked;
   const search = query.trim();
   const index = useMemo(() => treeIndex(folders, state.status === "ready" ? state.items : []), [folders, state]);
   const expanded = useMemo(() => new Set(open), [open]);
   const rows = useMemo(() => search ? index.matches(search, hits) : index.rows(expanded), [index, expanded, search, hits]);
+  const trail = useMemo(() => index.trail(folder), [index, folder]);
+
+  useEffect(() => {
+    setTrailExpanded(false);
+  }, [folder]);
+
+  useLayoutEffect(() => {
+    const nav = breadcrumbsRef.current;
+    if (nav) nav.scrollLeft = nav.scrollWidth;
+  }, [folder, trailExpanded, trail.length]);
 
   useEffect(() => {
     if (selectedId) setRecent(ids => [selectedId, ...ids.filter(id => id !== selectedId)].slice(0, 8));
@@ -103,6 +116,12 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   useEffect(() => {
     if (createRequest) show("note");
   }, [createRequest]);
+
+  useEffect(() => {
+    if (!renameActiveRequest || !selectedId) return;
+    const entry = index.byId.get(selectedId);
+    if (entry && entry.kind !== "folder") show("rename", entry);
+  }, [renameActiveRequest]);
 
   useEffect(() => {
     let current = true;
@@ -159,32 +178,55 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     setForm({ action, entry });
   }
 
-  function close() {
+  function closeMenu(restoreFocus = true) {
     if (working) return;
+    const trigger = menu?.trigger;
+    setMenu(undefined);
+    if (restoreFocus && trigger?.isConnected) trigger.focus();
+  }
+
+  function closeForm(restoreFocus = true) {
+    if (working) return;
+    const trigger = menu?.trigger;
     setIssue("");
     setForm(undefined);
-    setMenu(undefined);
-    menu?.trigger.focus();
+    if (restoreFocus && trigger?.isConnected) trigger.focus();
+  }
+
+  function ensureExpanded(ids: Iterable<string>) {
+    const missing = [...ids].filter(id => !expanded.has(id));
+    if (missing.length) setOpen(old => [...new Set([...old, ...missing])]);
   }
 
   function reveal(id: string | null) {
     setFolder(id);
-    setOpen(old => [...new Set([...old, ...index.ancestors(id)])]);
+    if (id) ensureExpanded(index.ancestors(id));
   }
 
-  function activate(entry: Entry) {
+  function selectFolderOnly(id: string | null, revealFromSearch = false) {
     if (busy) return;
-    if (entry.kind === "folder") {
-      if (search || !expanded.has(entry.id)) reveal(entry.id);
-      else {
-        setOpen(ids => ids.filter(id => id !== entry.id));
-        setFolder(entry.parentId);
-      }
-    } else {
-      reveal(parent(entry));
-      onSelect(entry);
-    }
-    filter("");
+    setFolder(id);
+    if (id && revealFromSearch) ensureExpanded(index.ancestors(id));
+    if (search) filter("");
+  }
+
+  function toggleExpand(id: string) {
+    if (busy) return;
+    setOpen(ids => ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id]);
+  }
+
+  function openDocument(entry: LibraryItem) {
+    if (busy) return;
+    const folderId = parent(entry);
+    setFolder(folderId);
+    if (folderId) ensureExpanded(index.ancestors(folderId));
+    onSelect(entry);
+    if (search) filter("");
+  }
+
+  function activateShortcut(entry: Entry) {
+    if (entry.kind === "folder") selectFolderOnly(entry.id, true);
+    else openDocument(entry);
   }
 
   function validate(entry: Entry | undefined, name: string, to: string | null) {
@@ -236,7 +278,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
         const created = await library.createFolder({ title, parentId: target });
         reveal(target);
         setFolder(created.id);
-        setOpen(ids => [...ids, created.id]);
+        setOpen(ids => [...new Set([...ids, created.id])]);
       } else {
         if (!await onCreate(title, target)) throw new Error("Sprawdź zapis bieżącego dokumentu.");
         reveal(target);
@@ -258,8 +300,8 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     return <details className="shortcuts" open aria-label={label}>
       <summary>{key === "recent" ? <Clock3 size={14} /> : <Star size={14} />} {label}</summary>
       {!entries.length && <small>{key === "recent" ? "Otwórz pierwszy dokument" : "Dodaj z menu pozycji"}</small>}
-      {entries.map(entry => <button key={entry.id} disabled={busy} title={index.path(parent(entry)) + " / " + entry.title}
-        aria-current={entry.id === selectedId || undefined} onClick={() => activate(entry)}
+      {entries.map(entry => <button key={entry.id} type="button" disabled={busy} title={index.path(parent(entry)) + " / " + entry.title}
+        aria-current={entry.id === selectedId || undefined} onClick={() => activateShortcut(entry)}
         onContextMenu={event => {
           event.preventDefault();
           setMenu({ entry, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
@@ -275,68 +317,118 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   const action = form?.action;
   const entry = form?.entry;
   const menuItem = menu?.entry;
+  const collapseMiddle = trail.length > 2 && !trailExpanded;
+  const visibleTrail = collapseMiddle ? trail.slice(-2) : trail;
+  const hiddenTrail = collapseMiddle ? trail.slice(0, -2) : [];
+  const fullTrailLabel = trail.length ? `Biblioteka / ${trail.map(item => item.title).join(" / ")}` : "Biblioteka";
+
   return <div ref={content} role="group" aria-label="Pozycje biblioteki" tabIndex={-1} className="library-content">
     {state.status === "loading" && <p role="status">Wczytywanie biblioteki…</p>}
     {state.status === "failed" && <>
       <p role="alert">{state.message}</p>
-      {state.canRetry && <button onClick={reload}>Spróbuj ponownie</button>}
+      {state.canRetry && <button type="button" onClick={reload}>Spróbuj ponownie</button>}
     </>}
     {state.status === "ready" && <>
       <div className="library-actions">
-        <button className="primary-button" disabled={busy} onClick={() => show("note")}><FilePlus2 size={16}/> Nowa notatka</button>
-        <button disabled={busy} title="Nowy folder" aria-label="Nowy folder" onClick={() => show("folder")}><FolderPlus size={17}/></button>
-        {onImportPdf && !onCancelImport && <button disabled={busy} title="Importuj PDF" aria-label="Importuj PDF"
+        <button type="button" className="primary-button" disabled={busy} onClick={() => show("note")}><FilePlus2 size={16}/> Nowa notatka</button>
+        <button type="button" disabled={busy} title="Nowy folder" aria-label="Nowy folder" onClick={() => show("folder")}><FolderPlus size={17}/></button>
+        {onImportPdf && !onCancelImport && <button type="button" disabled={busy} title="Importuj PDF" aria-label="Importuj PDF"
           onClick={() => onImportPdf(folder)}><Import size={16}/></button>}
-        {onCancelImport && <button onClick={onCancelImport}>Anuluj import PDF</button>}
+        {onCancelImport && <button type="button" onClick={onCancelImport}>Anuluj import PDF</button>}
       </div>
       <label className="library-search">
         <Search size={15} />
         <input type="search" aria-label="Szukaj w bibliotece" aria-keyshortcuts="Control+p" placeholder="Szukaj" maxLength={240}
           value={query} onChange={event => filter(event.target.value)} onKeyDown={event => {
             if (event.key === "Escape" && query) { event.preventDefault(); filter(""); }
-            if (event.key === "Enter" && rows[0] && search && !event.nativeEvent.isComposing) activate(rows[0].entry);
+            if (event.key === "Enter" && rows[0] && search && !event.nativeEvent.isComposing) activateShortcut(rows[0].entry);
             if (event.key === "ArrowDown") { event.preventDefault(); content.current?.querySelector<HTMLButtonElement>('[role="treeitem"]')?.focus(); }
           }} />
         <kbd>Ctrl P</kbd>
       </label>
-      <div className="library-scroll">
-        {folderIssue && <><p role="alert">{folderIssue}</p><button onClick={reload}>Ponów wczytywanie folderów</button></>}
+      <nav ref={breadcrumbsRef} className="library-breadcrumbs" aria-label="Ścieżka folderu" title={fullTrailLabel}>
+        <button
+          type="button"
+          className="breadcrumb-item"
+          data-folder=""
+          aria-label="Przejdź do: Biblioteka"
+          aria-current={folder === null ? "location" : undefined}
+          title="Biblioteka główna"
+          onClick={() => selectFolderOnly(null)}
+        >
+          Biblioteka
+        </button>
+        {collapseMiddle && (
+          <>
+            <span className="breadcrumb-sep" aria-hidden="true">/</span>
+            <button
+              type="button"
+              className="breadcrumb-item breadcrumb-ellipsis"
+              aria-label="Pokaż pełną ścieżkę"
+              title={hiddenTrail.map(item => item.title).join(" / ")}
+              onClick={() => setTrailExpanded(true)}
+            >
+              …
+            </button>
+          </>
+        )}
+        {visibleTrail.map((item, idx) => {
+          const isCurrent = idx === visibleTrail.length - 1;
+          return <Fragment key={item.id}>
+            <span className="breadcrumb-sep" aria-hidden="true">/</span>
+            <button
+              type="button"
+              className="breadcrumb-item"
+              data-folder={item.id}
+              aria-label={"Przejdź do folderu " + item.title}
+              aria-current={isCurrent ? "location" : undefined}
+              title={index.path(item.id)}
+              onClick={() => selectFolderOnly(item.id)}
+            >
+              {item.title}
+            </button>
+          </Fragment>;
+        })}
+      </nav>
+      <div className="library-scroll" onScroll={() => { if (menu) closeMenu(false); }}>
+        {folderIssue && <><p role="alert">{folderIssue}</p><button type="button" onClick={reload}>Ponów wczytywanie folderów</button></>}
         {issue && !form && <p role="alert">{issue}</p>}
-        {folder && !search && <button className="current-folder" title={index.path(folder)} aria-label="W górę"
-          onClick={() => setFolder(folders.find(f => f.id === folder)?.parentId ?? null)}>
-          <ArrowUp size={14} /><span>{index.path(folder)}</span>
-        </button>}
         <LibraryTree rows={rows} current={folder} active={selectedId} search={!!search} busy={busy} expanded={expanded}
           starred={starred} path={item => index.path(item.id)}
-          onOpen={activate} onMenu={setMenu} onAction={show} onRoot={() => { filter(""); setFolder(null); }}
+          onSelectFolder={selectFolderOnly} onToggleExpand={toggleExpand} onOpenDocument={openDocument}
+          onMenu={setMenu} onAction={show} onRoot={() => selectFolderOnly(null)}
           onDrop={(item, to) => { if (to !== parent(item)) void perform(() => change(item, item.title, to)); }} />
         {!rows.length && <p>{search ? "Brak wyników wyszukiwania." : "Biblioteka jest pusta."}</p>}
         {!search && shortcutSection("Ulubione", starred, "favorites")}
         {!search && shortcutSection("Ostatnie", recent, "recent")}
       </div>
       <div className="library-footer">
-        <button onClick={() => show("settings")}><Settings size={15} /> Ustawienia</button>
-        <button aria-label="Kosz" title="Kosz" disabled={busy} onClick={() => {
+        <button type="button" onClick={() => show("settings")}><Settings size={15} /> Ustawienia</button>
+        <button type="button" aria-label="Kosz" title="Kosz" disabled={busy} onClick={() => {
           show("trash");
           void perform(async () => setTrash(await pages(offset => library.listTrash(offset))), true);
         }}><Trash2 size={15} /></button>
       </div>
     </>}
-    {menu && menuItem && <LibraryDialog title={menuItem.title} close={close} menu={menu}>
-      <button role="menuitem" onClick={() => { close(); activate(menuItem); }}>{menuItem.kind === "folder" ? "Rozwiń / zwiń" : "Otwórz"}</button>
+    {menu && menuItem && <LibraryDialog title={menuItem.title} close={closeMenu} menu={menu}>
+      <button type="button" role="menuitem" onClick={() => {
+        closeMenu(false);
+        if (menuItem.kind === "folder") toggleExpand(menuItem.id);
+        else openDocument(menuItem);
+      }}>{menuItem.kind === "folder" ? (expanded.has(menuItem.id) ? "Zwiń" : "Rozwiń") : "Otwórz"}</button>
       {menuItem.kind === "folder" && <>
-        <button role="menuitem" onClick={() => { show("note"); setDestination(menuItem.id); }}>Nowa notatka</button>
-        <button role="menuitem" onClick={() => { show("folder"); setDestination(menuItem.id); }}>Nowy folder</button>
+        <button type="button" role="menuitem" onClick={() => { show("note"); setDestination(menuItem.id); }}>Nowa notatka</button>
+        <button type="button" role="menuitem" onClick={() => { show("folder"); setDestination(menuItem.id); }}>Nowy folder</button>
       </>}
-      <button role="menuitem" onClick={() => show("rename", menuItem)}>Zmień nazwę <kbd>F2</kbd></button>
-      <button role="menuitem" onClick={() => show("move", menuItem)}>Przenieś…</button>
-      <button role="menuitem" onClick={() => {
+      <button type="button" role="menuitem" onClick={() => show("rename", menuItem)}>Zmień nazwę <kbd>F2</kbd></button>
+      <button type="button" role="menuitem" onClick={() => show("move", menuItem)}>Przenieś…</button>
+      <button type="button" role="menuitem" onClick={() => {
         setStarred(ids => ids.includes(menuItem.id) ? ids.filter(id => id !== menuItem.id) : [menuItem.id, ...ids]);
-        close();
+        closeMenu(true);
       }}>{starred.includes(menuItem.id) ? "Usuń z ulubionych" : "Dodaj do ulubionych"}</button>
-      <button role="menuitem" className="danger" onClick={() => show("delete", menuItem)}>Usuń <kbd>Del</kbd></button>
+      <button type="button" role="menuitem" className="danger" onClick={() => show("delete", menuItem)}>Usuń <kbd>Del</kbd></button>
     </LibraryDialog>}
-    {action && <LibraryDialog title={titles[action]} close={close}>
+    {action && <LibraryDialog title={titles[action]} close={closeForm} locked={working}>
       <form className="library-form" onSubmit={event => { event.preventDefault(); void perform(submit); }}>
         {entry && <p>{kindName[entry.kind]} · {index.path(entry.id)}</p>}
         {action === "delete" && <p>Pozycję można przywrócić z kosza.{entry?.kind === "folder" && " Folder musi być pusty."}</p>}
@@ -348,7 +440,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
           </label>)}
           <button type="button" onClick={() => setRecent([])}>Wyczyść ostatnie</button>
           <button type="button" onClick={() => { setOpen([]); setFolder(null); }}>Zwiń wszystkie foldery</button>
-          <p>Ctrl+B ukrywa panel, Ctrl+P otwiera wyszukiwanie. W drzewie użyj strzałek, Enter i Shift+F10.</p>
+          <p>Ctrl+B ukrywa panel, Ctrl+P otwiera wyszukiwanie. W drzewie użyj strzałek, Enter, F2 i Shift+F10.</p>
         </>}
         {action === "trash" && <>
           {!busy && !trash.length && <p>Kosz jest pusty.</p>}
@@ -371,7 +463,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
         </label>}
         {issue && <p role="alert">{issue}</p>}
         <div className="editor-actions">
-          <button type="button" disabled={working} onClick={close}>{["trash","settings"].includes(action) ? "Zamknij" : "Anuluj"}</button>
+          <button type="button" disabled={working} onClick={() => closeForm(true)}>{["trash","settings"].includes(action) ? "Zamknij" : "Anuluj"}</button>
           {!["trash","settings"].includes(action) && <button className={action === "delete" ? "danger" : "confirm"} disabled={busy}
             type="submit">{action === "delete" ? "Przenieś do kosza" : action === "move" ? "Przenieś" : action === "rename" ? "Zapisz" : "Utwórz"}</button>}
         </div>

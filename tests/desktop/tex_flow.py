@@ -114,7 +114,7 @@ def check_ocr_export(out, images):
     exported = out.read_text(encoding="utf-8")
     assert exported.startswith("\\documentclass{article}\n")
     assert f"{OCR_EDITED}\n\\end{{document}}" in exported
-    click("Powrót", "button")
+    click("Zamknij okno transkrypcji", "button")
     print("OK OCR: deterministyczna próbka, ręczna korekta i zapis UTF-8 przez selektor GTK", flush=True)
 
 

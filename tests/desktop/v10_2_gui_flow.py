@@ -227,7 +227,7 @@ def run(screenshots: Path, xdg_data: Path, port: int):
         print(f"OK v10.2 GUI: wyeksportowano zweryfikowany .tex ({len(exported)} B)", flush=True)
 
         # Close cleanly.
-        click("Powrót", "button")
+        click("Zamknij okno transkrypcji", "button")
         pause(0.2)
         request_close(until(visible_window, "No window to close"))
         assert process.wait(timeout=20) == 0, f"Launcher exited with {process.returncode}"

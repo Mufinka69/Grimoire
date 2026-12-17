@@ -7,6 +7,8 @@ import "../../src/App.css";
 
 let exportInput: { title: string; source: string } | undefined;
 let stalled: ((value?: unknown) => void) | undefined;
+let lastAborted = false;
+let closedCount = 0;
 let pause = false;
 let fetchAttempts = 0;
 
@@ -18,8 +20,14 @@ window.fetch = async () => {
 const adapter: LocalOcrAdapter = {
   execution: "local",
   async transcribe(source, signal) {
+    lastAborted = false;
+    signal.addEventListener("abort", () => { lastAborted = true; }, { once: true });
     const result = await fixtureOcr.transcribe(source, signal);
-    if (pause) await new Promise((resolve) => { pause = false; stalled = resolve; });
+    if (pause) await new Promise((resolve) => {
+      pause = false;
+      stalled = resolve;
+      signal.addEventListener("abort", () => { stalled = undefined; resolve(undefined); }, { once: true });
+    });
     return result;
   },
 };
@@ -51,12 +59,14 @@ Object.assign(window, { ocrScenario: {
   exportInput: () => exportInput,
   pauseNext: () => { pause = true; },
   waiting: () => Boolean(stalled),
+  lastAborted: () => lastAborted,
+  closedCount: () => closedCount,
   release: () => { stalled?.(); stalled = undefined; },
   setFile,
 } });
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<OcrWorkspace
-  adapter={adapter} onClose={() => undefined} onExport={async (data) => {
+  adapter={adapter} onClose={() => { closedCount++; }} onExport={async (data) => {
     exportInput = data;
     return "saved";
   }} />);
