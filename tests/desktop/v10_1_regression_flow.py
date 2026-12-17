@@ -5,7 +5,7 @@ Launches the REAL default command `bash tools/ocr/run-mathnotes-isolated.sh`
 (exact `0670dcf` migration 0008 checksum) inside an isolated X11 + D-Bus session
 and verifies:
 1. Real MathNotes UI is loaded (never the `Odbiór IPC i CSP` probe frontend).
-2. Existing v10 schema-8 SQLite profile upgrades automatically to schema v9
+2. Existing v10 schema-8 SQLite profile upgrades automatically to schema v10
    with a `schema-8-*` backup, preserving existing notes and folders.
 3. Library loads cleanly (no "Nie udało się wczytać biblioteki") and shows
    pre-existing notes.
@@ -130,7 +130,7 @@ def run(screenshots: Path, xdg_data: Path, port: int):
         assert find("Nie udało się wczytać biblioteki") is None, "Library failed to load!"
         wait_text("Istniejąca notatka v10", timeout=15)
         wait_text("Granice ciągów", timeout=15)
-        print("OK GUI: launcher uruchomił właściwe binarium release, migracja v8->v9 przeszła, biblioteka wczytana", flush=True)
+        print("OK GUI: launcher uruchomił właściwe binarium release, migracja v8->v10 przeszła, biblioteka wczytana", flush=True)
 
         # 2. Verify creating a new note works!
         click("Nowa notatka", "button")
@@ -161,11 +161,11 @@ def run(screenshots: Path, xdg_data: Path, port: int):
         request_close(until(visible_window, "No window to close"))
         assert process.wait(timeout=20) == 0, f"Launcher exited with {process.returncode}"
 
-        # 4. Verify SQLite state after clean exit: schema v9, backup created, new note persisted, incomplete usage reclassified!
+        # 4. Verify SQLite state after clean exit: schema v10, backup created, new note persisted, incomplete usage reclassified!
         conn = sqlite3.connect(profile_dir / "profile.sqlite3")
         try:
             ver = conn.execute("PRAGMA user_version").fetchone()[0]
-            assert ver == 9, f"Expected schema version 9, got {ver}"
+            assert ver == 10, f"Expected schema version 10, got {ver}"
             titles = {r[0] for r in conn.execute("SELECT title FROM notes").fetchall()}
             assert "Istniejąca notatka v10" in titles, titles
             assert "Nowa notatka po naprawie v10.1" in titles, titles
@@ -181,8 +181,8 @@ def run(screenshots: Path, xdg_data: Path, port: int):
             conn.close()
         backups = [p.name for p in (profile_dir / "migration-backups").iterdir() if p.name.startswith("schema-8-")]
         assert len(backups) == 1, backups
-        print(f"OK SQLite: user_version=9, backup={backups[0]}, notatki zachowane + nowa zapisana, cost_kind=conservative", flush=True)
-        print("PASS V10.1 FULL DESKTOP REGRESSION (LAUNCHER + MIGRATION 8->9 + LIBRARY + NEW NOTE + ISOLATED OCR)", flush=True)
+        print(f"OK SQLite: user_version=10, backup={backups[0]}, notatki zachowane + nowa zapisana, cost_kind=conservative", flush=True)
+        print("PASS V10.1 FULL DESKTOP REGRESSION (LAUNCHER + MIGRATION 8->10 + LIBRARY + NEW NOTE + ISOLATED OCR)", flush=True)
     except Exception:
         try:
             for app in Atspi.get_desktop(0):

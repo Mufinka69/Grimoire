@@ -878,7 +878,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     activeExport.current = true;
     setExporting(true);
     setStatus({ message: "Wybierz miejsce zapisu…" });
-    const name = image.name.replace(/\.(png|jpe?g)$/i, "");
+    const name = image.name.replace(/\.(png|jpe?g|webp)$/i, "");
     const encoder = new TextEncoder();
     const titleBytes = new Uint8Array(240);
     const { written } = encoder.encodeInto(`Transkrypcja ${name || "zdjęcia"}`, titleBytes);

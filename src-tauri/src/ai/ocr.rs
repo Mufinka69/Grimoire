@@ -1320,3 +1320,28 @@ fn webp_only_enters_as_bounded_still_and_leaves_as_clean_png() {
     bytes[26..28].copy_from_slice(&9000u16.to_le_bytes());
     assert!(matches!(prepare(&bytes), Err(ImageError::DimensionLimit)));
 }
+
+#[test]
+fn lossless_webp_and_exif_are_normalized_and_animation_is_rejected() {
+    use base64::Engine;
+    let decoder = base64::engine::general_purpose::STANDARD;
+    let still = decoder
+        .decode("UklGRh4AAABXRUJQVlA4TBEAAAAvEAADEAdQkDL0p5GBiOh/AAA=")
+        .unwrap();
+    let mut extended=decoder.decode("UklGRlIAAABXRUJQVlA4WAoAAAAYAAAAEAAADAAAVlA4TBEAAAAvEAADEAdQkDL0p5GBiOh/AABFWElGGgAAAE1NACoAAAAIAAEBEgADAAAAAQAGAAAAAAAA").unwrap();
+    for (bytes, dims, exif) in [(&still, (17, 13), 1), (&extended, (13, 17), 6)] {
+        let (image, orientation) = Image::prepare_with_options(
+            ImageMediaType::Webp,
+            bytes,
+            ImagePrepareOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(image.dimensions(), dims);
+        assert_eq!(orientation, exif);
+        assert_eq!(image.media_type(), ImageMediaType::Png);
+        assert!(!image.bytes().windows(4).any(|s| s == b"EXIF"));
+    }
+    assert!(Image::from_prepared(ImageMediaType::Webp, 17, 13, still).is_err());
+    extended[20] |= 2;
+    assert!(Image::prepare_from_untrusted(ImageMediaType::Webp, &extended).is_err());
+}

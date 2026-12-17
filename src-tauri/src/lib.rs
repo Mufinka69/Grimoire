@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(io_err.code, "profileUnavailable");
         assert!(io_err.message.contains("PermissionDenied"));
 
-        assert!(BUILD_MARKER.contains("SCHEMA_VERSION=9"));
+        assert!(BUILD_MARKER.contains(&format!("SCHEMA_VERSION={};", storage::SCHEMA_VERSION)));
         assert!(BUILD_MARKER.contains("IPC_OLLAMA_STATUS=1"));
     }
 }

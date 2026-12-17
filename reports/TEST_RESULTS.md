@@ -80,3 +80,7 @@ Rust `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib w
 Cargo test (locked, offline) na Arch z lokalnymi atrapami HTTP dał 100 zaliczonych, 4 pominięte. Test migracji 9 → 10 porównuje kopię i bieżący profil, sprawdza FK, hierarchię, ID, rewizję, SHA obiektu oraz pozycję PDF. Test kosza sprawdza odmowy i powrót do wyszukiwania. Historyczne kopie schematów 2 i 3 odczytujemy w testach przez SQL właściwy dla ich wersji. Porty przeszły TypeScript.
 
 Po uwagach recenzji testy Rust dały 102 zaliczone i 4 pominięte. Dodano odmowę użycia źródła z kosza w przygotowanej próbie AI oraz odcięcie wyników i zatrzymanie indeksowania PDF w transakcji.
+
+### Dodatkowe przypadki importu i zgodności
+
+Rust `--lib webp` zaliczył także VP8L z alfą, VP8X z EXIF obrotu oraz odrzucenie animacji i surowego WebP w ścieżce przygotowanych danych. Eksport z OCR pomija rozszerzenie .webp w tytule. Po migracji 0010 ustawiono wersję schematu 10 w znaczniku ELF, kontroli launchera i oczekiwaniu próby aktualizacji. Test Rust porównuje znacznik z wersją obliczaną z listy migracji.

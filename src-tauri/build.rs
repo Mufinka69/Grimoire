@@ -47,7 +47,7 @@ fn main() {
     build_local_tex_helper();
     let frontend_kind = detect_frontend_kind();
     println!(
-        "cargo:rustc-env=MATHNOTES_BUILD_MARKER=MATHNOTES_FRONTEND_KIND={frontend_kind};SCHEMA_VERSION=9;IPC_OLLAMA_STATUS=1"
+        "cargo:rustc-env=MATHNOTES_BUILD_MARKER=MATHNOTES_FRONTEND_KIND={frontend_kind};SCHEMA_VERSION=10;IPC_OLLAMA_STATUS=1"
     );
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[

@@ -20,7 +20,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 ISOLATED_RUNNER="$SCRIPT_DIR/run-ollama-isolated.sh"
-EXPECTED_MARKER="MATHNOTES_FRONTEND_KIND=app;SCHEMA_VERSION=9;IPC_OLLAMA_STATUS=1"
+EXPECTED_MARKER="MATHNOTES_FRONTEND_KIND=app;SCHEMA_VERSION=10;IPC_OLLAMA_STATUS=1"
 
 PORT=""
 MODE="auto"
@@ -102,7 +102,7 @@ if b"MATHNOTES_FRONTEND_KIND=probe;" in data:
     sys.exit(1)
 
 if expected_marker not in data:
-    print("binarium pochodzi ze starszej wersji lub sondy testowej (brak aktualnego znacznika MathNotes / schema v9)")
+    print("binarium pochodzi ze starszej wersji lub sondy testowej (brak aktualnego znacznika MathNotes / schema v10)")
     sys.exit(1)
 
 if check_freshness:
