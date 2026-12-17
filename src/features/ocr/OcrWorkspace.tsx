@@ -3,10 +3,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Columns2,
   Crop,
   Eye,
   EyeOff,
   FileOutput,
+  Flag,
+  History,
   ImagePlus,
   Info,
   RefreshCw,
@@ -21,10 +24,12 @@ import type {
   LocalOcrAdapter,
   NativeOcrPreparePort,
   OcrCostEstimate,
+  OcrHistoryEntry,
   OcrModelOption,
   OcrPixelRect,
   OcrProposal,
   OcrRotation,
+  OcrStrategy,
   OllamaBridgeStatus,
   OllamaOcrManifest,
 } from "../../platform/contracts/ocr";
@@ -48,6 +53,32 @@ import "./ocr.css";
 const MAX_TRANSCRIPT_LENGTH = 256 * 1024;
 const DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP = 6144;
 const LOCAL_OUTPUT_CAP_OPTIONS = [2048, 4096, 6144, 8192] as const;
+const MAX_HISTORY_ENTRIES = 20;
+
+const OCR_STRATEGY_OPTIONS: readonly { value: OcrStrategy; label: string; shortLabel: string; hint: string }[] = [
+  {
+    value: "full_page",
+    label: "A · Cała strona (pojedynczy przebieg)",
+    shortLabel: "A · Cała strona",
+    hint: "Rozpoznaje cały przygotowany kadr w jednym przebiegu z zachowaniem globalnego kontekstu i kolejności.",
+  },
+  {
+    value: "block_segmented",
+    label: "B · Osobne bloki (kadr po kadrze)",
+    shortLabel: "B · Osobne bloki",
+    hint: "Użyj szybkich pasów (góra / środek / dół) lub kadrowania myszą; każdy kadr ma osobny manifest SHA-256 i zgodę.",
+  },
+  {
+    value: "hybrid_refine",
+    label: "C · Hybrydowa (cała strona + trudne fragmenty)",
+    shortLabel: "C · Hybrydowa",
+    hint: "Najpierw rozpoznaj całą stronę, a potem zaznacz myszą trudną macierz lub warunek do ponownego rozpoznania — wcześniejsza transkrypcja pozostaje w historii.",
+  },
+];
+
+function strategyShortLabel(strategy: OcrStrategy): string {
+  return OCR_STRATEGY_OPTIONS.find((item) => item.value === strategy)?.shortLabel ?? strategy;
+}
 
 interface OcrWorkspaceProps {
   onClose(): void;
@@ -134,11 +165,18 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [image, setImage] = useState<InspectedLocalImage>();
   const [nativeEstimate, setNativeEstimate] = useState<OcrCostEstimate>();
   const [localOutputCap, setLocalOutputCap] = useState<number>(DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP);
+  const [strategy, setStrategy] = useState<OcrStrategy>("full_page");
   const [localManifest, setLocalManifest] = useState<OllamaOcrManifest>();
   const [manifestBusy, setManifestBusy] = useState(false);
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [manifestGeneration, setManifestGeneration] = useState(0);
   const [proposal, setProposal] = useState<OcrProposal>();
+  const [history, setHistory] = useState<readonly OcrHistoryEntry[]>([]);
+  const [pendingRun, setPendingRun] = useState<OcrHistoryEntry | null>(null);
+  const [compareLeftId, setCompareLeftId] = useState<string>("");
+  const [compareRightId, setCompareRightId] = useState<string>("");
+  const [highlightedUncertainty, setHighlightedUncertainty] = useState<number | null>(null);
+  const [userUncertainties, setUserUncertainties] = useState<readonly string[]>([]);
   const [source, setSource] = useState("");
   const [previousManualEdit, setPreviousManualEdit] = useState<string | null>(null);
   const [exported, setExported] = useState<string>();
@@ -465,6 +503,12 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       setImage(opened);
       syncCropDraft(opened);
       setProposal(undefined);
+      setHistory([]);
+      setPendingRun(null);
+      setCompareLeftId("");
+      setCompareRightId("");
+      setHighlightedUncertainty(null);
+      setUserUncertainties([]);
       setSource("");
       setPreviousManualEdit(null);
       setExported(undefined);
@@ -516,7 +560,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     applyTransform(next, undefined, `Obrócono obraz (${next}°) i usunięto metadane. Poprzedni manifest został unieważniony.`);
   }
 
-  function applyViewportCrop(relativeRect: OcrPixelRect) {
+  function applyViewportCrop(relativeRect: OcrPixelRect, intent: "crop" | "retranscribe" = "crop") {
     if (!image) return;
     // Compose relative to any existing crop on the rotated image so consecutive crops stay exact.
     const composed: OcrPixelRect = {
@@ -525,11 +569,126 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       width: relativeRect.width,
       height: relativeRect.height,
     };
+    if (intent === "retranscribe") {
+      setStrategy("hybrid_refine");
+    }
     applyTransform(
       image.rotation,
       composed,
-      `Zastosowano kadr (${composed.width} × ${composed.height} px) i unieważniono poprzedni manifest.`,
+      intent === "retranscribe"
+        ? `Przygotowano zaznaczony fragment (${composed.width} × ${composed.height} px) do ponownego OCR i unieważniono poprzedni manifest. Wcześniejsze transkrypcje pozostają w historii.`
+        : `Zastosowano kadr (${composed.width} × ${composed.height} px) i unieważniono poprzedni manifest.`,
     );
+  }
+
+  function applyBandCrop(bandIndex: 0 | 1 | 2) {
+    if (!image) return;
+    // Compute band relative to the uncropped (rotated) dimensions with 4% vertical overlap
+    const fullW = image.rotation === 90 || image.rotation === 270
+      ? image.originalSource.height
+      : image.originalSource.width;
+    const fullH = image.rotation === 90 || image.rotation === 270
+      ? image.originalSource.width
+      : image.originalSource.height;
+    const bandH = Math.max(1, Math.round(fullH / 3));
+    const overlap = Math.max(12, Math.round(fullH * 0.04));
+    const y0 = bandIndex === 0 ? 0 : Math.max(0, bandIndex * bandH - overlap);
+    const y1 = bandIndex === 2 ? fullH : Math.min(fullH, (bandIndex + 1) * bandH + overlap);
+    const label = bandIndex === 0 ? "górny blok" : bandIndex === 1 ? "środkowy blok" : "dolny blok";
+    applyTransform(
+      image.rotation,
+      { x: 0, y: y0, width: fullW, height: Math.max(1, y1 - y0) },
+      `Przygotowano ${label} (${fullW} × ${Math.max(1, y1 - y0)} px) i unieważniono poprzedni manifest.`,
+    );
+  }
+
+  function recordCompletedTranscription(
+    nextProposal: OcrProposal,
+    durationMs: number,
+    activeImage: InspectedLocalImage,
+    successMessage: string,
+  ) {
+    const entry: OcrHistoryEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      strategy,
+      strategyLabel: activeImage.crop
+        ? `${strategyShortLabel(strategy)} (fragment ${activeImage.crop.width}×${activeImage.crop.height})`
+        : strategyShortLabel(strategy),
+      modelId: nextProposal.origin.modelId ?? nextProposal.origin.fixtureId,
+      modelVersion: nextProposal.origin.modelVersion,
+      imageSha256: activeImage.source.sha256,
+      width: activeImage.source.width,
+      height: activeImage.source.height,
+      rotation: activeImage.rotation,
+      crop: activeImage.crop,
+      durationMs,
+      latex: nextProposal.latex,
+      rawLatex: nextProposal.rawLatex ?? nextProposal.latex,
+      normalizationNotes: nextProposal.normalizationNotes ?? [],
+      uncertaintyCount: nextProposal.uncertainties.length,
+      illegibleCount: (nextProposal.blocks ?? []).filter((b) => b.kind === "illegible").length,
+      proposal: nextProposal,
+    };
+
+    setHistory((prev) => {
+      const updated = [entry, ...prev].slice(0, MAX_HISTORY_ENTRIES);
+      setCompareLeftId(entry.id);
+      if (prev.length > 0) setCompareRightId(prev[0].id);
+      return updated;
+    });
+    setHighlightedUncertainty(null);
+
+    // NEVER automatically overwrite unsaved user manual edits!
+    if (dirty && source.trim().length > 0) {
+      setPendingRun(entry);
+      setStatus({
+        message: `${successMessage} Zapisano wynik w historii bez nadpisywania Twoich ręcznych poprawek.`,
+      });
+      return;
+    }
+
+    setPendingRun(null);
+    setProposal(nextProposal);
+    setSource(nextProposal.latex);
+    setExported(undefined);
+    setStatus({ message: successMessage });
+  }
+
+  function applyHistoryEntry(entry: OcrHistoryEntry, mode: "replace" | "append") {
+    if (mode === "append") {
+      if (source.trim()) setPreviousManualEdit(source);
+      const separator = source.trim().length > 0 ? "\n\n" : "";
+      const next = `${source.trimEnd()}${separator}% --- ${entry.strategyLabel} (${entry.createdAt}) ---\n${entry.latex}`;
+      setSource(next.slice(0, MAX_TRANSCRIPT_LENGTH));
+      setProposal(entry.proposal);
+      setPendingRun(null);
+      setStatus({ message: `Dołączono transkrypcję (${entry.strategyLabel}) na końcu edytora.` });
+      return;
+    }
+    if (dirty && source.trim()) {
+      setPreviousManualEdit(source);
+    }
+    setProposal(entry.proposal);
+    setSource(entry.latex);
+    setExported(undefined);
+    setPendingRun(null);
+    setStatus({ message: `Wczytano transkrypcję z historii (${entry.strategyLabel} · ${entry.createdAt}).` });
+  }
+
+  function markSelectedFragmentUncertain() {
+    const el = textareaRef.current;
+    const start = el ? el.selectionStart : source.length;
+    const end = el ? el.selectionEnd : source.length;
+    const selected = source.slice(start, end).trim();
+    const snippet = selected ? selected.replace(/\s+/g, " ").slice(0, 60) : "niepewny fragment";
+    const marker = selected
+      ? `${source.slice(start, end)} % [niepewny fragment: do weryfikacji]`
+      : `\n% [niepewny fragment: do weryfikacji]\n`;
+    const next = `${source.slice(0, start)}${marker}${source.slice(end)}`.slice(0, MAX_TRANSCRIPT_LENGTH);
+    setSource(next);
+    setUserUncertainties((prev) => [`Oznaczono w edytorze: ${snippet}`, ...prev.slice(0, 19)]);
+    setStatus({ message: "Oznaczono niepewny fragment w roboczym LaTeX." });
   }
 
   function applyNumericCrop() {
@@ -625,14 +784,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           if (result.origin.imageSha256 !== image.source.sha256 || result.latex.length > MAX_TRANSCRIPT_LENGTH) {
             throw new Error("Nieprawidłowa odpowiedź lokalnego adaptera Ollama.");
           }
-          if (dirty && !window.confirm("Zastąpić ręczną korektę wynikiem lokalnego OCR?")) {
-            setStatus({ message: "Zachowano ręczną korektę." });
-            return;
-          }
-          if (dirty && source.trim()) {
-            setPreviousManualEdit(source);
-          }
-          setProposal({
+          const nextProposal: OcrProposal = {
             latex: result.latex,
             rawLatex: result.rawLatex ?? result.latex,
             normalizationNotes: result.normalizationNotes ?? [],
@@ -647,12 +799,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
               fixtureId: `ollama:${result.origin.modelId}`,
               fixtureVersion: result.origin.modelVersion.slice(0, 12),
             },
-          });
-          setSource(result.latex);
-          setExported(undefined);
-          setStatus({
-            message: `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
-          });
+          };
+          recordCompletedTranscription(
+            nextProposal,
+            effectiveMs,
+            image,
+            `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · ${strategyShortLabel(strategy)} · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
+          );
         },
       );
       return;
@@ -671,7 +824,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       });
       return;
     }
-    void run("Sprawdzanie próbki…", (signal) => adapter.transcribe(image.source, signal), (result) => {
+    void run("Sprawdzanie próbki…", (signal) => adapter.transcribe(image.source, signal), (result, durationMs) => {
       if (!result) {
         setStatus({ message: "Dla tego zdjęcia dostępna jest ręczna transkrypcja." });
         return;
@@ -679,17 +832,12 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       if (result.origin.sourceSha256 !== image.source.sha256 || result.latex.length > MAX_TRANSCRIPT_LENGTH) {
         throw new Error("Nieprawidłowa odpowiedź adaptera testowego.");
       }
-      if (dirty && !window.confirm("Zastąpić korektę transkrypcją testową?")) {
-        setStatus({ message: "Zachowano ręczną korektę." });
-        return;
-      }
-      if (dirty && source.trim()) {
-        setPreviousManualEdit(source);
-      }
-      setProposal({ ...result, rawLatex: result.rawLatex ?? result.latex });
-      setSource(result.latex);
-      setExported(undefined);
-      setStatus({ message: "Wczytano deterministyczną transkrypcję testową." });
+      recordCompletedTranscription(
+        { ...result, rawLatex: result.rawLatex ?? result.latex },
+        durationMs,
+        image,
+        "Wczytano deterministyczną transkrypcję testową.",
+      );
     });
   }
 
@@ -753,6 +901,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const requiresExplicitApproval = selectedModel.execution === "remote" || !selectedModel.liveEnabled || isVerifiedLocalOllama;
   const hasNormalizationNotes = Boolean(proposal?.normalizationNotes && proposal.normalizationNotes.length > 0);
   const hasRawDiff = Boolean(proposal?.rawLatex && proposal.rawLatex !== proposal.latex);
+  const activeStrategyInfo = OCR_STRATEGY_OPTIONS.find((item) => item.value === strategy) ?? OCR_STRATEGY_OPTIONS[0];
+  const compareLeft = history.find((item) => item.id === compareLeftId) ?? history[0];
+  const compareRight = history.find((item) => item.id === compareRightId) ?? history[1];
 
   return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
     {ollamaStatus && (
@@ -853,10 +1004,42 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             ))}
           </select>
         </label>
+        <label className="ocr-strategy-field">
+          <span>Strategia OCR</span>
+          <select
+            aria-label="Strategia rozpoznawania OCR"
+            value={strategy}
+            disabled={locked}
+            onChange={(event) => setStrategy(event.target.value as OcrStrategy)}
+          >
+            {OCR_STRATEGY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
         {!selectedModel.supportsVision && (
           <p className="ocr-inline-warning">Wybrany model nie obsługuje wejścia obrazowego.</p>
         )}
       </div>
+
+      {strategy !== "full_page" && (
+        <div className="ocr-strategy-bar" aria-label="Narzędzia wybranej strategii OCR">
+          <span className="ocr-strategy-hint">{activeStrategyInfo.hint}</span>
+          {strategy === "block_segmented" && (
+            <div className="ocr-band-presets">
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyBandCrop(0)}>
+                Górny blok (1/3)
+              </button>
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyBandCrop(1)}>
+                Środkowy blok (2/3)
+              </button>
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyBandCrop(2)}>
+                Dolny blok (3/3)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {isVerifiedLocalOllama && manifestBusy && (
         <p className="ocr-manifest-pending" role="status">
@@ -1015,6 +1198,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           image={image}
           proposal={proposal}
           locked={locked}
+          highlightedUncertaintyIndex={highlightedUncertainty}
           onApplyCrop={applyViewportCrop}
           onRotate={rotate}
           onResetTransform={resetTransform}
@@ -1025,6 +1209,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           <h3 id="ocr-draft-title">Roboczy LaTeX i ręczna korekta</h3>
           <div className="ocr-draft-actions">
             {dirty && <span className="ocr-dirty-badge">Ręczna korekta</span>}
+            <button type="button" className="ocr-mini-btn" disabled={locked} onClick={markSelectedFragmentUncertain}>
+              <Flag size={14} aria-hidden="true" /> Oznacz niepewny fragment
+            </button>
             {previousManualEdit !== null && (
               <button type="button" className="ocr-mini-btn" disabled={locked} onClick={restorePreviousManualEdit}>
                 <Undo2 size={14} aria-hidden="true" /> Przywróć poprzednią korektę
@@ -1040,6 +1227,24 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             </button>
           </div>
         </div>
+        {pendingRun && (
+          <div className="ocr-pending-run-banner" role="status" aria-label="Nowy wynik OCR oczekuje w historii">
+            <span>
+              Zapisano nowy wynik OCR (<strong>{pendingRun.strategyLabel}</strong> · {formatDurationMs(pendingRun.durationMs)}) w historii bez nadpisywania Twoich ręcznych poprawek.
+            </span>
+            <div className="ocr-draft-actions">
+              <button type="button" className="ocr-mini-btn ocr-btn-primary" disabled={locked} onClick={() => applyHistoryEntry(pendingRun, "replace")}>
+                Zastąp edytor nowym wynikiem
+              </button>
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyHistoryEntry(pendingRun, "append")}>
+                Dołącz na końcu
+              </button>
+              <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => setPendingRun(null)}>
+                Zostaw tylko w historii
+              </button>
+            </div>
+          </div>
+        )}
         {proposal && (
           <p className="ocr-origin-line">
             {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : "Wynik testowy"} · {proposal.origin.modelId ?? proposal.origin.fixtureId}
@@ -1123,15 +1328,109 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             <NotePreview source={source} />
           </div>
         )}
-        {proposal && (proposal.uncertainties.length > 0 || illegibleBlocks.length > 0) && <div className="ocr-uncertainty">
-          <strong>Oznaczenia nieczytelności i niepewności</strong>
+        {((proposal && (proposal.uncertainties.length > 0 || illegibleBlocks.length > 0)) || userUncertainties.length > 0) && <div className="ocr-uncertainty">
+          <strong>Oznaczenia nieczytelności i niepewnych fragmentów</strong>
           <ul>
-            {proposal.uncertainties.map(({ label }, index) => <li key={`u-${label}-${index}`}>{label}</li>)}
+            {proposal?.uncertainties.map(({ label, bounds }, index) => (
+              <li key={`u-${label}-${index}`}>
+                <span>{label}</span>
+                {bounds && (
+                  <button
+                    type="button"
+                    className={`ocr-mini-btn${highlightedUncertainty === index ? " ocr-btn-active" : ""}`}
+                    onClick={() => setHighlightedUncertainty((prev) => (prev === index ? null : index))}
+                  >
+                    {highlightedUncertainty === index ? "Ukryj podświetlenie" : "Podświetl na zdjęciu"}
+                  </button>
+                )}
+              </li>
+            ))}
             {illegibleBlocks
-              .filter((block) => !proposal.uncertainties.some((u) => u.label === block.content))
+              .filter((block) => !proposal?.uncertainties.some((u) => u.label === block.content))
               .map((block, index) => <li key={`b-${index}`}>Nieczytelny blok: {block.content}</li>)}
+            {userUncertainties.map((note, index) => (
+              <li key={`user-u-${index}`}>{note}</li>
+            ))}
           </ul>
         </div>}
+
+        {history.length > 0 && (
+          <details className="ocr-history-panel" aria-label="Historia transkrypcji i porównanie strategii">
+            <summary>
+              <History size={14} aria-hidden="true" /> Historia transkrypcji i porównanie strategii ({history.length})
+            </summary>
+            <div className="ocr-history-body">
+              <ul className="ocr-history-list">
+                {history.map((entry) => (
+                  <li key={entry.id} className="ocr-history-item">
+                    <div className="ocr-history-meta">
+                      <strong>{entry.strategyLabel}</strong>
+                      <span>
+                        {entry.createdAt} · {entry.modelId} · {entry.width}×{entry.height} px · {formatDurationMs(entry.durationMs)}
+                        {entry.uncertaintyCount + entry.illegibleCount > 0
+                          ? ` · niepewne: ${entry.uncertaintyCount + entry.illegibleCount}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="ocr-draft-actions">
+                      <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyHistoryEntry(entry, "replace")}>
+                        Wczytaj do edytora
+                      </button>
+                      <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => applyHistoryEntry(entry, "append")}>
+                        Dołącz na końcu
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              {history.length >= 2 && compareLeft && compareRight && (
+                <div className="ocr-compare-box" aria-label="Porównanie dwóch strategii lub przebiegów OCR">
+                  <div className="ocr-compare-header">
+                    <strong><Columns2 size={14} aria-hidden="true" /> Porównanie wyników strategii</strong>
+                    <div className="ocr-compare-selectors">
+                      <select
+                        aria-label="Pierwszy przebieg do porównania"
+                        value={compareLeft.id}
+                        onChange={(e) => setCompareLeftId(e.target.value)}
+                      >
+                        {history.map((entry) => (
+                          <option key={entry.id} value={entry.id}>{entry.createdAt} · {entry.strategyLabel}</option>
+                        ))}
+                      </select>
+                      <span>vs</span>
+                      <select
+                        aria-label="Drugi przebieg do porównania"
+                        value={compareRight.id}
+                        onChange={(e) => setCompareRightId(e.target.value)}
+                      >
+                        {history.map((entry) => (
+                          <option key={entry.id} value={entry.id}>{entry.createdAt} · {entry.strategyLabel}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="ocr-compare-grid">
+                    {[compareLeft, compareRight].map((item, idx) => {
+                      const val = validateLatexDocument(item.latex);
+                      return (
+                        <div key={`${item.id}-${idx}`} className="ocr-compare-col">
+                          <div className="ocr-compare-col-head">
+                            <strong>{item.strategyLabel}</strong>
+                            <span>
+                              {formatDurationMs(item.durationMs)} · {item.latex.length} zn. · składnia: {val.status === "valid" ? "OK" : val.status}
+                            </span>
+                          </div>
+                          <textarea readOnly value={item.latex} rows={6} spellCheck={false} aria-label={`Wynik porównania ${idx + 1}`} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
         {onExport && <div className="ocr-toolbar">
           <button type="button" disabled={locked || !source.trim()} onClick={() => void exportTranscript()}>
             <FileOutput size={16} aria-hidden="true" /> Eksportuj .tex

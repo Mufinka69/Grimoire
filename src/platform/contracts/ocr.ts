@@ -1,5 +1,28 @@
 export type OcrRotation = 0 | 90 | 180 | 270;
 
+export type OcrStrategy = "full_page" | "block_segmented" | "hybrid_refine";
+
+export interface OcrHistoryEntry {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly strategy: OcrStrategy;
+  readonly strategyLabel: string;
+  readonly modelId: string;
+  readonly modelVersion?: string;
+  readonly imageSha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly rotation: OcrRotation;
+  readonly crop?: OcrPixelRect;
+  readonly durationMs: number;
+  readonly latex: string;
+  readonly rawLatex: string;
+  readonly normalizationNotes: readonly string[];
+  readonly uncertaintyCount: number;
+  readonly illegibleCount: number;
+  readonly proposal: OcrProposal;
+}
+
 export interface OcrPixelRect {
   readonly x: number;
   readonly y: number;

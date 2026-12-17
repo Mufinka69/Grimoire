@@ -37,15 +37,40 @@ def detect_90_orientation_geometric(img: Image.Image) -> int:
     return 0
 
 
-ORIENTATION_SCHEMA: dict[str, Any] = {
+UPRIGHT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["rotate_cw_degrees", "confidence"],
+    "required": ["is_upright_readable", "confidence"],
     "additionalProperties": False,
     "properties": {
-        "rotate_cw_degrees": {"type": "integer", "enum": [0, 90, 180, 270]},
+        "is_upright_readable": {"type": "boolean"},
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
     },
 }
+
+
+def _check_upright_local_ollama(
+    client: IsolatedOllamaClient,
+    model: str,
+    img: Image.Image,
+) -> tuple[bool, str]:
+    thumb = img.convert("RGB").copy()
+    thumb.thumbnail((512, 512), Image.Resampling.LANCZOS)
+    png = image_to_clean_png_bytes(thumb)
+    resp = client.chat_ocr(
+        model=model,
+        image_png_bytes=png,
+        system_prompt=(
+            "Look at this handwritten page image. Are the lines of text/math currently HORIZONTAL "
+            "and RIGHT-SIDE UP (readable normally left-to-right, top-to-bottom without tilting your head)? "
+            "Return ONLY JSON: {\"is_upright_readable\": true|false, \"confidence\": \"high\"|\"medium\"|\"low\"}."
+        ),
+        user_prompt="Is this image upright and horizontal right now?",
+        options={"num_ctx": 2048, "num_predict": 48, "temperature": 0.0, "repeat_penalty": 1.0},
+        schema=UPRIGHT_SCHEMA,
+        timeout=60,
+    )
+    parsed = json.loads(resp["rawContent"])
+    return bool(parsed["is_upright_readable"]), str(parsed["confidence"])
 
 
 def detect_orientation_local_ollama(
@@ -53,33 +78,34 @@ def detect_orientation_local_ollama(
     model: str,
     img: Image.Image,
 ) -> tuple[int, str]:
-    """Ask the isolated local vision model how many clockwise degrees (0/90/180/270)
-    are needed to make the handwritten lines horizontal and right-side up.
-    Uses a 640px thumbnail so inference takes <1 second locally.
+    """Consensus geometric + uprightness-verification orientation detector.
+
+    Avoids false-positive 90-degree rotations on portrait pages by testing
+    explicitly rotated thumbnails for upright readability:
+    - Landscape pages (`w > h`) test 90° vs 270° first (then 0°/180° fallback).
+    - Portrait pages (`h >= w`) test 0° first, then 180° (only testing 90°/270°
+      if neither 0° nor 180° is upright).
     """
-    thumb = img.convert("RGB").copy()
-    thumb.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    png = image_to_clean_png_bytes(thumb)
-    resp = client.chat_ocr(
-        model=model,
-        image_png_bytes=png,
-        system_prompt=(
-            "Determine how many degrees CLOCKWISE (0, 90, 180, or 270) this page image "
-            "must be rotated so that the handwritten text lines are horizontal and read "
-            "normally from left to right and top to bottom. "
-            "Return ONLY JSON: {\"rotate_cw_degrees\": 0|90|180|270, \"confidence\": \"high\"|\"medium\"|\"low\"}."
-        ),
-        user_prompt="Detect the clockwise rotation needed to make this page upright.",
-        options={"num_ctx": 2048, "num_predict": 64, "temperature": 0.0, "repeat_penalty": 1.0},
-        schema=ORIENTATION_SCHEMA,
-        timeout=60,
-    )
-    parsed = json.loads(resp["rawContent"])
-    deg = int(parsed["rotate_cw_degrees"])
-    conf = str(parsed["confidence"])
-    if deg not in (0, 90, 180, 270):
-        return 0, "low"
-    return deg, conf
+    candidates = [90, 270, 0, 180] if img.width > img.height else [0, 180, 90, 270]
+    rank = {"high": 3, "medium": 2, "low": 1}
+    best_deg = 0
+    best_conf = "low"
+    best_score = -1
+
+    for deg in candidates:
+        cand_img = rotate_cw(img, deg)
+        ok, conf = _check_upright_local_ollama(client, model, cand_img)
+        if ok:
+            score = rank.get(conf, 1)
+            if score > best_score:
+                best_deg, best_conf, best_score = deg, conf, score
+            if conf == "high":
+                return deg, conf
+
+    if best_score > 0:
+        return best_deg, best_conf
+    # Safe fallback: geometric 90° if landscape, else 0°
+    return (90 if img.width > img.height else 0), "low"
 
 
 def rotate_cw(img: Image.Image, degrees_cw: int) -> Image.Image:

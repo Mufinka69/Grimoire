@@ -510,6 +510,17 @@ def isolated_ollama_session(port: int | None = None) -> Iterator[IsolatedOllamaC
                     proc.wait(timeout=5)
 
 
+def compute_repetition_ratio(text: str, chunk_len: int = 40) -> float:
+    """Privacy-safe diagnostic detecting degenerate generation loops (0.0 = unique, -> 1.0 = loop)."""
+    if len(text) < chunk_len * 2:
+        return 0.0
+    chunks = [text[i : i + chunk_len] for i in range(0, len(text) - chunk_len + 1, chunk_len // 2)]
+    if not chunks:
+        return 0.0
+    unique = len(set(chunks))
+    return round(1.0 - (unique / len(chunks)), 4)
+
+
 def parse_and_enrich_ocr_response(
     sample_id: str,
     image_sha256: str,
@@ -565,6 +576,8 @@ def parse_and_enrich_ocr_response(
         "matrixCount": len(extract_matrices(norm_latex)),
         "piecewiseCount": len(extract_piecewise_conditions(norm_latex)),
         "outputChars": len(norm_latex),
+        "rawContentChars": len(raw_content),
+        "repetitionRatio": compute_repetition_ratio(raw_content),
         "normalizationRules": norm_notes,
         "rawJson": raw_content,
         "transcript": transcript,
@@ -626,6 +639,7 @@ def finalize_run_artifact(
             "matrices": x["matrixCount"],
             "piecewise": x["piecewiseCount"],
             "chars": x["outputChars"],
+            "repRatio": x.get("repetitionRatio", 0.0),
             "rawSyntaxValid": x["rawSyntax"].get("syntaxValid"),
             "rawKatexClean": x["rawSyntax"].get("katexRenderClean"),
             "normSyntaxValid": x["normSyntax"].get("syntaxValid"),

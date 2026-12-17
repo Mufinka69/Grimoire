@@ -7,7 +7,8 @@ interface ImageViewportProps {
   image: InspectedLocalImage;
   proposal?: OcrProposal;
   locked: boolean;
-  onApplyCrop(rect: OcrPixelRect): void;
+  highlightedUncertaintyIndex?: number | null;
+  onApplyCrop(rect: OcrPixelRect, intent?: "crop" | "retranscribe"): void;
   onRotate(delta: 90 | 270): void;
   onResetTransform(): void;
 }
@@ -39,6 +40,7 @@ export function ImageViewport({
   image,
   proposal,
   locked,
+  highlightedUncertaintyIndex = null,
   onApplyCrop,
   onRotate,
   onResetTransform,
@@ -266,7 +268,12 @@ export function ImageViewport({
           {proposal?.uncertainties.some(({ bounds }) => bounds) && (
             <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" className="ocr-markers">
               {proposal.uncertainties.map(({ label, bounds }, index) => bounds && (
-                <rect key={`${label}-${index}`} {...bounds} vectorEffect="non-scaling-stroke" />
+                <rect
+                  key={`${label}-${index}`}
+                  {...bounds}
+                  className={highlightedUncertaintyIndex === index ? "ocr-marker-highlighted" : undefined}
+                  vectorEffect="non-scaling-stroke"
+                />
               ))}
             </svg>
           )}
@@ -307,12 +314,24 @@ export function ImageViewport({
               className="ocr-mini-btn ocr-btn-primary"
               disabled={locked}
               onClick={() => {
-                onApplyCrop(selectionPx);
+                onApplyCrop(selectionPx, "crop");
                 setSelection(null);
                 setMode("pan");
               }}
             >
               <Check size={14} aria-hidden="true" /> Zastosuj zaznaczony kadr
+            </button>
+            <button
+              type="button"
+              className="ocr-mini-btn"
+              disabled={locked}
+              onClick={() => {
+                onApplyCrop(selectionPx, "retranscribe");
+                setSelection(null);
+                setMode("pan");
+              }}
+            >
+              <Crop size={14} aria-hidden="true" /> Przygotuj fragment do ponownego OCR
             </button>
             <button
               type="button"

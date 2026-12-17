@@ -38,17 +38,17 @@ impl Default for Timeouts {
     }
 }
 
-pub(super) const OCR_JSON_FORMAT_INSTRUCTION: &str = r#"Zwróć wyłącznie poprawny obiekt JSON (bez dodatkowego komentarza i bez znaczników markdown) o strukturze:
+pub(super) const OCR_JSON_FORMAT_INSTRUCTION: &str = r#"Return valid structured JSON conforming to the application schema (no markdown fences, no commentary):
 {"blocks":[{"kind":"text"|"math"|"illegible","content":"..."}],"uncertainties":[{"label":"...","blockIndex":0,"bounds":{"x":0,"y":0,"width":10,"height":10}}]}.
-Pole blockIndex i bounds mogą być pominięte lub null, jeśli nie dotyczą konkretnego bloku lub prostokąta.
-Zasady składni LaTeX zgodnej z podglądem KaTeX:
-1) W blokach "math" zapisuj wyłącznie czysty LaTeX BEZ zewnętrznych ani wewnętrznych znaków $, $$, \[ ani \].
-2) Tabele matematyczne zapisuj ZAWSZE jako \begin{array}{|c|c|...}\hline ... \\ \hline \end{array} w bloku "math" (NIGDY nie używaj \begin{tabular}, \begin{table} ani znaków $ lub $$ wewnątrz komórek tabeli). Zachowaj dokładnie wszystkie nagłówki kolumn i znaki nierówności (<, >, \le, \ge, \ne).
-3) Macierze zapisuj przez \begin{pmatrix}...\end{pmatrix}, \begin{bmatrix}...\end{bmatrix} lub \begin{vmatrix}...\end{vmatrix}.
-4) Funkcje przedziałowe i układy równań zapisuj przez \begin{cases}...\end{cases} lub \begin{aligned}...\end{aligned}.
-5) Całki, sumy, granice, ułamki i indeksy zapisuj w standardowym LaTeX: \int_{a}^{b} ... \, dx, \sum_{k=1}^{n}, \lim_{n \to \infty}, \frac{a}{b}, a_{n}, x^{2}, \sqrt{...}, \mathbb{R}, \cancel{...}.
-6) Polski tekst: zdania umieszczaj w blokach "text" (UTF-8 NFC, zachowaj też zdania pod wzorem lub tabelą); polskie słowa wewnątrz bloków "math" (np. nagłówki tabel, "dla", "lub", "oraz", "czyli", "maleje", "rośnie") ZAWSZE otaczaj poleceniem \text{...} (NIGDY nie używaj \mbox{...} ani gołych polskich znaków w trybie matematycznym).
-7) W blokach "illegible" oraz w polu "label" wpisuj wyłącznie krótki opis tekstowy po polsku bez poleceń LaTeX. Zachowaj dokładnie błędy matematyczne autora bez samowolnego poprawiania i nie zgaduj zamazanych symboli."#;
+Fields blockIndex and bounds may be omitted or null when not tied to a specific block or pixel rectangle.
+KaTeX-compatible LaTeX formatting rules:
+1) In "math" blocks output pure LaTeX WITHOUT outer or nested $, $$, \[ or \].
+2) Represent mathematical tables as \begin{array}{|c|c|...}\hline ... \\ \hline \end{array} inside a "math" block (NEVER use \begin{tabular}, \begin{table}, or $ / $$ inside cells). Preserve all column headers and inequalities (<, >, \le, \ge, \ne).
+3) Represent matrices with \begin{pmatrix}...\end{pmatrix}, \begin{bmatrix}...\end{bmatrix}, or \begin{vmatrix}...\end{vmatrix}, preserving exact dimensions and every visible entry without inferring missing entries.
+4) Represent piecewise functions and aligned derivations with \begin{cases}...\end{cases} or \begin{aligned}...\end{aligned}.
+5) Use standard LaTeX for integrals, sums, limits, fractions, radicals, subscripts, superscripts, and readable crossed-out math: \int_{a}^{b}, \sum_{k=1}^{n}, \lim_{n \to \infty}, \frac{a}{b}, a_{n}, x^{2}, \sqrt{...}, \mathbb{R}, \cancel{...}.
+6) Keep prose sentences in "text" blocks (UTF-8 NFC); wrap natural-language words (including Polish words) inside "math" blocks with \text{...} (NEVER use \mbox{...} or bare Polish diacritics in math mode).
+7) In "illegible" blocks and "uncertainties[].label" write a concise plain-language description without raw LaTeX commands. Never silently drop uncertain symbols or auto-correct author mistakes."#;
 
 /// JSON Schema enforced via Ollama structured outputs (`format: <schema>`) so
 /// grammar-constrained decoding guarantees valid `RawOcrTranscript` keys and

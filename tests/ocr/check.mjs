@@ -202,6 +202,40 @@ try {
   await click("Wyślij do wybranego modelu");
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('zablokowana w trybie testowym')");
 
+  // v10.2 Section 10 UI: strategy selector, uncertain fragment marking, history preservation & non-destructive manual edit guard.
+  // First load pl-03 (current source equals exported `edited`, so dirty === false).
+  await click("Wczytaj próbkę");
+  await waitFor("document.querySelector('canvas')?.width === 960");
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
+    sel.value = 'deterministic::local-test-fixture::scripted-reference-v1';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Strategia rozpoznawania OCR"]');
+    sel.value = 'block_segmented';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("Boolean([...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Górny blok (1/3)'))");
+  await evaluate(`(() => {
+    const sel = document.querySelector('select[aria-label="Strategia rozpoznawania OCR"]');
+    sel.value = 'hybrid_refine';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await click("Pokaż transkrypcję testową");
+  await waitFor("Boolean(document.querySelector('.ocr-history-panel'))");
+  await click("Oznacz niepewny fragment");
+  const editorVal = "document.querySelector('textarea[aria-label=\"Roboczy LaTeX\"]').value";
+  await waitFor(`${editorVal}.includes('[niepewny fragment:')`);
+  assert.match(await evaluate("document.querySelector('.ocr-uncertainty').textContent"), /Oznaczono w edytorze:/);
+  const manualWithFlag = await evaluate(editorVal);
+  await click("Pokaż transkrypcję testową");
+  await waitFor("Boolean(document.querySelector('.ocr-pending-run-banner'))");
+  assert.equal(await evaluate(editorVal), manualWithFlag);
+  await waitFor("document.querySelector('.ocr-history-panel summary')?.textContent.includes('(2)')");
+  await evaluate("document.querySelector('.ocr-history-panel summary').click()");
+  await waitFor("Boolean(document.querySelector('.ocr-compare-grid'))");
+
   assert.equal(await evaluate("ocrScenario.fetchAttempts()"), 0);
   console.log("PASS OCR T30/T38 local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, 4-provider catalog (OpenAI/Anthropic/Gemini/Ollama), R07 cost estimate, text-only rejection & approval gate. Runtime fetch attempts: 0.");
 } finally {
