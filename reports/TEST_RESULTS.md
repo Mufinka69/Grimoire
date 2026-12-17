@@ -84,3 +84,7 @@ Po uwagach recenzji testy Rust dały 102 zaliczone i 4 pominięte. Dodano odmow�
 ### Dodatkowe przypadki importu i zgodności
 
 Rust `--lib webp` zaliczył także VP8L z alfą, VP8X z EXIF obrotu oraz odrzucenie animacji i surowego WebP w ścieżce przygotowanych danych. Eksport z OCR pomija rozszerzenie .webp w tytule. Po migracji 0010 ustawiono wersję schematu 10 w znaczniku ELF, kontroli launchera i oczekiwaniu próby aktualizacji. Test Rust porównuje znacznik z wersją obliczaną z listy migracji.
+
+## v10.3 · L10.3c
+
+Firefox BiDi `workspace.mjs --library` i natywny `library_flow.py` przeszły. Po nieudanej natywnej próbie HTML Drag and Drop zmieniono obsługę na Pointer Events i sprawdzono fizyczne przeciąganie przez X11 oraz działania wskaźnika BiDi. Test odtworzenia wybiera konkretną notatkę po nazwie, bo przeniesienie innej też zwiększa jej generację. Test w Firefox rozróżnia sekcję Ulubione od ikony o tej samej nazwie.

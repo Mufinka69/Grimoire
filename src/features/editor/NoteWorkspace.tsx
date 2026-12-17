@@ -144,8 +144,10 @@ function NoteMetadata({ title, folderId, folders, locked, onSubmit, onCancel }: 
   onSubmit(title: string, folderId: string | null): Promise<void>;
   onCancel(): void;
 }) {
-  const [nextTitle, setTitle] = useState(title);
-  const [nextFolder, setFolder] = useState(folderId ?? "");
+  const [draftTitle, setTitle] = useState<string>();
+  const [draftFolder, setFolder] = useState<string>();
+  const nextTitle = draftTitle ?? title;
+  const nextFolder = draftFolder ?? folderId ?? "";
   function submit(event: FormEvent) {
     event.preventDefault();
     void onSubmit(nextTitle, nextFolder || null);

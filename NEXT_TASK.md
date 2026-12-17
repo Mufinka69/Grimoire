@@ -7,3 +7,5 @@ W toku [L10.3a–d](docs/TASKS.md). Po przekazaniu do recenzji ChatGPT zatrzyma�
 L10.3a sprawdzone w Rust i Firefox. Następny krok obejmuje porty i profil biblioteki.
 
 L10.3b sprawdzone w Rust. Kolejny krok obejmuje interfejs i testy L10.3c.
+
+L10.3c przeszedł próby w Firefox i natywnym WebKitGTK. Pozostało przekazanie z dowodami do zewnętrznej recenzji.

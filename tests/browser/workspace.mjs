@@ -1,3 +1,4 @@
+import { checkLibrary } from "./library.mjs";
 // Run Vite on port 1420 and Firefox with --remote-debugging-port 9222.
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
@@ -114,12 +115,16 @@ async function checkWorkspace(width, height, compact) {
   await waitFor('Boolean(document.querySelector(".library-list button"))');
   assert.equal(await evaluate('document.querySelector(".library-list strong").textContent'), "Granice ciągów");
   await focus(".library-list button");
+  await focus(".library-footer button:last-child");
   await keys(Tab);
   await assertFocus(".separator-left");
   const originalLibraryWidth = await readWidth("left");
   await keys(Right);
   assert.equal(await readWidth("left"), originalLibraryWidth + 16);
-  await keys([Tab], Enter);
+  await keys([Tab]);
+  await assertFocus(".library-footer button:last-child");
+  await focus(".document-entry");
+  await keys(Enter);
   await waitFor('document.querySelector("#document-title").textContent === "Granice ciągów"');
   await assertFocus("#document-title");
   assert.equal(await evaluate('document.querySelector("#document-title").textContent'), "Granice ciągów");
@@ -194,8 +199,7 @@ async function checkFolderRetry() {
   await focus(".folder-entry");
   await keys(Enter);
   await waitFor('document.querySelector(".library-list strong")?.textContent === "Notatka w folderze"');
-  await focus(".library-list button");
-  await keys(Enter);
+  await keys("\uE015", Enter);
   await waitFor('document.querySelector("#document-title")?.textContent === "Notatka w folderze"');
   console.log("T13 folder list error and keyboard recovery");
 }
@@ -226,7 +230,12 @@ async function checkWorkspaceAndFailures() {
 try {
   await send("session.new", { capabilities: {} });
   ({ context } = await send("browsingContext.create", { type: "tab" }));
-  if (process.argv.includes("--editor")) {
+  if (process.argv.includes("--library")) {
+    await checkLibrary({ evaluate, focus, keys, openPage, waitFor,
+      resize: (width, height) => send("browsingContext.setViewport", { context, viewport: { width, height } }),
+      pointer: actions => send("input.performActions", { context, actions: [{ type: "pointer", id: "mouse", actions }] }),
+    });
+  } else if (process.argv.includes("--editor")) {
     await checkEditor({ evaluate, focus, keys, openPage, waitFor });
   } else if (process.argv.includes("--pdf")) {
     await checkPdf({ evaluate, focus, keys, openPage, waitFor });

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
+import { initialWidth, rememberWidth } from "../features/library/preferences";
 import { LibraryList } from "../features/library/LibraryList";
 import { PanelSeparator } from "../features/workspace/PanelSeparator";
 import { useWorkspaceWidth } from "../features/workspace/useWorkspaceWidth";
@@ -32,14 +33,23 @@ type Panel = "library" | "chat";
 type FocusTarget = Panel | "library-toggle" | "chat-toggle" | "document";
 
 const sidePanel = {
-  library: { minimum: 176, maximum: 320 },
+  library: { minimum: 176, maximum: 400 },
   chat: { minimum: 224, maximum: 384 },
 };
+
+// Keep the panel independent of every CodeMirror keystroke while invoking
+// handlers with the current draft and transition guards.
+function useHandler<A extends unknown[], R>(handler: (...args: A) => R) {
+  const ref = useRef(handler);
+  useLayoutEffect(() => { ref.current = handler; });
+  return useCallback((...args: A) => ref.current(...args), []);
+}
 
 export default function App({ library, nativeAvailable, desktopLifecycle, pdf, texExport, compiler, ocrPrepare }: AppProps) {
   const [active, setActive] = useState<LibraryItem>();
   const [folders, setFolders] = useState<readonly Folder[]>([]);
   const [createRequest, setCreateRequest] = useState(0);
+  const [searchRevision, setSearchRevision] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [operationError, setOperationError] = useState("");
@@ -79,7 +89,8 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   const fileMenu = useRef<HTMLDetailsElement>(null);
   const note = useNoteDraft(library, (saved) => {
     setActive(saved);
-    setRefresh((previous) => previous + 1);
+    if (active?.title !== saved.title || active.folderId !== saved.folderId) setRefresh(n => n + 1);
+    setSearchRevision(n => n + 1);
   });
   async function flushWorkspace() {
     return await note.flush() && (await readerFlush.current?.() ?? true) && (await compileStop.current?.() ?? true);
@@ -163,7 +174,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
 
   const [widePanels, setWidePanels] = useState({ library: true, chat: false });
   const [drawer, setDrawer] = useState<Panel>();
-  const [widths, setWidths] = useState({ library: 244, chat: 308 });
+  const [widths, setWidths] = useState(() => ({ library: initialWidth(), chat: 308 }));
   const [focusTarget, setFocusTarget] = useState<FocusTarget>();
   const viewportWidth = useWorkspaceWidth();
   const compact = viewportWidth < 1040;
@@ -218,6 +229,29 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
     }
     setFocusTarget(alreadyVisible ? `${panel}-toggle` : panel);
   }
+
+  useEffect(() => {
+    function shortcuts(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey
+          || document.querySelector("dialog[open]") || (event.target instanceof Element &&
+          event.target.closest("input,textarea,select,[contenteditable=true],.cm-editor"))) return;
+      const key = event.key.toLowerCase();
+      if (key !== "b" && key !== "p") return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (key === "b") showOrHide("library");
+      else {
+        if (!libraryVisible) showOrHide("library");
+        requestAnimationFrame(() => {
+          const field = libraryPanel.current?.querySelector("input[type=search]") as HTMLInputElement | null;
+          field?.focus();
+          field?.select();
+        });
+      }
+    }
+    window.addEventListener("keydown", shortcuts);
+    return () => window.removeEventListener("keydown", shortcuts);
+  });
 
   function handlePanelEscape(event: KeyboardEvent<HTMLElement>, panel: Panel) {
     if (!compact || event.key !== "Escape" || event.defaultPrevented) return;
@@ -277,11 +311,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
 
   function createNote(title: string, folderId: string | null) {
     return runTransition(async () => {
-      if (!await flushWorkspace()) {
-        if (compact) setDrawer(undefined);
-        setFocusTarget("document");
-        return;
-      }
+      if (!await flushWorkspace()) return;
       const created = await library.createNote({ title, folderId });
       display(created, created);
       return created;
@@ -333,6 +363,39 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
     }));
   }
 
+  async function changeDocument(item: LibraryItem, patch: { title: string } | { folderId: string | null }) {
+    return runTransition(async () => {
+      if (item.kind === "note") {
+        if (item.id === active?.id) return note.save(false, patch);
+        const saved = await library.openNote(item.id);
+        await library.saveNote({
+          noteId: saved.id, source: saved.source, expectedGeneration: saved.generation,
+          operationId: crypto.randomUUID(), ...patch,
+        });
+      } else {
+        if (!pdf) throw new Error("Edycja PDF jest niedostępna.");
+        const { title, folderId } = await pdf.library.openPdf(item.id);
+        const updated = await pdf.library.updatePdf({ documentId: item.id, title, folderId, ...patch });
+        if (item.id === active?.id) {
+          setPdfDocument(updated);
+          setActive({ ...updated, kind: "pdf" });
+        }
+      }
+      return true;
+    });
+  }
+
+  async function trashActive() {
+    return runTransition(async () => {
+      if (!active || !await flushWorkspace()) return false;
+      await library.setTrashed({ kind: active.kind, id: active.id, trashed: true });
+      note.open();
+      setActive(undefined);
+      setPdfDocument(undefined);
+      return true;
+    });
+  }
+
   function getPanelMaximum(panel: Panel) {
     return Math.max(sidePanel[panel].minimum, Math.min(sidePanel[panel].maximum, viewportWidth - 48));
   }
@@ -342,9 +405,18 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   }
 
   function resizePanel(panel: Panel, width: number) {
+    if (panel === "library") rememberWidth(width);
     setWidths((previous) => ({ ...previous, [panel]: width }));
   }
 
+  const libraryActions = {
+    onSelect: useHandler(selectItem),
+    onCreate: useHandler(createNote),
+    onChangeDocument: useHandler(changeDocument),
+    onTrashActive: useHandler(trashActive),
+  };
+  const importAction = useHandler(importPdf);
+  const cancelImportAction = useHandler(cancelPdfImport);
   const panelStyles = {
     "--library-width": `${getPanelWidth("library")}px`,
     "--chat-width": `${getPanelWidth("chat")}px`,
@@ -377,7 +449,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
               </button>}
             </div>
           </details>
-          <button type="button" ref={libraryToggle} aria-controls="library-panel" aria-expanded={libraryVisible} onClick={() => showOrHide("library")}>
+          <button type="button" ref={libraryToggle} aria-keyshortcuts="Control+b" title="Biblioteka (Ctrl+B)" aria-controls="library-panel" aria-expanded={libraryVisible} onClick={() => showOrHide("library")}>
             <BookOpen size={16} aria-hidden="true" /> Biblioteka
           </button>
           <button type="button" ref={ocrButton} disabled={busy} onClick={() => setOcrOpen(true)}>
@@ -410,10 +482,10 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
             <button type="button" className="close-button" aria-label="Ukryj bibliotekę" onClick={() => showOrHide("library")}>×</button>
           </header>
           <div className="panel-content">
-            <LibraryList library={library} selectedId={active?.id} refresh={refresh} createRequest={createRequest} locked={busy} onSelect={(item) => void selectItem(item)} onCreate={createNote} onFolders={setFolders}
-              onLibraryError={setLibraryError}
-              onImportPdf={pdf ? (id) => void importPdf(id) : undefined}
-              onCancelImport={pdfImportId ? () => void cancelPdfImport() : undefined} />
+            <LibraryList library={library} selectedId={active?.id} refresh={refresh} searchRevision={searchRevision}
+              createRequest={createRequest} locked={busy} onFolders={setFolders} onLibraryError={setLibraryError}
+              {...libraryActions} onImportPdf={pdf ? importAction : undefined}
+              onCancelImport={pdfImportId ? cancelImportAction : undefined} />
           </div>
         </aside>
         {libraryVisible && (

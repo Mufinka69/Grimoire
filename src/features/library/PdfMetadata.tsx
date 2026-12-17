@@ -10,8 +10,10 @@ export function PdfMetadata({ document, folders, locked, onSubmit }: {
   onSubmit(title: string, folderId: string | null): Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(document.title);
-  const [folder, setFolder] = useState(document.folderId ?? "");
+  const [draftTitle, setTitle] = useState<string>();
+  const [draftFolder, setFolder] = useState<string>();
+  const title = draftTitle ?? document.title;
+  const folder = draftFolder ?? document.folderId ?? "";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -21,8 +23,8 @@ export function PdfMetadata({ document, folders, locked, onSubmit }: {
   return (
     <div className="pdf-metadata">
       <button type="button" disabled={locked} aria-expanded={open} onClick={() => {
-        setTitle(document.title);
-        setFolder(document.folderId ?? "");
+        setTitle(undefined);
+        setFolder(undefined);
         setOpen(!open);
       }}>Tytuł i folder</button>
       {open && <form className="library-form note-metadata" onSubmit={(event) => void submit(event)}>

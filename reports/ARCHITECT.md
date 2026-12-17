@@ -52,3 +52,10 @@ Wbudowane dekodery obsługiwały wyłącznie JPEG i PNG. Dodano wąski dekoder R
 ## v10.3 · L10.3b
 
 Migracja 0010 dodaje kolumny trashed do folders, notes i documents w istniejącej transakcji z kopią profilu. Zachowujemy numery rewizji, FK, obiekty i indeksy. IPC library_set_trashed operuje na rodzaju i ID. Odmawia ukrycia niepustego folderu oraz odtworzenia bez rodzica. library_list_trash stronicuje metadane. library_rename_folder zmienia wyłącznie nazwę po walidacji. Elementy o identycznych tytułach zachowują odrębne UUID. Zmiana folderu korzysta z transakcyjnej kontroli przodków.
+
+## v10.3 · L10.3c
+
+- Widok korzysta z LibraryPort i dotychczasowych portów PDF. tree.ts indeksuje logiczne foldery i pozycje według ID, zapamiętuje ścieżki, buduje widoczne wiersze iteracyjnie, łączy dopasowanie fragmentu nazwy z FTS notatek. Nie czyta plików z dysku. Dotychczasowy indeks pełnej treści PDF pozostaje w czytniku.
+- Panel pobiera stronicowane metadane po 100, przerywa kolejne odczyty po zmianie zapytania. W pamięci pozostają metadane całego drzewa. Przy każdej zmianie źródła edytor nie renderuje ponownie panelu. Lokalnie w Web Storage zapisujemy ID rozwiniętych folderów, ulubionych, do ośmiu ostatnich dokumentów oraz szerokość i ustawienia sekcji. Czyszczenie Web Storage usuwa te preferencje. Dane dokumentów pozostają w profilu SQLite.
+- Kliknięcie wybiera dokument lub rozwija folder. Polecenia z menu, F2, Delete oraz przeciąganie wskaźnikiem korzystają ze wspólnej walidacji. Kontrola cyklu w Rust jest rozstrzygająca. Przeniesienie nie nadpisuje tytułu notatki. Zapis aktywnej notatki używa kontrolera szkicu, pozostałych ich aktualnej generacji. PDF pobiera aktualne metadane. Przy usuwaniu aktywnego dokumentu wymagamy opróżnienia kolejki zapisu, zachowania pozycji czytnika i zatrzymania składu.
+- Plik LaTeX odpowiada istniejącej notatce ze źródłem LaTeX. Nie dodano importu osobnych plików .tex. Zdjęcie i kadr pozostają w sesji OCR, bez fikcyjnej pozycji w bazie. Bez synchronizacji, pracy w chmurze i nowej identyfikacji wizualnej.
