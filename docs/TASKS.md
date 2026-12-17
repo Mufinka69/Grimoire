@@ -17,7 +17,7 @@ Właściciel odebrał T01–T05 oraz T08–T13, a także T16, T17 i T20 w zakres
 
 W T06 wariant lokalny Arch wymaga udowodnionej izolacji i prób technicznych z przypiętym profilem dostarczonym lokalnie przez dewelopera. Warunki odbioru wydaniowego z tabeli, w tym prawa redystrybucji i źródła, sprawdza się osobno dla każdej platformy. Nadzorca dla Ubuntu został zatwierdzony do rozwoju. Kod uprzywilejowany i instalacja czekają na osobny dowód i recenzję. [Wyniki v6](V6_REPORT.md) · [Projekt Ubuntu](LATEX_SUPERVISOR_PROPOSAL.md)
 
-T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odręcznych zdjęć, adnotacji i osobnej zgody na koszt porównania. Warunki odbioru T32 i T35 obowiązują w całości.
+T07 i T42 mają status częściowo wykonanych i odroczonych do dostarczenia odręcznych zdjęć, adnotacji i osobnej zgody na koszt porównania. W etapie `v10.2` (17 grudnia 2026 r.) zbudowano prywatny, wykluczony z Git benchmark na 10 rzeczywistych notatkach matematycznych (podział 6 `dev` / 2 `val` / 2 `final`, pomiar bazowy `qwen3-vl:8b-instruct`, wersjonowany prompt `ocr-math-transcribe-v3`, 8 wariantów przygotowania zdjęć, eksperymentalne strategie A/B/C, sweep parametrów oraz silnik metryk i importer referencji z `private_ocr_dataset/reference/`). Pełny odbiór jakości OCR pozostaje wstrzymany do czasu dostarczenia niezależnych, zweryfikowanych przez właściciela transkrypcji referencyjnych (`reference_pending`). Warunki odbioru T32 i T35 obowiązują w całości.
 
 ## P2 · Notatki
 

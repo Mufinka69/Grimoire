@@ -319,3 +319,66 @@ Pomiar wykonano odtwarzalnymi skryptami [eval_complex_ocr.py](../tools/ocr/eval_
 - **Eliminacja niekompatybilności tabel z KaTeX:** w najtrudniejszej tabeli tekstowo-matematycznej (`cx-11-textbook-table-prose`) model pod v10.1 emitował `\begin{tabular}` z gołymi polskimi słowami w komórkach i pomijał końcowe zdanie. Pod v10.2 sam model wygenerował poprawne `\begin{array}{|c|c|c|}` z `\text{...}` oraz odzyskał zdanie dolne, a deterministyczny normalizator dodatkowo stanowi bezpieczną siatkę dla przypadków, w których model nadal wyemituje `\begin{tabular}` (bez `\multicolumn`/`\multirow`), `\mbox{...}`, zagnieżdżone `$`/`$$` w trybie matematycznym lub surowe operatory Unicode (`−`, `≤`, `≥`, `≠`, `∞`).
 - **Uczciwie odnotowane pozostałe ograniczenia OCR:** na pochylonej i rozmytej próbce `cx-11` model popełnił dwie drobne literówki wizyjne w polskim tekście (`Monotonicznłość`, `Żródlo`), a w `cx-08` przekreślenie objęło sam symbol `\cancel{x_1} = 4` zamiast całej równości `\cancel{x_1 = 4}`. Oba błędy wymagają i pozwalają na natychmiastową ręczną korektę w edytorze z podglądem KaTeX na żywo.
 - **Natywna weryfikacja w GUI Tauri:** [tests/desktop/v10_2_gui_flow.py](../tests/desktop/v10_2_gui_flow.py) zweryfikował pełny przepływ v10.2 na tabeli `cx-11` (auto-weryfikacja HMAC, import GTK, auto-manifest, zoom, kadrowanie myszą z unieważnieniem manifestu i wyzerowaniem zgody, świadome zatwierdzenie, rzeczywisty OCR z czystym renderowaniem tabeli w KaTeX, walidacja na żywo i eksport `.tex`). Zrzut ekranu: [v10_2-table-ocr-gui.png](screenshots/v10_2-table-ocr-gui.png).
+
+---
+
+### v10.2 · benchmark rzeczywistych odręcznych notatek matematycznych (17 grudnia 2026 r.)
+
+> [!IMPORTANT]
+> **Prywatność i status jakości:** Zbiór 10 rzeczywistych zdjęć odręcznych notatek matematycznych (`private_ocr_dataset/images/`) jest całkowicie wykluczony z Git (`.gitignore`, `git ls-files private_ocr_dataset` = 0 plików), przetwarzany **wyłącznie lokalnie** przez izolowany mostek HMAC Ollama (`bwrap --unshare-net`, wagi RO, `qwen3-vl:8b-instruct`, budżet zewnętrznych API = **0 USD**, 0 pobranych modeli) bez modyfikacji oryginałów (`verify_originals_intact = True`). W repozytorium i raportach zapisano wyłącznie **niespersonalizowane metryki zbiorcze** (zero zdjęć, zero transkrypcji i zero fragmentów notatek).
+> **Nie deklaruje się jeszcze rzeczywistej dokładności OCR:** status referencji wynosi **`reference_pending`** (`canDeclareAccuracy = false`) do czasu zaimportowania zweryfikowanych przez właściciela niezależnych transkrypcji z `private_ocr_dataset/reference/`.
+
+#### 1. Podział deterministyczny (6 / 2 / 2) i obserwacja formatu plików
+
+- [dataset.py](../tools/ocr/real_benchmark/dataset.py) generuje lokalny manifest `private_ocr_dataset/manifest.json` (nieśledzony przez Git) z sumami SHA-256, wymiarami, wykrytym formatem kontenera, rozpiętością oświetlenia i deterministycznym podziałem warstwowym po orientacji i położeniu w sekwencji:
+  - **Zbiór deweloperski (`dev`, 6 stron):** 5 stron pionowych (`1152×1536`) + 1 strona pozioma obrócona o 90° (`1536×1152`), rozpiętość oświetlenia `34,6–79,5`.
+  - **Zbiór walidacyjny (`val`, 2 strony):** 1 strona pionowa + 1 strona pozioma z silnym cieniem (`82,1`).
+  - **Zbiór końcowy (`final`, 2 strony):** 1 strona pionowa z najsilniejszym cieniem (`90,1`) + 1 strona pozioma obrócona o 90° — **ściśle zamrożony i ani razu nieużyty** podczas optymalizacji (`FINAL HOLDOUT TOUCHED: []`).
+- **Istotna obserwacja inżynieryjna:** wszystkie 10 plików `.jpg` z rzeczywistego materiału posiadało w rzeczywistości kontener binarny **WebP (`RIFF....WEBP`)** z `exifOrientation = 1` (brak znacznika EXIF mimo rzeczywistego obrotu o 90° na 3 stronach). W harnessie benchmarku obrazy są bezstratnie dekodowane w pamięci do czystego PNG bez modyfikacji oryginałów; w produkcyjnym `Image::prepare_with_options` warto w kolejnym etapie rozważyć bezpieczną obsługę wejścia WebP (obecnie aplikacja obsługuje PNG/JPEG).
+
+#### 2. Pomiar bazowy vs prompt `ocr-math-transcribe-v3` i badanie przygotowania zdjęć (`dev`, 6 stron)
+
+W [ocr.rs](../src-tauri/src/ai/ocr.rs) i [http_stream.rs](../src-tauri/src/ai/http_stream.rs) wdrożono wersjonowany prompt **`ocr-math-transcribe-v3`** zgodny ze wszystkimi zasadami wiernej transkrypcji (zakaz rozwiązywania/poprawiania błędów autora/dopowiadania brakujących elementów macierzy, jawne oznaczanie nieczytelności i obciętych krawędzi, rozróżnienie wykresów od ozdobników, oddzielna reprezentacja czytelnych skreśleń, pełna zgodność ze schematem JSON i KaTeX). W [preprocess.py](../tools/ocr/real_benchmark/preprocess.py) zaimplementowano 8 osobno zapisywanych wariantów przygotowania obrazu (z weryfikacją zachowania cienkich kresek ułamkowych, minusów i kropek w [test_real_benchmark_preprocess.py](../tests/ocr/test_real_benchmark_preprocess.py)).
+
+Kluczowe odkrycie podczas badania orientacji: jednostrzałowe zapytanie VLM o kąt obrotu powodowało fałszywe obroty o 90° na stronach już pionowych (co wywoływało pętle powtórzeń 81 s). Zastąpiono je **konsensusowym detektorem orientacji** (testującym jawnie obrócone miniatury pod kątem poprawności odczytu w poziomie: `0°/180°` najpierw dla stron pionowych, `90°/270°` najpierw dla poziomych), który poprawnie wyznaczył orientację wszystkich stron `dev` i `val`.
+
+| Wariant (`dev`, `n = 6`, `qwen3-vl:8b-instruct`, izolowany mostek HMAC) | Prompt | JSON OK | Składnia OK (norm.) | KaTeX czysty | Bloki | Macierze | `cases` | Znaki wyjścia | Śr. czas | Szczyt VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Bazowy (`v0_raw_png`, `ctx=8192, pred=6144`)** | `ocr-pl-math-v2` | `4/6` (2× `length` 111 s) | `3/6` | `3/6` | 21 | 1 | 8 | 2 625 | 48 511 ms | 8 760 MiB |
+| `v0_raw_png` (`ctx=12288, pred=4096`) | `ocr-math-transcribe-v3` | `5/6` | `3/6` | `3/6` | 20 | 4 | 0 | 3 229 | 21 256 ms | 9 281 MiB |
+| `v1_orient` (konsensus orientacji) | `ocr-math-transcribe-v3` | `4/6` | `3/6` | `3/6` | 6 | 0 | 4 | 2 344 | 32 962 ms | 9 231 MiB |
+| `v2_orient_illum` (+ normalizacja oświetlenia) | `ocr-math-transcribe-v3` | `5/6` | `4/6` | `4/6` | 17 | 3 | 0 | 1 852 | **6 777 ms** | 9 339 MiB |
+| `v3_orient_illum_contrast` (+ lokalny kontrast) | `ocr-math-transcribe-v3` | `5/6` | `4/6` | `4/6` | 27 | 4 | 0 | 3 084 | 10 093 ms | 9 369 MiB |
+| `v4_orient_illum_crop_persp` (+ kadr/perspektywa) | `ocr-math-transcribe-v3` | `4/6` | `3/6` | `3/6` | 22 | 6 | 0 | 2 241 | 32 540 ms | 9 301 MiB |
+| `v5_orient_illum_skew_curve` (+ prostowanie/krzywizna) | `ocr-math-transcribe-v3` | **`6/6`** | `4/6` | `3/6` | **32** | 3 | **4** | 3 564 | 8 168 ms | 9 244 MiB |
+| **`v6_orient_illum_denoise` (+ filtr krawędziowy 3×3)** | `ocr-math-transcribe-v3` | **`6/6`** | **`5/6`** | **`4/6`** | 27 | **5** | 0 | **4 505** | 10 462 ms | 9 309 MiB |
+| `v7_orient_illum_res125` (`1,25×`, `1440×1920`) | `ocr-math-transcribe-v3` | `5/6` | `5/6` | `4/6` | 21 | 5 | 2 | 3 145 | 23 996 ms | 9 464 MiB |
+| `v8_orient_illum_res075` (`0,75×`, `864×1152`) | `ocr-math-transcribe-v3` | **`6/6`** | **`5/6`** | **`4/6`** | 25 | 4 | **4** | 4 207 | 9 442 ms | 9 403 MiB |
+
+- **Wpływ przygotowania obrazu:** połączenie konsensusowej orientacji, miękkiej normalizacji oświetlenia (bez binaryzacji niszczącej cienkie kreski) i krawędziowego odszumiania (`v6_orient_illum_denoise`) wyeliminowało pętle powtórzeń (`repRatio = 0.0` na wszystkich 6 stronach), podniosło kompletność JSON z `4/6 → 6/6`, skróciło średni czas z `48,5 s → 10,5 s` (**4,6× szybciej**) i zwiększyło objętość transkrypcji z `2 625 → 4 505` znaków.
+- **Rozdzielczość:** powiększenie `1,25×` podniosło liczbę tokenów wejściowych (`2 361 → 3 333`) i wydłużyło inferencję bez poprawy stabilności; zmniejszenie `0,75×` było szybkie (`9,4 s`, `6/6` JSON), ale **nie jest rekomendowane domyślnie przed weryfikacją na zatwierdzonych referencjach**, aby nie ryzykować utraty drobnych indeksów, wykładników i minusów.
+
+#### 3. Porównanie eksperymentalnych strategii OCR (A, B, C) oraz sweep `num_ctx` / `num_predict`
+
+Wszystkie trzy strategie zaimplementowano w [strategies.py](../tools/ocr/real_benchmark/strategies.py) (z testami syntetycznymi w [test_real_benchmark_strategies.py](../tests/ocr/test_real_benchmark_strategies.py)) i uruchomiono na wariancie `v6_orient_illum_denoise`:
+
+| Eksperyment (`v6_orient_illum_denoise`, `ocr-math-transcribe-v3`) | Podzbiór | JSON OK | Składnia OK | KaTeX czysty | Bloki | Macierze | `cases` | Znaki | Śr. czas | Szczyt VRAM | Szczyt RAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Strategia A · Cała strona** (`ctx=12288, pred=4096`) | `dev` (6) | `5/6` | `2/6` | `2/6` | 27 | 7 | 0 | 3 220 | 22 100 ms | 9 180 MiB | 5 080 MiB |
+| **Strategia B · Osobne bloki (2–3 pasy z nakładką)** | `dev` (6) | **`6/6`** | `2/6` | `2/6` | **63** | **9** | **6** | **5 572** | **14 740 ms** | 9 153 MiB | 8 600 MiB |
+| **Strategia C · Hybrydowa (A + trudne fragmenty)** | `dev` (6) | **`6/6`** | **`3/6`** | **`3/6`** | 32 | 7 | 0 | 3 770 | 38 028 ms | 9 180 MiB | 9 523 MiB |
+| **Strategia A · Cała strona** | `val` (2) | `2/2` | `1/2` | `1/2` | 28 | 0 | 0 | 2 224 | 15 438 ms | 9 134 MiB | 5 079 MiB |
+| **Strategia B · Osobne bloki** | `val` (2) | `2/2` | `1/2` | `1/2` | 20 | 0 | 0 | 1 606 | **13 047 ms** | 9 173 MiB | 3 445 MiB |
+| **Strategia C · Hybrydowa** | `val` (2) | `2/2` | `1/2` | `1/2` | **35** | **1** | **2** | **2 454** | 22 466 ms | 9 134 MiB | 5 079 MiB |
+| **Parametry A:** `num_ctx=8192, num_predict=4096` | `dev` (6) | **`6/6`** | **`5/6`** | **`5/6`** | 41 | 4 | 2 | 4 079 | 11 087 ms | **8 577 MiB** | 5 081 MiB |
+| **Parametry A:** `num_ctx=8192, num_predict=6144` | `dev` (6) | **`6/6`** | `3/6` | `2/6` | 54 | **18** | 0 | **5 881** | 11 787 ms | **8 577 MiB** | 3 683 MiB |
+| **Parametry A:** `num_ctx=12288, num_predict=6144` | `dev` (6) | `5/6` | `4/6` | `4/6` | 20 | 2 | 0 | 2 672 | 27 692 ms | 9 188 MiB | 5 078 MiB |
+| **Parametry A:** `num_ctx=16384, num_predict=8192` | `dev` (6) | **`6/6`** | **`5/6`** | `4/6` | 21 | 3 | 0 | 3 663 | **9 765 ms** | 9 710 MiB | 5 079 MiB |
+
+**Wnioski techniczne (przed uzyskaniem transkrypcji referencyjnych):**
+- **Brak z góry założonego zwycięzcy wśród strategii A/B/C:** na `dev` strategia B była najszybsza (`14,7 s`, 0 pętli, maks. `19,7 s`) i wydobyła ponad 2× więcej treści niż bazowa A (`5 572` vs `2 625` znaków), podczas gdy strategia C uratowała nieudany przebieg A na `page-04` (`3/6` czystego KaTeX), a na `val` strategia C odzyskała więcej złożonych struktur (macierz + funkcje przedziałowe) kosztem dłuższego czasu (`22,5 s` vs `13,0 s`). Ostateczne rozstrzygnięcie dokładności między A, B i C nastąpi dopiero po uruchomieniu `eval-refs` na zatwierdzonych transkrypcjach referencyjnych.
+- **Wpływ `num_ctx` i `num_predict`:** po poprawie orientacji i oświetlenia typowa strona odręczna mieści się w `2 361` tokenach wejścia + `237–1 167` tokenach wyjścia, więc `num_ctx=8192, num_predict=4096` oszczędza `~1,1 GiB` VRAM względem `16384` (`8,38 GiB` vs `9,48 GiB`) i ogranicza koszt sporadycznych pętli przy `temperature=0.2` (odnotowano zauważalną wariancję międzypowtórzeniową przy `temperature=0.2`, co warto zestawić z `temperature=0.0` po otrzymaniu referencji).
+- **Gotowość metryk i importu referencji:** po umieszczeniu zatwierdzonych przez właściciela transkrypcji w `private_ocr_dataset/reference/` (z `sourceSha256` i `ownerVerified: true`, z twardą blokadą odrzucającą odpowiedzi `qwen`/`ollama` w [reference_import.py](../tools/ocr/real_benchmark/reference_import.py)), pełny zestaw metryk z [metrics.py](../tools/ocr/real_benchmark/metrics.py) (CER/WER surowe i kanoniczne z rozróżnieniem równoważności składniowej LaTeX, symbole matematyczne, macierze, znaki `+/-`, indeksy/wykładniki, warunki `cases`, pominięcia, halucynacje, składnia KaTeX, kolejność bloków, nieczytelności, czas i zasoby) uruchamia jedno polecenie:
+  ```bash
+  PYTHONPATH=tools/ocr python3 -m real_benchmark.cli eval-refs --run private_ocr_dataset/runs/<plik>.json
+  ```
