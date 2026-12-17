@@ -1,5 +1,24 @@
 # Plan etapów
 
+## Kolejność zatwierdzona przez właściciela 17 grudnia 2026
+
+Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej. Aplikacja zachowuje pracę lokalną bez internetu i konta.
+
+| Wersja | Zakres |
+|---|---|
+| v10.2 | Zakończony eksperyment lokalnego OCR. Jakość rzeczywistych notatek matematycznych jest niewystarczająca. Zachowujemy kod, integrację Ollama, benchmark i wyniki. |
+| v10.3 | Biblioteka, nawigacja i import WebP. Tylko ten etap jest otwarty do realizacji. |
+| v10.4 | OCR chmurowy OpenAI, Anthropic i Gemini |
+| v10.5 | Import wielu zdjęć i tworzenie dokumentów |
+| v11 | Asystent matematyczny AI |
+| v12 | RAG |
+| v13 | Stabilizacja i Windows |
+| v14 | Konta i synchronizacja |
+| v15 | WWW |
+| v16 | Android i iOS |
+
+Po v10.3 obowiązuje przerwa na zewnętrzną recenzję ChatGPT i decyzję właściciela przed v10.4.
+
 P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuścił warunkowo P2 i odroczył część OCR. Po odbiorze v7 (czytnik P3, eksport `.tex`, lokalny skład Arch P2 i prototyp OCR) właściciel zatwierdził fundament P4 (`v8`). Każdy etap implementacji kończy się działającym scenariuszem i dowodem z próby odbiorowej. [Rejestr decyzji](DECISIONS.md)
 
 ## Zakres zatwierdzony i bieżący plan desktop (P0–P7)

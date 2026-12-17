@@ -106,3 +106,7 @@ Poniższe punkty stanowią propozycje i rejestrację zależności wprowadzonych 
 | R04 i T24 | R04 pozostaje otwarte do wykonania pełnego testu na jednorazowym demonie Secret Service. | Nie wolno deklarować pełnego odbioru T24 ani uruchamiać rzeczywistych płatnych wywołań API przed zaliczeniem R04 i osobną zgodą właściciela. |
 | O05 · Priorytet OCR | Zatwierdzono wcześniejszą realizację ścieżki OCR niezależnie od ukończenia całego RAG i asystenta AI. | W v9 (wariant A) powstają adaptery OpenAI (`T27`) i Anthropic (`T28`) za portem `Provider`, przygotowanie OCR (`T30` z orientacją EXIF, obrotem, kadrowaniem i podglądem) oraz przygotowanie ewaluacji `T07`/`T42` z propozycją budżetu `O03` — przy zerowym budżecie rzeczywistych zapytań API. |
 | O06 · Kierunek P8–P10 | Zatwierdzono P8–P10 jako przyszły kierunek rozwoju produktu. | Bez rozpoczynania implementacji P8–P10. Zachować lokalny tryb pracy bez konta i sieci oraz otwartość kontraktu OCR na przyszłe wielostronicowe skany. |
+
+## 2026-12-17 · v10.3
+
+Właściciel zamknął eksperyment v10.2 ze względu na niewystarczającą dokładność lokalnego OCR i zatwierdził przebudowę biblioteki oraz import WebP. Zachowujemy eksperyment i wyniki, wstrzymujemy strojenie. Obowiązuje [kolejność wersji](ROADMAP.md), zero wydatków na API i brak pobierania modeli. Po v10.3 wymagana zewnętrzna recenzja ChatGPT. Przejście do v10.4 wymaga osobnej zgody.

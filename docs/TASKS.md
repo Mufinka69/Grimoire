@@ -1,5 +1,12 @@
 # Zadania i kryteria odbioru
 
+## v10.3 · zakres zatwierdzony
+
+- L10.3a · backend i frontend importera. Rozpoznać PNG, JPEG i WebP po zawartości. Sprawdzić WebP z nazwą JPG i limity.
+- L10.3b · backend i porty biblioteki. Zapewnić odwracalne usuwanie i zmianę nazw folderów. Sprawdzić aktualizację profilu, cykle i zachowanie historii.
+- L10.3c · frontend. Wspólne drzewo, menu, przeciąganie, skróty, wyszukiwanie i stan panelu. Sprawdzić Firefox oraz Tauri WebKitGTK na syntetycznym profilu.
+- L10.3d · raporty i zewnętrzna recenzja ChatGPT. Wstrzymać v10.4 do osobnej zgody. [Kolejność wersji](ROADMAP.md).
+
 Właściciel odebrał T01–T05 oraz T08–T13, a także T16, T17 i T20 w zakresie prób na Arch. Numery w kolumnie „Po” oznaczają bezpośrednie zależności. Każdy wiersz ma jednego właściciela wykonania, a reviewer sprawdza dowód. Jeśli test ujawni brak wykonalności zatwierdzonego rozwiązania, wynik próby trafia do rejestru decyzji. [Plan etapów](ROADMAP.md) · [Identyfikatory wymagań](REQUIREMENTS.md) · [Bieżące odbiory](PROGRESS.md)
 
 ## P1 · Fundament i próby ryzyka
