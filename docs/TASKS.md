@@ -1,5 +1,7 @@
 # Zadania i kryteria odbioru
 
+Stan na 17 grudnia 2026 r. L10.3a–c wykonane i sprawdzone na Arch. L10.3d przekazane do zewnętrznej recenzji ChatGPT. [Wyniki](../reports/TEST_RESULTS.md) · [Recenzja wewnętrzna](../reports/REVIEWER.md)
+
 ## v10.3 · zakres zatwierdzony
 
 - L10.3a · backend i frontend importera. Rozpoznać PNG, JPEG i WebP po zawartości. Sprawdzić WebP z nazwą JPG i limity.

@@ -1,4 +1,23 @@
-# Architektura · v10.2 (benchmark rzeczywistych notatek matematycznych, prompt v3, strategie A/B/C, przygotowanie zdjęć i UX porównywania)
+# Architektura · v10.3
+
+## v10.3 · L10.3a
+
+Wbudowane dekodery obsługiwały wyłącznie JPEG i PNG. Dodano wąski dekoder Rust `image-webp` 0.2.5 oraz pośrednio `byteorder-lite` i `quick-error`. Zwiększa kod binarny i powierzchnię dekodowania, działa offline po zbudowaniu, bez zewnętrznego procesu ani pełnego pakietu formatów. W obu warstwach sprawdzamy RIFF, ramkę i płótno, odrzucamy animacje oraz zachowujemy limity 8 MiB, 8192 px i 16 mln pikseli. Natywna ścieżka sprawdza bufor wynikowy do 64 MiB i koduje czysty PNG. Uprawnienia i formaty dostawców bez zmian.
+
+## v10.3 · L10.3b
+
+Migracja 0010 dodaje kolumny trashed do folders, notes i documents w istniejącej transakcji z kopią profilu. Zachowujemy numery rewizji, FK, obiekty i indeksy. IPC library_set_trashed operuje na rodzaju i ID. Odmawia ukrycia niepustego folderu oraz odtworzenia bez rodzica. library_list_trash stronicuje metadane. library_rename_folder zmienia wyłącznie nazwę po walidacji. Elementy o identycznych tytułach zachowują odrębne UUID. Zmiana folderu korzysta z transakcyjnej kontroli przodków.
+
+## v10.3 · L10.3c
+
+- Widok korzysta z LibraryPort i dotychczasowych portów PDF. tree.ts indeksuje logiczne foldery i pozycje według ID, zapamiętuje ścieżki, buduje widoczne wiersze iteracyjnie, łączy dopasowanie fragmentu nazwy z FTS notatek. Nie czyta plików z dysku. Dotychczasowy indeks pełnej treści PDF pozostaje w czytniku.
+- Panel pobiera stronicowane metadane po 100, przerywa kolejne odczyty po zmianie zapytania. W pamięci pozostają metadane całego drzewa. Przy każdej zmianie źródła edytor nie renderuje ponownie panelu. Lokalnie w Web Storage zapisujemy ID rozwiniętych folderów, ulubionych, do ośmiu ostatnich dokumentów oraz szerokość i ustawienia sekcji. Czyszczenie Web Storage usuwa te preferencje. Dane dokumentów pozostają w profilu SQLite.
+- Kliknięcie wybiera dokument lub rozwija folder. Polecenia z menu, F2, Delete oraz przeciąganie wskaźnikiem korzystają ze wspólnej walidacji. Kontrola cyklu w Rust jest rozstrzygająca. Przeniesienie nie nadpisuje tytułu notatki. Zapis aktywnej notatki używa kontrolera szkicu, pozostałych ich aktualnej generacji. PDF pobiera aktualne metadane. Przy usuwaniu aktywnego dokumentu wymagamy opróżnienia kolejki zapisu, zachowania pozycji czytnika i zatrzymania składu.
+- Plik LaTeX odpowiada istniejącej notatce ze źródłem LaTeX. Nie dodano importu osobnych plików .tex. Zdjęcie i kadr pozostają w sesji OCR, bez fikcyjnej pozycji w bazie. Bez synchronizacji, pracy w chmurze i nowej identyfikacji wizualnej.
+
+---
+
+## Archiwum · Architektura · v10.2 (benchmark rzeczywistych notatek matematycznych, prompt v3, strategie A/B/C, przygotowanie zdjęć i UX porównywania)
 
 ## Rozszerzenie v10.2 · benchmark rzeczywistych notatek matematycznych (17 grudnia 2026 r.)
 
@@ -44,18 +63,3 @@ Na gałęzi `review/v10` (od commitu `0670dcf`) zoptymalizowano rzeczywisty prze
 - **v9.1 (`fd4937f`):** R05–R09, T38a (Gemini), T38b (Ollama), natywne IPC OCR.
 - **v8 / v8.1 (`e82b4f3`):** fundament P4 (T22–T25, T40), R01–R03, analiza wieloplatformowa P8–P10 (`O06`).
 - **v7 (odebrane na `master`):** edytor CodeMirror/KaTeX, historia, czytnik PDF.js, lokalny skład LaTeX Arch, eksport `.tex`, lokalny prototyp OCR.
-
-## v10.3 · L10.3a
-
-Wbudowane dekodery obsługiwały wyłącznie JPEG i PNG. Dodano wąski dekoder Rust `image-webp` 0.2.5 oraz pośrednio `byteorder-lite` i `quick-error`. Zwiększa kod binarny i powierzchnię dekodowania, działa offline po zbudowaniu, bez zewnętrznego procesu ani pełnego pakietu formatów. W obu warstwach sprawdzamy RIFF, ramkę i płótno, odrzucamy animacje oraz zachowujemy limity 8 MiB, 8192 px i 16 mln pikseli. Natywna ścieżka sprawdza bufor wynikowy do 64 MiB i koduje czysty PNG. Uprawnienia i formaty dostawców bez zmian.
-
-## v10.3 · L10.3b
-
-Migracja 0010 dodaje kolumny trashed do folders, notes i documents w istniejącej transakcji z kopią profilu. Zachowujemy numery rewizji, FK, obiekty i indeksy. IPC library_set_trashed operuje na rodzaju i ID. Odmawia ukrycia niepustego folderu oraz odtworzenia bez rodzica. library_list_trash stronicuje metadane. library_rename_folder zmienia wyłącznie nazwę po walidacji. Elementy o identycznych tytułach zachowują odrębne UUID. Zmiana folderu korzysta z transakcyjnej kontroli przodków.
-
-## v10.3 · L10.3c
-
-- Widok korzysta z LibraryPort i dotychczasowych portów PDF. tree.ts indeksuje logiczne foldery i pozycje według ID, zapamiętuje ścieżki, buduje widoczne wiersze iteracyjnie, łączy dopasowanie fragmentu nazwy z FTS notatek. Nie czyta plików z dysku. Dotychczasowy indeks pełnej treści PDF pozostaje w czytniku.
-- Panel pobiera stronicowane metadane po 100, przerywa kolejne odczyty po zmianie zapytania. W pamięci pozostają metadane całego drzewa. Przy każdej zmianie źródła edytor nie renderuje ponownie panelu. Lokalnie w Web Storage zapisujemy ID rozwiniętych folderów, ulubionych, do ośmiu ostatnich dokumentów oraz szerokość i ustawienia sekcji. Czyszczenie Web Storage usuwa te preferencje. Dane dokumentów pozostają w profilu SQLite.
-- Kliknięcie wybiera dokument lub rozwija folder. Polecenia z menu, F2, Delete oraz przeciąganie wskaźnikiem korzystają ze wspólnej walidacji. Kontrola cyklu w Rust jest rozstrzygająca. Przeniesienie nie nadpisuje tytułu notatki. Zapis aktywnej notatki używa kontrolera szkicu, pozostałych ich aktualnej generacji. PDF pobiera aktualne metadane. Przy usuwaniu aktywnego dokumentu wymagamy opróżnienia kolejki zapisu, zachowania pozycji czytnika i zatrzymania składu.
-- Plik LaTeX odpowiada istniejącej notatce ze źródłem LaTeX. Nie dodano importu osobnych plików .tex. Zdjęcie i kadr pozostają w sesji OCR, bez fikcyjnej pozycji w bazie. Bez synchronizacji, pracy w chmurze i nowej identyfikacji wizualnej.

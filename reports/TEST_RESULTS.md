@@ -1,4 +1,97 @@
-# Wyniki prób · v10.2 (benchmark rzeczywistych notatek matematycznych, prompt v3, strategie A/B/C i regresja)
+# Wyniki prób · v10.3
+
+17 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox 162.0, WebKitGTK 2.54.4. Kod aplikacji i testów w `0893714566c4b44507112637e493cdda4e7170bc`. Poniższe wyniki końcowe zastępują cząstkowe liczby z przebiegu prac.
+
+| Próba | Wynik |
+|---|---|
+| Rust domyślny | 103 zaliczone, 4 pominięte, 0 błędów |
+| Rust z local-latex | 104 zaliczone, 5 pominiętych, 0 błędów |
+| fmt, Clippy ze wszystkimi celami i funkcjami | Bez błędów i ostrzeżeń Clippy |
+| TypeScript, Vite, wydanie Tauri bez instalatora | Zaliczone. Ostrzeżenia o pakiecie PDF powyżej 500 kB i końcówce identyfikatora .app dla macOS |
+| Launcher izolowanego OCR | Kontrola release ELF przeszła ze znacznikiem schematu 10. SHA-256 lokalnego ELF to `8701bb1e614fb14605edff51a174bea04297fc9f01b91a412ea5712c935c984d` |
+| Firefox BiDi | Przeszły workspace, --library, --editor, --pdf oraz OCR. Sprawdzone 800 × 600 i 1280 × 800, ponowienie odczytu, panel i skróty, kolizja nazw, strzałki, F2, Delete, Escape, przeciąganie dokumentu i gałęzi, cykl, wyszukiwanie, kosz i ustawienia. Próba indeksu w pamięci objęła 700 zagnieżdżonych folderów, 7 pełnych stron i jeden PDF |
+| Firefox, ochrona zmian | Przeszły zwężenie okna przy zmianie nazwy, błąd zapisu podczas tworzenia w szufladzie, zachowanie szkicu i roboczego tytułu, konflikt generacji, odzyskanie historii i anulowanie składu na adapterze testowym |
+| WebKitGTK, library_flow | Prawy przycisk, przeciąganie myszą, zagnieżdżenie, nazwa folderu, ulubione, restart, szerokość 328 px, odtworzenie drzewa i treści. PDF przeszedł zmianę tytułu, przeniesienie przez menu, kosz, przywrócenie i otwarcie. GTK przyjął WebP nazwany synthetic-webp.jpg |
+| WebKitGTK, pozostałe | editor_flow, reader_flow i tex_flow --export-only przeszły. Zapis przy zamknięciu, restart po SIGKILL, historia, strona 499, kotwica po obrocie, indeks, skan, eksport .tex z anulowaniem i potwierdzaniem nadpisania, próbka OCR i ręczna korekta |
+| OCR i LaTeX | Firefox PNG, JPEG, WebP.jpg i brak prób fetch w teście OCR. Rust VP8, VP8L, VP8X z EXIF, błędne ramki, rozmiar i flaga animacji. Python 9/9 testów benchmarku oraz walidacja 24 syntetycznych zdjęć. Node preview i validation przeszły |
+
+W Xvfb wystąpiły komunikaty GTK o zdarzeniach selektora, DRI3 i portalu sesji. Scenariusze potwierdziły wynik przez UI i odczyty syntetycznej bazy. Nie uruchamiano pominiętych prób z żywym modelem, pomocnika benchmarku i dwóch prób prywatnej usługi kluczy. Dodatkowa próba składu w prawdziwej izolacji wymaga przypiętego profilu Arch z Tectonic, którego nie było w środowisku. Przetestowano eksport, podgląd, walidację, kontrakty składu i budowę z funkcją local-latex. Budżet API 0 USD, bez pobierania modeli.
+
+[Widok drzewa](v10.3/biblioteka.png) · [Menu PDF](v10.3/menu.png) · [Uwagi recenzji](REVIEWER.md)
+
+## Powtórzenie prób
+
+Z katalogu repozytorium po przygotowaniu zależności zgodnie z [README](../README.md). Testy Rust korzystają z lokalnych serwerów atrap.
+
+```bash
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --locked --offline --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features local-latex
+pnpm exec tsc
+pnpm build
+pnpm tauri build --no-bundle -- --locked --offline
+bash tools/ocr/run-mathnotes-isolated.sh --check-binary src-tauri/target/release/mathnotes
+node tests/editor/preview.mjs
+node tests/editor/validation.mjs
+python3 -B -m unittest discover -s tests/ocr -p 'test_real_benchmark_*.py'
+python3 -B tools/ocr/rehearse.py --validate-only
+```
+
+W osobnych terminalach uruchom `pnpm dev --port 14739 --strictPort` i `firefox --headless --no-remote --profile "$(mktemp -d)" --remote-debugging-port 19236 about:blank`. W terminalu prób wykonaj
+
+```bash
+export MATHNOTES_TEST_URL=http://localhost:14739
+export MATHNOTES_FIREFOX_BIDI=ws://127.0.0.1:19236/session
+node tests/browser/workspace.mjs
+node tests/browser/workspace.mjs --library
+node tests/browser/workspace.mjs --editor
+node tests/browser/workspace.mjs --pdf
+node tests/ocr/check.mjs
+```
+
+Próby natywne wymagają AT-SPI, GTK, Xvfb, xdotool i ImageMagick. Każdy skrypt korzysta z osobnego tymczasowego profilu. Funkcja uruchamia skrypty w odciętej przestrzeni sieciowej.
+
+```bash
+work=$(mktemp -d)
+node tests/desktop/pdf-generate.mjs "$work/pdf" --reader
+run_mathnotes_gui() {
+  unshare --map-current-user --net xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash -ec '
+    export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GDK_BACKEND=x11
+    dbus-update-activation-environment ATSPI_DBUS_IMPLEMENTATION
+    python3 -B "$@"
+  ' mathnotes-gui "$@"
+}
+binary=src-tauri/target/release/mathnotes
+run_mathnotes_gui tests/desktop/library_flow.py "$binary" "$work/pdf" "$work/images"
+run_mathnotes_gui tests/desktop/editor_flow.py "$binary" "$work/images"
+run_mathnotes_gui tests/desktop/reader_flow.py "$binary" "$work/pdf" "$work/images"
+run_mathnotes_gui tests/desktop/tex_flow.py "$binary" "$work/images" --export-only
+```
+
+## Etapy prac
+
+## v10.3 · L10.3a
+
+Rust `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib webp` przeszedł dla syntetycznego WebP, obcięcia, nadmiarowych bajtów i zbyt dużej ramki. `pnpm exec tsc` i Firefox BiDi `tests/ocr/check.mjs` przeszły z PNG, JPEG i WebP nazwanym webp.jpg z MIME image/jpeg. Zero prób fetch w scenariuszu.
+
+## v10.3 · L10.3b
+
+Cargo test (locked, offline) na Arch z lokalnymi atrapami HTTP dał 100 zaliczonych, 4 pominięte. Test migracji 9 → 10 porównuje kopię i bieżący profil, sprawdza FK, hierarchię, ID, rewizję, SHA obiektu oraz pozycję PDF. Test kosza sprawdza odmowy i powrót do wyszukiwania. Historyczne kopie schematów 2 i 3 odczytujemy w testach przez SQL właściwy dla ich wersji. Porty przeszły TypeScript.
+
+Po uwagach recenzji testy Rust dały 102 zaliczone i 4 pominięte. Dodano odmowę użycia źródła z kosza w przygotowanej próbie AI oraz odcięcie wyników i zatrzymanie indeksowania PDF w transakcji.
+
+### Dodatkowe przypadki importu i zgodności
+
+Rust `--lib webp` zaliczył także VP8L z alfą, VP8X z EXIF obrotu oraz odrzucenie animacji i surowego WebP w ścieżce przygotowanych danych. Eksport z OCR pomija rozszerzenie .webp w tytule. Po migracji 0010 ustawiono wersję schematu 10 w znaczniku ELF, kontroli launchera i oczekiwaniu próby aktualizacji. Test Rust porównuje znacznik z wersją obliczaną z listy migracji.
+
+## v10.3 · L10.3c
+
+Firefox BiDi `workspace.mjs --library` i natywny `library_flow.py` przeszły. Po nieudanej natywnej próbie HTML Drag and Drop zmieniono obsługę na Pointer Events i sprawdzono fizyczne przeciąganie przez X11 oraz działania wskaźnika BiDi. Test odtworzenia wybiera konkretną notatkę po nazwie, bo przeniesienie innej też zwiększa jej generację. Test w Firefox rozróżnia sekcję Ulubione od ikony o tej samej nazwie.
+
+---
+
+## Archiwum · Wyniki prób · v10.2 (benchmark rzeczywistych notatek matematycznych, prompt v3, strategie A/B/C i regresja)
 
 ## Benchmark rzeczywistych notatek matematycznych i pełna regresja · v10.2 · 17 grudnia 2026 r.
 
@@ -70,21 +163,3 @@
 - **v10 (`0670dcf`):** pierwsze lokalne OCR `qwen3-vl:8b` (`pl-01`–`pl-04`), bazowe `run-ollama-isolated.sh` — warunkowo zaakceptowane do prac optymalizacyjnych v10.1.
 - **v9.2 (`d39c3d8`):** R10–R13, natywna sonda Tauri WebKitGTK (`PASS P1`).
 - **v7 (odebrany na `master`):** [docs/V7_REPORT.md](../docs/V7_REPORT.md#wznowienie-v7--12-grudnia-2026-r).
-
-## v10.3 · L10.3a
-
-Rust `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib webp` przeszedł dla syntetycznego WebP, obcięcia, nadmiarowych bajtów i zbyt dużej ramki. `pnpm exec tsc` i Firefox BiDi `tests/ocr/check.mjs` przeszły z PNG, JPEG i WebP nazwanym webp.jpg z MIME image/jpeg. Zero prób fetch w scenariuszu.
-
-## v10.3 · L10.3b
-
-Cargo test (locked, offline) na Arch z lokalnymi atrapami HTTP dał 100 zaliczonych, 4 pominięte. Test migracji 9 → 10 porównuje kopię i bieżący profil, sprawdza FK, hierarchię, ID, rewizję, SHA obiektu oraz pozycję PDF. Test kosza sprawdza odmowy i powrót do wyszukiwania. Historyczne kopie schematów 2 i 3 odczytujemy w testach przez SQL właściwy dla ich wersji. Porty przeszły TypeScript.
-
-Po uwagach recenzji testy Rust dały 102 zaliczone i 4 pominięte. Dodano odmowę użycia źródła z kosza w przygotowanej próbie AI oraz odcięcie wyników i zatrzymanie indeksowania PDF w transakcji.
-
-### Dodatkowe przypadki importu i zgodności
-
-Rust `--lib webp` zaliczył także VP8L z alfą, VP8X z EXIF obrotu oraz odrzucenie animacji i surowego WebP w ścieżce przygotowanych danych. Eksport z OCR pomija rozszerzenie .webp w tytule. Po migracji 0010 ustawiono wersję schematu 10 w znaczniku ELF, kontroli launchera i oczekiwaniu próby aktualizacji. Test Rust porównuje znacznik z wersją obliczaną z listy migracji.
-
-## v10.3 · L10.3c
-
-Firefox BiDi `workspace.mjs --library` i natywny `library_flow.py` przeszły. Po nieudanej natywnej próbie HTML Drag and Drop zmieniono obsługę na Pointer Events i sprawdzono fizyczne przeciąganie przez X11 oraz działania wskaźnika BiDi. Test odtworzenia wybiera konkretną notatkę po nazwie, bo przeniesienie innej też zwiększa jej generację. Test w Firefox rozróżnia sekcję Ulubione od ikony o tej samej nazwie.

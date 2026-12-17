@@ -1,5 +1,11 @@
 # Stan projektu
 
+## v10.3 · gotowe do zewnętrznej recenzji, 17 grudnia 2026
+
+Właściciel zamknął eksperyment v10.2 z uwagi na niewystarczającą dokładność. Na `review/v10.3` zrealizowano import statycznego WebP, odwracalny kosz z migracją 0010, wspólne drzewo, skróty, ustawienia i nawigację. Testy lokalne oraz niezależny przegląd wewnętrzny zakończone. Zgoda na v10.4 i scalenie pozostają otwarte. [Wyniki](../reports/TEST_RESULTS.md) · [Drzewo](../reports/v10.3/biblioteka.png) · [Menu](../reports/v10.3/menu.png) · [Przekazanie](../NEXT_TASK.md)
+
+## Historia wcześniejszych etapów
+
 **Aktualizacja v7.** Właściciel odebrał T01–T05 i T08–T13 oraz T16, T17 i T20 na Arch. Właściciel odebrał także T18, T19, T21, eksport `.tex`, lokalny wariant T06/T14/T15 na Arch i lokalny prototyp OCR. Zatwierdził rozpoczęcie P4 w ramach v8. [Stan przekazania](../NEXT_TASK.md) · [Zbiorcze wyniki](../reports/TEST_RESULTS.md) · [Rejestr decyzji](DECISIONS.md)
 
 | Obszar | Stan | Wynik |

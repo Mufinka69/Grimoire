@@ -1,4 +1,24 @@
-# Raport przeglądu bezpieczeństwa i poprawek · v10.2 (benchmark rzeczywistych notatek matematycznych, strategie A/B/C, weryfikacja R14–R16)
+# Raport przeglądu · v10.3
+
+## Niezależna recenzja wewnętrzna
+
+Koordynator zlecił osobny odczyt kodu z uwagi na zmianę SQLite, uprzywilejowanego IPC i dekodowania oraz ryzyko utraty treści w edytorze. Rola reviewer, wybrany model GPT-6.3 Astra, high. Recenzent nie edytował ocenianych plików. Powtórna kontrola objęła backend `7734ab6` oraz panel `0893714`. Nie zgłoszono pozostałych istotnych blokad w tych zakresach. Zewnętrzna recenzja ChatGPT i odbiór właściciela pozostają otwarte.
+
+| Waga | Ustalenie | Poprawka i dowód |
+|---|---|---|
+| Wysoka | Wyszukiwanie zwracało strony PDF w koszu, a indeksowanie mogło zajmować kolejkę. | Filtry w pdf_index.rs i anulowanie w transakcji set_trashed. Test trash_cancels_index_and_hides_pdf_hits_until_restore. |
+| Wysoka | Rdzeń AI mógł ponownie użyć wyrzuconej rewizji, strony lub kotwicy, także po zatwierdzeniu manifestu. | Weryfikacja w context.rs i w transakcji admit przed zapisem próby. Test trash_blocks_new_and_pending_context_without_changing_sources. Historyczne manifesty pozostają zachowane. |
+| Średnia | Niespójny odczyt historii z kosza. | Odrzucenie list_revisions dla wyrzuconej notatki. Test trash_is_reversible_and_never_orphans_children. |
+| Wysoka | Po zwężeniu okna lub odmowie zapisu mogło pozostać niewidoczne okno modalne. | Portal dialogów do body, bez ukrywania szuflady przy błędzie tworzenia. Firefox --library. |
+| Średnia | Stary wiersz mógł przywrócić poprzedni tytuł lub skasować edytowane pole podczas przenoszenia. | Aktualizacja jednego pola, pobranie bieżących metadanych PDF i osobny stan zmienionych pól. Próba roboczego tytułu w Firefox. |
+| Średnia | Wielokrotne liniowe przeszukiwanie przodków i renderowanie drzewa podczas pisania. | Indeks ścieżek według ID, memoizacja panelu, rozdzielenie zmian treści i metadanych, zatrzymanie nieaktualnych odczytów stron. Próba logiczna 700 poziomów. |
+| Niska | Końcowa spacja gubiła trafienia. Potwierdzenie i kosz nie rozróżniały tytułów. | Stabilne zapytanie po przycięciu spacji, typ i ścieżka w dialogach. |
+
+Pozostałe ograniczenia obejmują brak pomiaru szczytu pamięci całego dekodera WebP, brak wirtualizacji wszystkich rozwiniętych wierszy i brak próby natywnego składu z przypiętym Tectonic. Limit 64 MiB dotyczy bufora wyjściowego pikseli. [Wyniki i zakres](TEST_RESULTS.md).
+
+---
+
+## Archiwum · Raport przeglądu bezpieczeństwa i poprawek · v10.2 (benchmark rzeczywistych notatek matematycznych, strategie A/B/C, weryfikacja R14–R16)
 
 ## Przegląd bezpieczeństwa i weryfikacja zamknięcia R14–R16 · 17 grudnia 2026 r.
 

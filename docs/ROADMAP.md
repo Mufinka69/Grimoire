@@ -7,7 +7,7 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 | Wersja | Zakres |
 |---|---|
 | v10.2 | Zakończony eksperyment lokalnego OCR. Jakość rzeczywistych notatek matematycznych jest niewystarczająca. Zachowujemy kod, integrację Ollama, benchmark i wyniki. |
-| v10.3 | Biblioteka, nawigacja i import WebP. Tylko ten etap jest otwarty do realizacji. |
+| v10.3 | Biblioteka, nawigacja i import WebP. Implementacja przekazana do zewnętrznej recenzji. |
 | v10.4 | OCR chmurowy OpenAI, Anthropic i Gemini |
 | v10.5 | Import wielu zdjęć i tworzenie dokumentów |
 | v11 | Asystent matematyczny AI |
