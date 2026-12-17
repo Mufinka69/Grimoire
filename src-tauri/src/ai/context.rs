@@ -370,20 +370,20 @@ pub(super) fn select(
     })
 }
 
-fn source_text(db: &Connection, source: &Source) -> Result<String, Failure> {
+pub(super) fn source_text(db: &Connection, source: &Source) -> Result<String, Failure> {
     let text = match source {
         Source::Note { note_id, revision } => db.query_row(
-            "SELECT latex FROM note_revisions WHERE note_id = ?1 AND rev = ?2",
+            "SELECT latex FROM note_revisions JOIN notes ON notes.id=note_id WHERE notes.trashed=0 AND note_id = ?1 AND rev = ?2",
             params![note_id.to_string(), revision.to_string()], |row| row.get(0)).optional()?,
         Source::Pdf { document, version, extraction, page } => db.query_row(
             "SELECT p.text FROM pdf_pages p JOIN pdf_index i USING (document_id)
              JOIN documents d ON d.id = p.document_id
-             WHERE p.document_id = ?1 AND d.asset_hash = ?2 AND i.extraction_version = ?3 AND p.page = ?4",
+             WHERE d.trashed=0 AND p.document_id = ?1 AND d.asset_hash = ?2 AND i.extraction_version = ?3 AND p.page = ?4",
             params![document.to_string(), version, extraction, page], |row| row.get(0)).optional()?,
         Source::PdfAnchor { document, version, anchor_id } => db.query_row(
             "SELECT a.quote FROM pdf_anchors a
              JOIN pdf_anchor_groups g ON g.operation_id = a.group_id
-             WHERE g.document_id = ?1 AND g.asset_hash = ?2 AND a.id = ?3",
+             JOIN documents d ON d.id=g.document_id WHERE d.trashed=0 AND g.document_id = ?1 AND g.asset_hash = ?2 AND a.id = ?3",
             params![document.to_string(), version, anchor_id.to_string()], |row| row.get(0)).optional()?,
     };
     text.ok_or(Failure::NotFound)

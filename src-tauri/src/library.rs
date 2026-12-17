@@ -105,6 +105,8 @@ pub(crate) enum Error {
     InvalidInput,
     NotFound,
     FolderCycle,
+    NotEmpty,
+    ParentTrashed,
     GenerationConflict(Box<Note>),
     OperationReused,
     StorageFull,
@@ -174,7 +176,7 @@ pub(crate) fn available_folder(db: &Connection, folder_id: Option<&str>) -> Resu
     if let Some(folder_id) = folder_id {
         id(folder_id)?;
         if !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND trashed=0)",
             [folder_id],
             |r| r.get(0),
         )? {
@@ -187,9 +189,9 @@ pub(crate) fn available_folder(db: &Connection, folder_id: Option<&str>) -> Resu
 pub(crate) fn list(db: &Connection, offset: Option<u32>) -> Result<Vec<Item>, Error> {
     Ok(db
         .prepare(
-            "SELECT id, title, folder_id, 0 AS is_pdf FROM notes
+            "SELECT id, title, folder_id, 0 AS is_pdf FROM notes WHERE trashed=0
              UNION ALL
-             SELECT id, title, folder_id, 1 FROM documents
+             SELECT id, title, folder_id, 1 FROM documents WHERE trashed=0
              ORDER BY title, id LIMIT ?1 OFFSET ?2",
         )?
         .query_map(params![PAGE, page(offset)?], listed_item)?
@@ -198,7 +200,7 @@ pub(crate) fn list(db: &Connection, offset: Option<u32>) -> Result<Vec<Item>, Er
 
 pub(crate) fn list_folders(db: &Connection, offset: Option<u32>) -> Result<Vec<Folder>, Error> {
     Ok(db
-        .prepare("SELECT id, name, parent_id FROM folders ORDER BY name, id LIMIT ?1 OFFSET ?2")?
+        .prepare("SELECT id, name, parent_id FROM folders WHERE trashed=0 ORDER BY name, id LIMIT ?1 OFFSET ?2")?
         .query_map(params![PAGE, page(offset)?], folder)?
         .collect::<Result<Vec<_>, _>>()?)
 }
@@ -240,7 +242,7 @@ pub(crate) fn move_folder(db: &mut Connection, input: MoveFolder) -> Result<Fold
     }
     let moved = tx
         .query_row(
-            "UPDATE folders SET parent_id = ?1 WHERE id = ?2 RETURNING id, name, parent_id",
+            "UPDATE folders SET parent_id = ?1 WHERE id = ?2 AND trashed=0 RETURNING id, name, parent_id",
             params![input.parent_id, input.folder_id],
             folder,
         )
@@ -273,7 +275,7 @@ pub(crate) fn open_note(db: &Connection, note_id: &str) -> Result<Note, Error> {
     id(note_id)?;
     db.query_row(
         "SELECT id, title, folder_id, latex, generation, template_version
-         FROM notes JOIN note_working_copies ON note_id = id WHERE id = ?1",
+         FROM notes JOIN note_working_copies ON note_id = id WHERE id = ?1 AND trashed=0",
         [note_id],
         |r| {
             Ok(Note {
@@ -384,7 +386,7 @@ pub(crate) fn list_revisions(
 ) -> Result<Vec<Revision>, Error> {
     id(note_id)?;
     let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1 AND trashed=0)",
         [note_id],
         |r| r.get(0),
     )?;
@@ -543,15 +545,105 @@ pub(crate) fn search(
         .prepare(
             "SELECT notes.id AS id, notes.title AS title, folder_id, 0 AS is_pdf, rank AS score
              FROM note_search JOIN notes ON note_search.rowid = notes.rowid
-             WHERE note_search MATCH ?1
+             WHERE notes.trashed=0 AND note_search MATCH ?1
              UNION ALL
              SELECT documents.id, documents.title, folder_id, 1, rank
              FROM document_search JOIN documents ON document_search.rowid = documents.rowid
-             WHERE document_search MATCH ?1
+             WHERE documents.trashed=0 AND document_search MATCH ?1
              ORDER BY is_pdf, score, title, id LIMIT ?2 OFFSET ?3",
         )?
         .query_map(params![phrase, PAGE, offset], listed_item)?
         .collect::<Result<Vec<_>, _>>()?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum EntryKind {
+    Folder,
+    Note,
+    Pdf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TrashChange {
+    id: String,
+    kind: EntryKind,
+    trashed: bool,
+}
+
+pub(crate) fn list_trash(db: &Connection, offset: Option<u32>) -> Result<Vec<Item>, Error> {
+    Ok(db
+        .prepare(
+            "SELECT id,name AS title,parent_id,'folder' FROM folders WHERE trashed=1
+      UNION ALL SELECT id,title,folder_id,'note' FROM notes WHERE trashed=1
+      UNION ALL SELECT id,title,folder_id,'pdf' FROM documents WHERE trashed=1
+      ORDER BY title,id LIMIT ?1 OFFSET ?2",
+        )?
+        .query_map(params![PAGE, page(offset)?], |row| {
+            item(
+                row,
+                match row.get::<_, String>(3)?.as_str() {
+                    "folder" => "folder",
+                    "note" => "note",
+                    _ => "pdf",
+                },
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn set_trashed(db: &mut Connection, input: TrashChange) -> Result<(), Error> {
+    id(&input.id)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let sql = match input.kind {
+        EntryKind::Folder => {
+            if input.trashed
+                && tx.query_row(
+                    "SELECT EXISTS(
+                SELECT 1 FROM folders WHERE parent_id=?1 AND trashed=0
+                UNION ALL SELECT 1 FROM notes WHERE folder_id=?1 AND trashed=0
+                UNION ALL SELECT 1 FROM documents WHERE folder_id=?1 AND trashed=0)",
+                    [&input.id],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Err(Error::NotEmpty);
+            }
+            "UPDATE folders SET trashed=?1 WHERE id=?2 AND trashed<>?1 RETURNING parent_id"
+        }
+        EntryKind::Note => {
+            "UPDATE notes SET trashed=?1 WHERE id=?2 AND trashed<>?1 RETURNING folder_id"
+        }
+        EntryKind::Pdf => {
+            if input.trashed {
+                tx.execute("UPDATE pdf_index SET status='cancelled' WHERE document_id=?1 AND status='running'",[&input.id])?;
+            }
+            "UPDATE documents SET trashed=?1 WHERE id=?2 AND trashed<>?1 RETURNING folder_id"
+        }
+    };
+    let parent: Option<String> = tx
+        .query_row(sql, params![input.trashed, input.id], |r| r.get(0))
+        .optional()?
+        .ok_or(Error::NotFound)?;
+    available_folder(&tx, parent.as_deref()).map_err(|e| match e {
+        Error::NotFound => Error::ParentTrashed,
+        other => other,
+    })?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn rename_folder(db: &Connection, folder_id: &str, name: &str) -> Result<(), Error> {
+    id(folder_id)?;
+    if db.execute(
+        "UPDATE folders SET name=?1 WHERE id=?2 AND trashed=0",
+        params![title(name)?, folder_id],
+    )? == 0
+    {
+        return Err(Error::NotFound);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

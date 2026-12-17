@@ -354,7 +354,7 @@ pub(crate) fn locate(db: &Connection, document_id: &str) -> Result<(PdfInfo, Str
     id(document_id)?;
     db.query_row(
         "SELECT documents.id, folder_id, title, updated_at, bytes, asset_hash
-         FROM documents JOIN assets ON assets.hash = documents.asset_hash WHERE documents.id = ?1",
+         FROM documents JOIN assets ON assets.hash = documents.asset_hash WHERE documents.id = ?1 AND documents.trashed=0",
         [document_id],
         |r| {
             let id: String = r.get(0)?;

@@ -228,8 +228,17 @@ fn pdf_migration_keeps_a_version_two_working_copy_and_a_readable_backup() {
     let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
     assert_eq!(schema(&backup), 2);
     validate_history(&backup, 2).unwrap();
-    for db in [&*current, &backup] {
-        let note = crate::library::open_note(db, note_id).unwrap();
+    let (generation, source): (i64, String) = backup
+        .query_row(
+            "SELECT generation,latex FROM note_working_copies WHERE note_id=?1",
+            [note_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    {
+        let note = crate::library::open_note(&current, note_id).unwrap();
+        assert_eq!(note.generation, generation);
+        assert_eq!(note.source, source);
         assert_eq!(note.generation, 7);
         assert_eq!(note.source, r"Łódź $\int_0^1 x\,dx$");
     }
@@ -315,10 +324,16 @@ fn reader_migration_copies_one_verified_object_for_two_documents_before_upgradin
     assert_eq!(manifest["objects"][0]["bytes"], bytes.len());
     let old = open_readonly(&snapshot.join("profile.sqlite3")).unwrap();
     assert_eq!(schema(&old), 3);
-    for reader in [&old, &*writer] {
-        for id in [first, second] {
-            crate::pdf::info(reader, id).unwrap();
-        }
+    for id in [first, second] {
+        let saved: String = old
+            .query_row(
+                "SELECT hash FROM assets JOIN documents ON hash=asset_hash WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, hash);
+        crate::pdf::info(&writer, id).unwrap();
     }
     // The backup contains its own bytes, even if the live copy later stops matching.
     fs::write(&object, corrupt).unwrap();
@@ -1164,4 +1179,88 @@ fn migration_0009_accepts_superseded_4dc9697_v8_checksum_and_rejects_tampered_ch
         Profile::open(&root_bad),
         Err(ProfileError::InvalidSchema)
     ));
+}
+
+#[test]
+fn migration_0010_preserves_tree_history_pdf_and_backup() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("profile");
+    create_private_dir(&root).unwrap();
+    create_private_dir(&root.join("objects")).unwrap();
+    let before = Connection::open(root.join("profile.sqlite3")).unwrap();
+    for (index, migration) in MIGRATIONS[..9].iter().enumerate() {
+        let version = (index + 1) as i64;
+        before.execute_batch(migration).unwrap();
+        before
+            .execute(
+                "INSERT INTO schema_migrations (version, checksum) VALUES (?1, ?2)",
+                params![version, migration_checksum(migration)],
+            )
+            .unwrap();
+        before.pragma_update(None, "user_version", version).unwrap();
+    }
+    let bytes = b"%PDF-1.0\nsynthetic v7 fixture";
+    let hash = hex_digest(&Sha256::digest(bytes));
+    fs::write(root.join("objects").join(&hash), bytes).unwrap();
+    let document = "91a96841-8ce7-4231-ae8a-b2b9f1c98a24";
+    before
+        .execute(
+            "INSERT INTO assets (hash,mime,bytes) VALUES (?1,'application/pdf',?2)",
+            params![hash, bytes.len() as i64],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO documents (id,asset_hash,title) VALUES (?1,?2,'Książka v7')",
+            params![document, hash],
+        )
+        .unwrap();
+    before
+        .execute(
+            "INSERT INTO pdf_positions (document_id, page, zoom, rotation) VALUES (?1, 7, 125, 90)",
+            [document],
+        )
+        .unwrap();
+
+    before
+        .execute_batch(
+            "INSERT INTO folders(id,name) VALUES ('f','Algebra');
+        INSERT INTO folders(id,name,parent_id) VALUES ('g','Macierze','f');
+        UPDATE notes SET folder_id='g';
+        UPDATE documents SET folder_id='g';
+        INSERT INTO note_revisions(note_id,rev,ordinal,latex,generation,operation_id,reason,template_version)
+          SELECT id,'r',1,'Wzór',3,'op','save',1 FROM notes;
+        UPDATE notes SET head_rev='r';",
+        )
+        .unwrap();
+    drop(before);
+    let profile = Profile::open(&root).unwrap();
+    let db = profile.writer.lock().unwrap();
+    assert_eq!(schema(&db), 10);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    let backup_dir = fs::read_dir(root.join("migration-backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let backup = open_readonly(&backup_dir.join("profile.sqlite3")).unwrap();
+    assert_eq!(schema(&backup), 9);
+    for reader in [&*db, &backup] {
+        let preserved:bool=reader.query_row("SELECT EXISTS(SELECT 1 FROM folders f
+            JOIN notes n ON n.folder_id=f.id JOIN documents d ON d.folder_id=f.id
+            JOIN note_revisions r ON r.note_id=n.id AND r.rev=n.head_rev
+            JOIN pdf_positions p ON p.document_id=d.id
+            WHERE f.parent_id='f' AND f.name='Macierze' AND r.latex='Wzór' AND d.id=?1 AND p.page=7 AND d.asset_hash=?2
+            AND n.id='11111111-1111-4111-8111-111111111111')",params![document,hash], |row|row.get(0)).unwrap();
+        assert!(preserved);
+    }
+    assert_eq!(crate::library::list(&db, None).unwrap().len(), 2);
+    assert!(crate::library::list_trash(&db, None).unwrap().is_empty());
 }

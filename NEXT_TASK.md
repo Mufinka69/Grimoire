@@ -5,3 +5,5 @@ Gałąź `review/v10.3` powstała z czystego `review/v10` przy `d01bf7716005b8c2
 W toku [L10.3a–d](docs/TASKS.md). Po przekazaniu do recenzji ChatGPT zatrzymać prace. Bez scalenia do master, v10.4 wymaga osobnej zgody. Budżet API 0 USD, bez pobierania modeli, bez prywatnych danych w Git. Nadal otwarte próby wydaniowe Ubuntu i redystrybucja bundla LaTeX.
 
 L10.3a sprawdzone w Rust i Firefox. Następny krok obejmuje porty i profil biblioteki.
+
+L10.3b sprawdzone w Rust. Kolejny krok obejmuje interfejs i testy L10.3c.

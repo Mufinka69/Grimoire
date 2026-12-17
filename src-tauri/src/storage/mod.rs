@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod backup;
 
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("../../migrations/0001_profile.sql"),
     include_str!("../../migrations/0002_notes.sql"),
     concat!(
@@ -25,6 +25,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("../../migrations/0007_ai_actual_spend.sql"),
     include_str!("../../migrations/0008_ai_cost_kind.sql"),
     include_str!("../../migrations/0009_ai_cost_kind_reclassify.sql"),
+    include_str!("../../migrations/0010_library_trash.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// Checksum recorded by databases created during the superseded v10.1 commit

@@ -61,7 +61,12 @@ export interface RestoreNote {
 export const LIBRARY_PAGE_SIZE = 100;
 export const REVISION_PAGE_SIZE = 10;
 
+export type TrashEntry = Omit<LibraryItem, "kind"> & { kind: "note" | "pdf" | "folder" };
+
 export interface LibraryPort {
+  setTrashed(input: Pick<TrashEntry, "kind" | "id"> & { trashed: boolean }): Promise<void>;
+  listTrash(offset?: number): Promise<readonly TrashEntry[]>;
+  renameFolder(folderId: string, title: string): Promise<void>;
   list(offset?: number): Promise<readonly LibraryItem[]>;
   listFolders(offset?: number): Promise<readonly Folder[]>;
   createFolder(input: NewFolder): Promise<Folder>;

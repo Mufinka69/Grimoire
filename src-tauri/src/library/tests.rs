@@ -203,3 +203,115 @@ fn disk_full_preserves_acknowledged_copy_and_permits_the_same_retry() {
     db.pragma_update(None, "max_page_count", 1_000_000).unwrap();
     assert_eq!(save_note(&mut db, input).unwrap().source, source);
 }
+
+#[test]
+fn trash_is_reversible_and_never_orphans_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let mut db = profile.writer.lock().unwrap();
+    let folder = create_folder(
+        &db,
+        NewFolder {
+            title: "Test".into(),
+            parent_id: None,
+        },
+    )
+    .unwrap();
+    rename_folder(&db, &folder.id, "Teoria").unwrap();
+    let note = create_note(
+        &mut db,
+        NewNote {
+            title: "Miara".into(),
+            folder_id: Some(folder.id.clone()),
+        },
+    )
+    .unwrap();
+    let saved = save_note(&mut db, edit(&note, "Stieltjes", true)).unwrap();
+    let folder_change = |trashed| TrashChange {
+        id: folder.id.clone(),
+        kind: EntryKind::Folder,
+        trashed,
+    };
+    let note_change = |trashed| TrashChange {
+        id: note.item.id.clone(),
+        kind: EntryKind::Note,
+        trashed,
+    };
+    assert!(matches!(
+        set_trashed(&mut db, folder_change(true)),
+        Err(Error::NotEmpty)
+    ));
+    set_trashed(&mut db, note_change(true)).unwrap();
+    assert!(search(&db, "Stieltjes", None).unwrap().is_empty());
+    assert!(open_note(&db, &note.item.id).is_err());
+    assert!(list_revisions(&db, &note.item.id, None).is_err());
+    set_trashed(&mut db, folder_change(true)).unwrap();
+    assert!(matches!(
+        set_trashed(&mut db, note_change(false)),
+        Err(Error::ParentTrashed)
+    ));
+    assert_eq!(list_trash(&db, None).unwrap().len(), 2);
+    set_trashed(&mut db, folder_change(false)).unwrap();
+    set_trashed(&mut db, note_change(false)).unwrap();
+    assert_eq!(list_folders(&db, None).unwrap()[0].title, "Teoria");
+    assert_eq!(search(&db, "Stieltjes", None).unwrap()[0].id, note.item.id);
+    assert_eq!(
+        list_revisions(&db, &note.item.id, None).unwrap()[0].source,
+        saved.source
+    );
+}
+
+#[test]
+fn trash_cancels_index_and_hides_pdf_hits_until_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let mut db = profile.writer.lock().unwrap();
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO assets(hash,mime,bytes) VALUES (?1,'application/pdf',10)",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO documents(id,title,asset_hash) SELECT ?1,'Książka',hash FROM assets",
+        [&id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO pdf_index VALUES (?1,?2,2,1,'run','claim','running',1)",
+        params![id, crate::pdf_index::EXTRACTION_VERSION],
+    )
+    .unwrap();
+    db.execute("INSERT INTO pdf_pages VALUES (1,?1,1,'Granica',0)", [&id])
+        .unwrap();
+    db.execute(
+        "INSERT INTO pdf_page_search(rowid,text) VALUES (1,'Granica')",
+        [],
+    )
+    .unwrap();
+    let count = |db: &Connection| {
+        crate::pdf_index::search(db, "Granica", None, None)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(&db), 1);
+    for trashed in [true, false] {
+        set_trashed(
+            &mut db,
+            TrashChange {
+                id: id.clone(),
+                kind: EntryKind::Pdf,
+                trashed,
+            },
+        )
+        .unwrap();
+        assert_eq!(count(&db), usize::from(!trashed));
+        assert_eq!(crate::pdf::info(&db, &id).is_err(), trashed);
+    }
+    assert_eq!(
+        db.query_row("SELECT status FROM pdf_index", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "cancelled"
+    );
+}

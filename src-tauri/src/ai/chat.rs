@@ -1301,6 +1301,10 @@ impl<'db, P: Provider> Chat<'db, P> {
         // One transaction records the attempt, its proof and both ledger debits
         // before any adapter call. A failed condition rolls everything back.
         let tx = db.transaction()?;
+        // A source may have moved to trash while approval was pending.
+        for slice in &manifest.evidence {
+            context::source_text(&tx, &slice.range.source)?;
+        }
         tx.execute(
             "INSERT INTO ai_attempts (id, conversation_id, manifest, manifest_hash, approval,
                  authorization, reserved, status, session_id, consent_id)

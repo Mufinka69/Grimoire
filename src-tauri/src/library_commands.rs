@@ -14,6 +14,12 @@ impl From<library::Error> for CommandError {
         let (code, message, current) = match error {
             InvalidInput => ("invalidInput", "Nieprawidłowe dane operacji.", None),
             NotFound => ("notFound", "Nie znaleziono elementu biblioteki.", None),
+            NotEmpty => (
+                "notEmpty",
+                "Najpierw przenieś lub usuń zawartość folderu.",
+                None,
+            ),
+            ParentTrashed => ("parentTrashed", "Najpierw przywróć folder nadrzędny.", None),
             FolderCycle => (
                 "folderCycle",
                 "Folder nie może zawierać samego siebie.",
@@ -184,4 +190,35 @@ pub(crate) async fn library_search(
     offset: Option<u32>,
 ) -> Result<Vec<library::Item>, CommandError> {
     with_profile(app, profile, move |db| library::search(db, &query, offset)).await
+}
+
+#[tauri::command]
+pub(crate) async fn library_set_trashed(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    input: library::TrashChange,
+) -> Result<(), CommandError> {
+    with_profile(app, profile, move |db| library::set_trashed(db, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn library_list_trash(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    offset: Option<u32>,
+) -> Result<Vec<library::Item>, CommandError> {
+    with_profile(app, profile, move |db| library::list_trash(db, offset)).await
+}
+
+#[tauri::command]
+pub(crate) async fn library_rename_folder(
+    app: AppHandle,
+    profile: State<'_, ProfileState>,
+    folder_id: String,
+    title: String,
+) -> Result<(), CommandError> {
+    with_profile(app, profile, move |db| {
+        library::rename_folder(db, &folder_id, &title)
+    })
+    .await
 }

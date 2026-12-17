@@ -37,6 +37,7 @@ export function createMemoryLibrary(items = sampleItems): LibraryPort {
   const notes = new Map<string, Note>();
   const others: LibraryItem[] = [];
   const folders = new Map<string, Folder>();
+  const trash = new Set<string>();
   const histories = new Map<string, NoteRevision[]>();
   const last = new Map<string, { id: string; fingerprint: string }>();
   const revisionOperations = new Map<string, Set<string>>();
@@ -50,19 +51,21 @@ export function createMemoryLibrary(items = sampleItems): LibraryPort {
   }
 
   function folderExists(id: string | null) {
-    if (id !== null && !folders.has(id)) throw error("notFound", "Nie znaleziono folderu.");
+    if (id !== null && (!folders.has(id) || trash.has(id))) throw error("notFound", "Nie znaleziono folderu.");
   }
 
   function read(noteId: string): Note {
     const note = notes.get(noteId);
-    if (!note) throw error("notFound", "Nie znaleziono notatki.");
+    if (!note || trash.has(noteId)) throw error("notFound", "Nie znaleziono notatki.");
     return { ...note };
   }
 
-  function all() {
+  function entries() {
     return [...Array.from(notes.values(), ({ id, title, kind, folderId }) => ({ id, title, kind, folderId })), ...others]
       .sort((a, b) => a.title.localeCompare(b.title, "pl") || a.id.localeCompare(b.id));
   }
+
+  function all() { return entries().filter(item => !trash.has(item.id)); }
 
   function checkEdit(note: Note, input: SaveNote | RestoreNote, fingerprint: string) {
     if (!Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0 || !input.operationId) {
@@ -105,11 +108,31 @@ export function createMemoryLibrary(items = sampleItems): LibraryPort {
   }
 
   return {
+    async renameFolder(id, name) {
+      folderExists(id);
+      folders.get(id)!.title = title(name);
+    },
+    async listTrash(offset = 0) {
+      return paginate([...entries(), ...Array.from(folders.values(), ({id, title, parentId}) =>
+        ({ id, title, folderId: parentId, kind: "folder" as const }))].filter(e => trash.has(e.id)), offset, LIBRARY_PAGE_SIZE);
+    },
+    async setTrashed({id, kind, trashed}) {
+      const folder = kind === "folder" ? folders.get(id) : undefined;
+      const doc = entries().find(e => e.id === id && e.kind === kind);
+      if ((!folder && !doc) || trash.has(id) === trashed) throw error("notFound", "Nie znaleziono pozycji.");
+      if (trashed && folder && (all().some(e => e.folderId === id)
+          || Array.from(folders.values()).some(f => !trash.has(f.id) && f.parentId === id))) {
+        throw error("notEmpty", "Najpierw przenieś lub usuń zawartość folderu.");
+      }
+      if (trash.has(folder?.parentId ?? doc?.folderId ?? "")) throw error("parentTrashed", "Najpierw przywróć folder nadrzędny.");
+      if (trashed) trash.add(id);
+      else trash.delete(id);
+    },
     async list(offset = 0) {
       return paginate(all(), offset, LIBRARY_PAGE_SIZE).map((item) => ({ ...item }));
     },
     async listFolders(offset = 0) {
-      const result = Array.from(folders.values()).sort((a, b) => a.title.localeCompare(b.title, "pl") || a.id.localeCompare(b.id));
+      const result = Array.from(folders.values()).filter(f => !trash.has(f.id)).sort((a, b) => a.title.localeCompare(b.title, "pl") || a.id.localeCompare(b.id));
       return paginate(result, offset, LIBRARY_PAGE_SIZE).map((folder) => ({ ...folder }));
     },
     async createFolder(input) {

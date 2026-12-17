@@ -74,3 +74,9 @@
 ## v10.3 · L10.3a
 
 Rust `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib webp` przeszedł dla syntetycznego WebP, obcięcia, nadmiarowych bajtów i zbyt dużej ramki. `pnpm exec tsc` i Firefox BiDi `tests/ocr/check.mjs` przeszły z PNG, JPEG i WebP nazwanym webp.jpg z MIME image/jpeg. Zero prób fetch w scenariuszu.
+
+## v10.3 · L10.3b
+
+Cargo test (locked, offline) na Arch z lokalnymi atrapami HTTP dał 100 zaliczonych, 4 pominięte. Test migracji 9 → 10 porównuje kopię i bieżący profil, sprawdza FK, hierarchię, ID, rewizję, SHA obiektu oraz pozycję PDF. Test kosza sprawdza odmowy i powrót do wyszukiwania. Historyczne kopie schematów 2 i 3 odczytujemy w testach przez SQL właściwy dla ich wersji. Porty przeszły TypeScript.
+
+Po uwagach recenzji testy Rust dały 102 zaliczone i 4 pominięte. Dodano odmowę użycia źródła z kosza w przygotowanej próbie AI oraz odcięcie wyników i zatrzymanie indeksowania PDF w transakcji.

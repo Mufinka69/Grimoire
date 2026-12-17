@@ -48,3 +48,7 @@ Na gałęzi `review/v10` (od commitu `0670dcf`) zoptymalizowano rzeczywisty prze
 ## v10.3 · L10.3a
 
 Wbudowane dekodery obsługiwały wyłącznie JPEG i PNG. Dodano wąski dekoder Rust `image-webp` 0.2.5 oraz pośrednio `byteorder-lite` i `quick-error`. Zwiększa kod binarny i powierzchnię dekodowania, działa offline po zbudowaniu, bez zewnętrznego procesu ani pełnego pakietu formatów. W obu warstwach sprawdzamy RIFF, ramkę i płótno, odrzucamy animacje oraz zachowujemy limity 8 MiB, 8192 px i 16 mln pikseli. Natywna ścieżka sprawdza bufor wynikowy do 64 MiB i koduje czysty PNG. Uprawnienia i formaty dostawców bez zmian.
+
+## v10.3 · L10.3b
+
+Migracja 0010 dodaje kolumny trashed do folders, notes i documents w istniejącej transakcji z kopią profilu. Zachowujemy numery rewizji, FK, obiekty i indeksy. IPC library_set_trashed operuje na rodzaju i ID. Odmawia ukrycia niepustego folderu oraz odtworzenia bez rodzica. library_list_trash stronicuje metadane. library_rename_folder zmienia wyłącznie nazwę po walidacji. Elementy o identycznych tytułach zachowują odrębne UUID. Zmiana folderu korzysta z transakcyjnej kontroli przodków.

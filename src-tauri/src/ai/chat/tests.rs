@@ -1335,3 +1335,42 @@ fn final_sqlite_write_failure_marks_interrupted_cleans_active_and_preserves_budg
         assert_eq!(recovered.released_microusd, 0);
     }
 }
+
+#[test]
+fn trash_blocks_new_and_pending_context_without_changing_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let (a, _, pdf, anchor) = seed(&profile.writer.lock().unwrap());
+    let chat = Chat::new(&profile.writer, DeterministicProvider::default(), 0).unwrap();
+    let id = chat.create_conversation().unwrap();
+    for range in [a, pdf, anchor] {
+        let pending = prepare(&chat, id, vec![range.clone()], &[]);
+        let approval = chat.approve(&pending).unwrap();
+        let change = |trashed: bool| {
+            profile
+                .writer
+                .lock()
+                .unwrap()
+                .execute(
+                    match range.source {
+                        Source::Note { .. } => "UPDATE notes SET trashed=?1",
+                        _ => "UPDATE documents SET trashed=?1",
+                    },
+                    [trashed],
+                )
+                .unwrap()
+        };
+        change(true);
+        assert!(matches!(
+            chat.send(&pending, Mode::Manual { approval }),
+            Err(Failure::NotFound)
+        ));
+        assert!(matches!(
+            context::source_text(&profile.writer.lock().unwrap(), &range.source),
+            Err(Failure::NotFound)
+        ));
+        change(false);
+        assert!(context::source_text(&profile.writer.lock().unwrap(), &range.source).is_ok());
+    }
+    assert!(chat.recent_attempts(id, 4).unwrap().is_empty());
+}

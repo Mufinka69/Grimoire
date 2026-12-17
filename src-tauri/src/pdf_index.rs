@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const EXTRACTION_VERSION: u32 = 1;
+pub(crate) const EXTRACTION_VERSION: u32 = 1;
 const MAX_PAGES: u32 = 10_000;
 const MAX_BATCH_PAGES: usize = 8;
 const MAX_PAGE_BYTES: usize = 64 * 1024;
@@ -112,7 +112,7 @@ fn read_state(db: &Connection, document_id: &str) -> Result<Option<IndexState>, 
 pub(crate) fn status(db: &Connection, document_id: &str) -> Result<Option<IndexState>, Error> {
     validate_id(document_id)?;
     let document_exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1 AND trashed=0)",
         [document_id],
         |row| row.get(0),
     )?;
@@ -298,7 +298,7 @@ pub(crate) fn search(
              JOIN pdf_pages p ON p.rowid = pdf_page_search.rowid
              JOIN pdf_index i ON i.document_id = p.document_id
              JOIN documents d ON d.id = p.document_id
-             WHERE pdf_page_search MATCH ?1 AND i.extraction_version = ?2
+             WHERE d.trashed=0 AND pdf_page_search MATCH ?1 AND i.extraction_version = ?2
                AND (?3 IS NULL OR d.id = ?3)
              ORDER BY rank, d.title, d.id, p.page LIMIT ?4 OFFSET ?5",
         )?
