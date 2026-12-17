@@ -24,11 +24,14 @@ const adapter: LocalOcrAdapter = {
   },
 };
 
-async function setFile(kind: "fixture" | "jpeg" | "invalid") {
+async function setFile(kind: "fixture" | "webp" | "jpeg" | "invalid") {
   const files = new DataTransfer();
   if (kind === "fixture") {
     const bytes = Uint8Array.from(atob(exampleWithAuthorError.split(",")[1]), (value) => value.charCodeAt(0));
     files.items.add(new File([bytes], "pl-04.png", { type: "image/png" }));
+  } else if (kind === "webp") {
+    const bytes = Uint8Array.from(atob("UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoQAAwAAUAmJaACdLoB+AADsAD+82mX/mwIGaH0wf+mkeNI8aR8poAA"), c => c.charCodeAt(0));
+    files.items.add(new File([bytes], "webp.jpg", { type: "image/jpeg" }));
   } else if (kind === "jpeg") {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 64;

@@ -44,3 +44,7 @@ Na gałęzi `review/v10` (od commitu `0670dcf`) zoptymalizowano rzeczywisty prze
 - **v9.1 (`fd4937f`):** R05–R09, T38a (Gemini), T38b (Ollama), natywne IPC OCR.
 - **v8 / v8.1 (`e82b4f3`):** fundament P4 (T22–T25, T40), R01–R03, analiza wieloplatformowa P8–P10 (`O06`).
 - **v7 (odebrane na `master`):** edytor CodeMirror/KaTeX, historia, czytnik PDF.js, lokalny skład LaTeX Arch, eksport `.tex`, lokalny prototyp OCR.
+
+## v10.3 · L10.3a
+
+Wbudowane dekodery obsługiwały wyłącznie JPEG i PNG. Dodano wąski dekoder Rust `image-webp` 0.2.5 oraz pośrednio `byteorder-lite` i `quick-error`. Zwiększa kod binarny i powierzchnię dekodowania, działa offline po zbudowaniu, bez zewnętrznego procesu ani pełnego pakietu formatów. W obu warstwach sprawdzamy RIFF, ramkę i płótno, odrzucamy animacje oraz zachowujemy limity 8 MiB, 8192 px i 16 mln pikseli. Natywna ścieżka sprawdza bufor wynikowy do 64 MiB i koduje czysty PNG. Uprawnienia i formaty dostawców bez zmian.

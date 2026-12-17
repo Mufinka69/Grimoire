@@ -316,7 +316,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   useEffect(() => {
     invalidatePendingManifest();
-    if (!manifestParamsKey || !image || !isVerifiedLocalOllama || !nativePort?.prepareOllamaManifest || !selectedModel.modelVersion) {
+    if (!manifestParamsKey || !image || image.source.mediaType === "image/webp" || !isVerifiedLocalOllama || !nativePort?.prepareOllamaManifest || !selectedModel.modelVersion) {
       setManifestBusy(false);
       return;
     }
@@ -374,7 +374,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   // Request authoritative preflight estimate from Rust when nativePort is wired.
   useEffect(() => {
-    if (!nativePort || !image || !selectedModel.supportsVision) {
+    if (!nativePort || !image || image.source.mediaType === "image/webp" || !selectedModel.supportsVision) {
       setNativeEstimate(undefined);
       return;
     }
@@ -465,7 +465,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (!nativePort) {
       return prepareLocalTransform(base, rotation, crop, signal);
     }
-    // R13: Every PNG and JPEG unconditionally passes through native Rust decoding,
+    // R13: Every PNG, WebP and JPEG unconditionally passes through native Rust decoding,
     // EXIF normalization, metadata stripping, and clean PNG re-encoding before approval.
     const prepared = await nativePort.prepare({
       mediaType: base.originalSource.mediaType,
@@ -949,7 +949,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       }}><ArrowLeft size={16} aria-hidden="true" /> Powrót</button>
       <label className="ocr-file-choice" data-disabled={locked}>
         <ImagePlus size={16} aria-hidden="true" /> Importuj zdjęcie
-        <input type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" aria-label="Importuj zdjęcie" disabled={locked} onChange={selectFile} />
+        <input type="file" accept="image/png,image/jpeg,image/webp,.webp,.png,.jpg,.jpeg" aria-label="Importuj zdjęcie" disabled={locked} onChange={selectFile} />
       </label>
       <button type="button" disabled={locked} onClick={() => load(fixtureFile())}>Wczytaj próbkę</button>
       {nativePort?.discoverOllama && !ollamaStatus?.isolatedVerified && (

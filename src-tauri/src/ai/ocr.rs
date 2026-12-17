@@ -26,6 +26,7 @@ pub(super) const MAX_TRANSCRIPT_BYTES: usize = 256 * 1024;
 pub enum ImageMediaType {
     Png,
     Jpeg,
+    Webp,
 }
 
 impl ImageMediaType {
@@ -33,6 +34,7 @@ impl ImageMediaType {
         match self {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
         }
     }
 }
@@ -103,7 +105,7 @@ pub struct Image {
 }
 
 impl Image {
-    /// Decodes an untrusted PNG or JPEG with strict memory, dimension and scan
+    /// Decodes an untrusted PNG, WebP or JPEG with strict memory, dimension and scan
     /// limits, normalizes JPEG EXIF orientation before stripping metadata,
     /// rejects trailing data or malformed streams, and re-encodes only raw
     /// pixel data into a clean metadata-free PNG bound to its SHA-256.
@@ -128,6 +130,7 @@ impl Image {
             return Err(ImageError::ByteLimit);
         }
         let (mut decoded, exif_orientation) = match media_type {
+            ImageMediaType::Webp => decode_webp(raw_bytes)?,
             ImageMediaType::Png => {
                 let (w, h) = scan_png_chunks(raw_bytes, true)?;
                 (decode_png_checked(raw_bytes, w, h)?, 1u16)
@@ -177,6 +180,7 @@ impl Image {
         }
         check_dimensions(width, height)?;
         match media_type {
+            ImageMediaType::Webp => return Err(ImageError::InvalidMedia),
             ImageMediaType::Png => {
                 let (w, h) = scan_png_chunks(&bytes, false)?;
                 if w != width || h != height {
@@ -1224,4 +1228,95 @@ pub(super) fn fixture_transcript(image: &Image) -> Option<Transcript> {
         }),
         _ => None,
     }
+}
+
+// Validate the actual frame as well as the optional canvas before decoding.
+// In particular an oversized VP8 frame must not hide behind a small VP8X.
+fn decode_webp(bytes: &[u8]) -> Result<(DecodedPixels, u16), ImageError> {
+    let invalid = ImageError::InvalidMedia;
+    let le = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    if bytes.len() < 20
+        || &bytes[..4] != b"RIFF"
+        || &bytes[8..12] != b"WEBP"
+        || le(&bytes[4..]) as usize != bytes.len() - 8
+    {
+        return Err(invalid);
+    }
+    let mut remaining = &bytes[12..];
+    let mut frame = None;
+    for i in 0..4096 {
+        if remaining.is_empty() {
+            break;
+        }
+        let header = remaining.get(..8).ok_or(invalid)?;
+        let len = usize::try_from(le(&header[4..])).map_err(|_| invalid)?;
+        let body = remaining[8..].get(..len).ok_or(invalid)?;
+        remaining = remaining[8..].get(len + len % 2..).ok_or(invalid)?;
+        let size = match &header[..4] {
+            b"VP8X" if i == 0 && len == 10 && body[0] & 2 == 0 => continue,
+            b"ICCP" | b"EXIF" | b"XMP " | b"ALPH" if i > 0 => continue,
+            b"VP8 " if len >= 10 => (
+                u32::from(u16::from_le_bytes([body[6], body[7]]) & 0x3fff),
+                u32::from(u16::from_le_bytes([body[8], body[9]]) & 0x3fff),
+            ),
+            b"VP8L" if len >= 5 => {
+                let bits = le(&body[1..]);
+                ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+            }
+            _ => return Err(invalid),
+        };
+        check_dimensions(size.0, size.1)?;
+        if frame.replace(size).is_some() || (i == 0 && !remaining.is_empty()) {
+            return Err(invalid);
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(invalid);
+    }
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| invalid)?;
+    decoder.set_memory_limit(MAX_DECODED_BYTES);
+    let (width, height) = decoder.dimensions();
+    if decoder.is_animated() || frame != Some((width, height)) {
+        return Err(invalid);
+    }
+    let orientation = decoder
+        .exif_metadata()
+        .map_err(|_| invalid)?
+        .and_then(|b| parse_tiff_orientation(b.strip_prefix(b"Exif\0\0").unwrap_or(&b)))
+        .unwrap_or(1);
+    let size = decoder
+        .output_buffer_size()
+        .filter(|n| *n <= MAX_DECODED_BYTES)
+        .ok_or(ImageError::DimensionLimit)?;
+    let mut pixels = vec![0; size];
+    decoder.read_image(&mut pixels).map_err(|_| invalid)?;
+    let color = if decoder.has_alpha() {
+        png::ColorType::Rgba
+    } else {
+        png::ColorType::Rgb
+    };
+    let decoded = DecodedPixels {
+        width,
+        height,
+        color,
+        bit_depth: png::BitDepth::Eight,
+        pixels,
+    };
+    Ok((apply_exif_orientation(decoded, orientation), orientation))
+}
+
+#[test]
+fn webp_only_enters_as_bounded_still_and_leaves_as_clean_png() {
+    use base64::Engine;
+    let mut bytes = base64::engine::general_purpose::STANDARD.decode("UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoQAAwAAUAmJaACdLoB+AADsAD+82mX/mwIGaH0wf+mkeNI8aR8poAA").unwrap();
+    let prepare = |b: &[u8]| Image::prepare_from_untrusted(ImageMediaType::Webp, b);
+    let image = prepare(&bytes).unwrap();
+    assert_eq!(image.media_type(), ImageMediaType::Png);
+    assert_eq!(image.dimensions(), (16, 12));
+    assert!(prepare(&bytes[..bytes.len() - 1]).is_err());
+    bytes.push(0);
+    assert!(prepare(&bytes).is_err());
+    bytes.pop();
+    bytes[26..28].copy_from_slice(&9000u16.to_le_bytes());
+    assert!(matches!(prepare(&bytes), Err(ImageError::DimensionLimit)));
 }

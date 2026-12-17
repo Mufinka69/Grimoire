@@ -208,7 +208,7 @@ impl From<ImageError> for OcrCommandError {
         let (code, message) = match error {
             ImageError::InvalidMedia => (
                 "invalidMedia",
-                "Obraz PNG lub JPEG jest uszkodzony, niekompletny albo zawiera niedozwolone dane.",
+                "Obraz PNG, WebP lub JPEG jest uszkodzony, niekompletny albo zawiera niedozwolone dane.",
             ),
             ImageError::ByteLimit => (
                 "byteLimit",
@@ -394,6 +394,7 @@ pub(crate) fn prepare_image_dto(
     let media_type = match input.media_type.as_str() {
         "image/png" => ImageMediaType::Png,
         "image/jpeg" => ImageMediaType::Jpeg,
+        "image/webp" => ImageMediaType::Webp,
         _ => return Err(ImageError::InvalidMedia.into()),
     };
     let rotation = match input.rotation {

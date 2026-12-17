@@ -83,6 +83,8 @@ try {
   await waitFor(`${source}.length > 0`);
   assert.match(await evaluate(source), /\\frac\{1\}\{\\frac\{1\}\{2\}\}=3/);
 
+  await evaluate("ocrScenario.setFile('webp')");
+  await waitFor("document.querySelector('figcaption')?.textContent.includes('webp.jpg')");
   await evaluate("ocrScenario.setFile('jpeg')");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('własne.jpg')");
   await click("Pokaż transkrypcję testową");
@@ -237,7 +239,7 @@ try {
   await waitFor("Boolean(document.querySelector('.ocr-compare-grid'))");
 
   assert.equal(await evaluate("ocrScenario.fetchAttempts()"), 0);
-  console.log("PASS OCR T30/T38 local: PNG/JPEG, provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, 4-provider catalog (OpenAI/Anthropic/Gemini/Ollama), R07 cost estimate, text-only rejection & approval gate. Runtime fetch attempts: 0.");
+  console.log("PASS OCR T30/T38 local: PNG/JPEG/WebP (.jpg), provenance, uncertainty, invalid import, cancellation, author error, manual text, export port, rotation/reset, 4-provider catalog (OpenAI/Anthropic/Gemini/Ollama), R07 cost estimate, text-only rejection & approval gate. Runtime fetch attempts: 0.");
 } finally {
   await send("browsingContext.close", { context });
   await send("session.end");

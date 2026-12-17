@@ -66,7 +66,7 @@ export async function renderPreparedBase64Preview(
 }
 
 function invalidImage(): never {
-  throw new Error("Nie można otworzyć obrazu. Wybierz zwykły plik PNG lub JPEG.");
+  throw new Error("Nie można otworzyć obrazu. Wybierz zwykły plik PNG, WebP lub JPEG.");
 }
 
 function checkDimensions(width: number, height: number) {
@@ -178,8 +178,55 @@ function jpegHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
   return invalidImage();
 }
 
+function webpHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (i: number) => String.fromCharCode(...bytes.subarray(i, i + 4));
+  if (bytes.length < 20 || tag(8) !== "WEBP" || view.getUint32(4, true) !== bytes.length - 8) return invalidImage();
+  let width = 0, height = 0, exifOrientation = 1;
+  let frame = false;
+  let offset = 12;
+  for (let i = 0; i < 4096 && offset + 8 <= bytes.length; i++) {
+    const kind = tag(offset);
+    const length = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    offset = start + length + (length % 2);
+    if (offset > bytes.length) return invalidImage();
+    if (kind === "VP8X" && i === 0 && length === 10 && !(bytes[start] & 2)) {
+      width = 1 + (view.getUint32(start + 4, true) & 0xffffff);
+      height = 1 + (view.getUint32(start + 6, true) >>> 8);
+      checkDimensions(width, height);
+      continue;
+    }
+    if (i && ["EXIF", "XMP ", "ICCP", "ALPH"].includes(kind)) {
+      if (kind === "EXIF") {
+        const skip = tag(start) === "Exif" ? 6 : 0;
+        exifOrientation = parseTiffOrientation(bytes, start + skip, length - skip) ?? 1;
+      }
+      continue;
+    }
+    if (frame || (!i && offset !== bytes.length)) return invalidImage();
+    let w, h;
+    if (kind === "VP8 " && length >= 10) {
+      w = view.getUint16(start + 6, true) & 0x3fff;
+      h = view.getUint16(start + 8, true) & 0x3fff;
+    } else if (kind === "VP8L" && length >= 5 && bytes[start] === 47) {
+      const bits = view.getUint32(start + 1, true);
+      w = 1 + (bits & 0x3fff);
+      h = 1 + ((bits >>> 14) & 0x3fff);
+    } else return invalidImage();
+    checkDimensions(w, h);
+    if (width && (width !== w || height !== h)) return invalidImage();
+    width = w;
+    height = h;
+    frame = true;
+  }
+  if (!frame || offset !== bytes.length) return invalidImage();
+  return { mediaType: "image/webp", width, height, parts: [bytes], exifOrientation, hadAncillaryChunks: true };
+}
+
 export function readImageHeader(bytes: Uint8Array<ArrayBuffer>): ImageHeader {
   if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("Plik zdjęcia przekracza limit 8 MiB.");
+  if (String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") return webpHeader(bytes);
   if (PNG_SIGNATURE.every((byte, index) => byte === bytes[index])) return pngHeader(bytes);
   if (bytes[0] === 255 && bytes[1] === 216) return jpegHeader(bytes);
   return invalidImage();

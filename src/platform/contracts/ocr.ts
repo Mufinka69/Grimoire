@@ -32,7 +32,7 @@ export interface OcrPixelRect {
 
 export interface OcrImageSource {
   readonly sha256: string;
-  readonly mediaType: "image/png" | "image/jpeg";
+  readonly mediaType: "image/png" | "image/jpeg" | "image/webp";
   readonly width: number;
   readonly height: number;
   readonly byteLength: number;
@@ -160,7 +160,7 @@ export interface NativeOcrPreparePort {
   ollamaStatus?(): Promise<OllamaBridgeStatus>;
   discoverOllama?(): Promise<OcrModelOption[]>;
   prepare(input: {
-    mediaType: "image/png" | "image/jpeg";
+    mediaType: "image/png" | "image/jpeg" | "image/webp";
     dataBase64: string;
     rotation: OcrRotation;
     crop?: OcrPixelRect;

@@ -70,3 +70,7 @@
 - **v10 (`0670dcf`):** pierwsze lokalne OCR `qwen3-vl:8b` (`pl-01`–`pl-04`), bazowe `run-ollama-isolated.sh` — warunkowo zaakceptowane do prac optymalizacyjnych v10.1.
 - **v9.2 (`d39c3d8`):** R10–R13, natywna sonda Tauri WebKitGTK (`PASS P1`).
 - **v7 (odebrany na `master`):** [docs/V7_REPORT.md](../docs/V7_REPORT.md#wznowienie-v7--12-grudnia-2026-r).
+
+## v10.3 · L10.3a
+
+Rust `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib webp` przeszedł dla syntetycznego WebP, obcięcia, nadmiarowych bajtów i zbyt dużej ramki. `pnpm exec tsc` i Firefox BiDi `tests/ocr/check.mjs` przeszły z PNG, JPEG i WebP nazwanym webp.jpg z MIME image/jpeg. Zero prób fetch w scenariuszu.
