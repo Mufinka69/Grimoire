@@ -49,6 +49,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   const [active, setActive] = useState<LibraryItem>();
   const [folders, setFolders] = useState<readonly Folder[]>([]);
   const [createRequest, setCreateRequest] = useState(0);
+  const [searchRequest, setSearchRequest] = useState(0);
   const [renameActiveRequest, setRenameActiveRequest] = useState(0);
   const [searchRevision, setSearchRevision] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -133,7 +134,7 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
   function closeOcr() {
     if (ocrDialog.current?.open) ocrDialog.current.close();
     setOcrOpen(false);
-    requestAnimationFrame(() => ocrButton.current?.focus());
+    ocrButton.current?.focus();
   }
 
   function requestCloseOcr() {
@@ -301,12 +302,13 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
       if (event.repeat) return;
       if (key === "b") showOrHide("library");
       else {
-        if (!libraryVisible) showOrHide("library");
-        requestAnimationFrame(() => {
-          const field = libraryPanel.current?.querySelector("input[type=search]") as HTMLInputElement | null;
-          field?.focus();
-          field?.select();
-        });
+        dismissOtherMenus("library-search");
+        setFileMenuOpen(false);
+        if (!libraryVisible) {
+          if (compact) setDrawer("library");
+          else setWidePanels((previous) => ({ ...previous, library: true }));
+        }
+        setSearchRequest((previous) => previous + 1);
       }
     }
     window.addEventListener("keydown", shortcuts);
@@ -561,12 +563,9 @@ export default function App({ library, nativeAvailable, desktopLifecycle, pdf, t
           aria-labelledby="library-title"
           hidden={!libraryVisible}
         >
-          <header className="panel-heading">
-            <h2 id="library-title" ref={libraryTitle} tabIndex={-1}>Biblioteka</h2>
-          </header>
           <div className="panel-content">
-            <LibraryList library={library} selectedId={active?.id} refresh={refresh} searchRevision={searchRevision}
-              createRequest={createRequest} renameActiveRequest={renameActiveRequest} locked={busy} onFolders={setFolders} onLibraryError={setLibraryError}
+            <LibraryList library={library} titleRef={libraryTitle} selectedId={active?.id} refresh={refresh} searchRevision={searchRevision}
+              createRequest={createRequest} searchRequest={searchRequest} renameActiveRequest={renameActiveRequest} locked={busy} onFolders={setFolders} onLibraryError={setLibraryError}
               {...libraryActions} onImportPdf={pdf ? importAction : undefined}
               onCancelImport={pdfImportId ? cancelImportAction : undefined} />
           </div>

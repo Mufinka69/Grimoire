@@ -52,7 +52,7 @@ def run(binary, fixtures, images, profile):
     try:
         create("Algebra liniowa")
         create("Podręczniki")
-        choose_file("Importuj PDF", fixtures / "Geometria.pdf")
+        choose_file("Importuj dokument", fixtures / "Geometria.pdf")
         control("Geometria", "heading")
         control("Numer strony")
         click("Wszystkie pliki", "button")
@@ -96,7 +96,14 @@ def run(binary, fixtures, images, profile):
         sp.run(["xdotool", "mousemove", "900", "115", "click", "1"], check=True)
         assert find("W górę", "button") is None, "ArrowUp button must be removed"
         assert find("Tytuł i folder", "button") is None, "Tytuł i folder form must be removed"
-        # Verify breadcrumbs navigation & top-left sidebar toggle invariance in native WebKitGTK.
+        # Verify compact header (search hidden by default, single row icons), breadcrumbs, and top-left toggle.
+        assert find("Szukaj w bibliotece", "entry") is None, "Search box must be hidden by default in v10.3.2"
+        search_btn = control("Szukaj — Ctrl+P", "button")
+        note_btn = control("Nowa notatka", "button")
+        folder_btn = control("Nowy folder", "button")
+        import_btn = control("Importuj dokument", "button")
+        assert abs(search_btn.get_extents(Atspi.CoordType.SCREEN).y - import_btn.get_extents(Atspi.CoordType.SCREEN).y) <= 4
+        assert note_btn.get_extents(Atspi.CoordType.SCREEN).width == folder_btn.get_extents(Atspi.CoordType.SCREEN).width
         control("Przejdź do: Biblioteka", "button")
         control("Przejdź do folderu Analiza matematyczna", "button")
         control("Przejdź do folderu Szeregi", "button")
@@ -104,6 +111,14 @@ def run(binary, fixtures, images, profile):
         open_box = toggle.get_extents(Atspi.CoordType.SCREEN)
         assert open_box.x < 60 and open_box.y < 80, f"Sidebar toggle not in top-left corner: {open_box}"
         screenshot(images / "biblioteka.png")
+        # Open collapsible search via icon, verify search works, capture screenshot, close with Escape.
+        search_btn.do_action(0)
+        focus("Szukaj w bibliotece")
+        paste("Szereg")
+        pause(.35)
+        screenshot(images / "biblioteka-szukaj.png")
+        key("Escape")
+        until(lambda: find("Szukaj w bibliotece", "entry") is None, "Search did not close on Escape")
         # Navigate via breadcrumb click to Analiza matematyczna, then back to Szeregi.
         click("Przejdź do folderu Analiza matematyczna", "button")
         until(lambda: find("Przejdź do folderu Szeregi", "button") is None, "Breadcrumb did not navigate up")

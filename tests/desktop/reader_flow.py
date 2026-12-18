@@ -113,7 +113,7 @@ def run(binary, fixtures, images, profile):
     def launch():
         process = sp.Popen([binary], env=environment)
         try:
-            control("Importuj PDF", "button")
+            control("Importuj dokument", "button")
             sp.run(["xdotool", "windowfocus", until(visible_window, "Missing X11 window")], check=True)
         except Exception:
             process.terminate()
@@ -131,7 +131,7 @@ def run(binary, fixtures, images, profile):
         click("Utwórz", "button")
         assert find("W górę", "button") is None, "ArrowUp button should be removed in v10.3.1"
         click("Wszystkie pliki", "button")
-        choose_file("Importuj PDF", fixtures / f"{first}.pdf")
+        choose_file("Importuj dokument", fixtures / f"{first}.pdf")
         control(first, "heading")
         control("Numer strony")
         pause(.7)
@@ -157,7 +157,7 @@ def run(binary, fixtures, images, profile):
         until(lambda: row("SELECT f.name FROM documents d JOIN folders f ON d.folder_id=f.id WHERE d.title=?", first) == (folder,),
               "Book not moved into folder")
         go_to(7)
-        choose_file("Importuj PDF", fixtures / f"{second}.pdf")
+        choose_file("Importuj dokument", fixtures / f"{second}.pdf")
         control(second, "heading")
         go_to(499)
         until(lambda: position(first) == (7, 125, 90) and position(second) == (499, 100, 0), "Position not independent per book")
@@ -214,7 +214,7 @@ def run(binary, fixtures, images, profile):
         until(lambda: control_text("Numer strony") == "1", "Search hit did not open its page")
         screenshot(images / "v7-index.png")
         click("Wszystkie pliki", "button")
-        choose_file("Importuj PDF", fixtures / f"{scan}.pdf")
+        choose_file("Importuj dokument", fixtures / f"{scan}.pdf")
         control(scan, "heading")
         click("Szukaj", "button")
         click("Indeksuj tekst", "button")

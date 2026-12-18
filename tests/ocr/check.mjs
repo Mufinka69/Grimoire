@@ -67,9 +67,34 @@ try {
   assert.match(await evaluate(source), /a_\{2\}\+1&=3/);
   assert.match(await evaluate("document.querySelector('.ocr-uncertainty').textContent"), /Nieczytelny znak na marginesie/);
 
+  // v10.3.2 regression: untouched unexported OCR result is protected against accidental replacement
+  // when importing a new photo, loading sample, failing import, or re-running OCR!
+  await evaluate(`(() => {
+    window.__v1032Confirms = [];
+    window.__v1032Allow = false;
+    window.confirm = (msg) => { window.__v1032Confirms.push(msg); return window.__v1032Allow; };
+  })()`);
+  // 1) Importing another photo and cancelling confirm must preserve previous photo & untouched OCR result.
+  await evaluate("ocrScenario.setFile('fixture')");
+  await waitFor("window.__v1032Confirms.length === 1");
+  assert.match(await evaluate("window.__v1032Confirms[0]"), /niezapisany wynik/i);
+  assert.match(await evaluate("document.querySelector('figcaption').textContent"), /pl-03\.png/);
+  assert.match(await evaluate(source), /a_\{2\}\+1&=3/);
+  // 2) Clicking "Wczytaj próbkę" and cancelling confirm must also preserve previous state.
+  await click("Wczytaj próbkę");
+  assert.equal(await evaluate("window.__v1032Confirms.length"), 2);
+  assert.match(await evaluate(source), /a_\{2\}\+1&=3/);
+  // 3) Re-running OCR while untouched unexported result exists must NOT silently overwrite editor (shows pending banner).
+  await click("Pokaż transkrypcję testową");
+  await waitFor("Boolean(document.querySelector('.ocr-pending-run-banner'))");
+  assert.match(await evaluate(source), /a_\{2\}\+1&=3/);
+  // 4) Even after confirming replacement, an invalid image import must keep existing photo & transcription intact.
+  await evaluate("window.__v1032Allow = true");
   await evaluate("ocrScenario.setFile('invalid')");
   await waitFor("Boolean(document.querySelector('[role=alert]'))");
+  assert.match(await evaluate("document.querySelector('figcaption').textContent"), /pl-03\.png/);
   assert.match(await evaluate(source), /a_\{2\}\+1&=3/);
+  // 5) Confirmed valid photo import replaces photo cleanly.
   await evaluate("ocrScenario.setFile('fixture')");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('pl-04.png')");
   await evaluate("ocrScenario.pauseNext()");
@@ -83,10 +108,15 @@ try {
   await waitFor(`${source}.length > 0`);
   assert.match(await evaluate(source), /\\frac\{1\}\{\\frac\{1\}\{2\}\}=3/);
 
+  const confirmsBeforeWebp = await evaluate("window.__v1032Confirms.length");
   await evaluate("ocrScenario.setFile('webp')");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('webp.jpg')");
+  assert.equal(await evaluate("window.__v1032Confirms.length"), confirmsBeforeWebp + 1);
+  // No transcription exists for webp.jpg (source is empty) -> importing jpeg requires NO confirmation prompt.
+  const confirmsBeforeJpeg = await evaluate("window.__v1032Confirms.length");
   await evaluate("ocrScenario.setFile('jpeg')");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('własne.jpg')");
+  assert.equal(await evaluate("window.__v1032Confirms.length"), confirmsBeforeJpeg);
   await click("Pokaż transkrypcję testową");
   await waitFor("document.querySelector('[role=status]')?.textContent.includes('ręczna transkrypcja')");
   assert.equal(await evaluate(source), "");
@@ -205,9 +235,11 @@ try {
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('zablokowana w trybie testowym')");
 
   // v10.2 Section 10 UI: strategy selector, uncertain fragment marking, history preservation & non-destructive manual edit guard.
-  // First load pl-03 (current source equals exported `edited`, so dirty === false).
+  // First load pl-03 (current source equals exported `edited`, so hasUnsavedWork === false -> zero confirm prompt!).
+  const confirmsBeforeExportedLoad = await evaluate("window.__v1032Confirms.length");
   await click("Wczytaj próbkę");
   await waitFor("document.querySelector('canvas')?.width === 960");
+  assert.equal(await evaluate("window.__v1032Confirms.length"), confirmsBeforeExportedLoad);
   await evaluate(`(() => {
     const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
     sel.value = 'deterministic::local-test-fixture::scripted-reference-v1';

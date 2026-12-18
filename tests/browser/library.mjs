@@ -16,7 +16,7 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
     await evaluate(selector + '.click()');
   }
   async function create(type, name) {
-    await click(type === "folder" ? '[aria-label="Nowy folder"]' : '.library-actions .primary-button');
+    await click(type === "folder" ? '[aria-label="Nowy folder"]' : '[aria-label="Nowa notatka"]');
     await waitFor('document.activeElement.matches("dialog input")');
     await keys(...name, Enter);
     await gone("dialog");
@@ -38,6 +38,42 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   }
   await openPage("/", 1280, 800);
   await visible(item("Granice ciągów"));
+  // v10.3.2: compact single-row library header, hidden search by default, consistent icons & tooltips, works at narrow width.
+  assert.equal(await evaluate('Boolean(document.querySelector(".library-search"))'), false);
+  assert.equal(await evaluate('Boolean(document.querySelector(".library-actions .primary-button"))'), false);
+  const headerMetrics = JSON.parse(await evaluate(`(() => {
+    const header = document.querySelector(".library-header");
+    const h2 = header.querySelector("h2").getBoundingClientRect();
+    const btns = [...header.querySelectorAll(".library-icon-btn")];
+    return JSON.stringify({
+      labels: btns.map(b => b.getAttribute("aria-label")),
+      tooltips: btns.map(b => b.dataset.tooltip),
+      rects: btns.map(b => { const r = b.getBoundingClientRect(); return { y: r.y, w: r.width, h: r.height }; }),
+      h2Y: h2.y,
+      overflow: header.scrollWidth > header.clientWidth + 1,
+    });
+  })()`));
+  assert.deepEqual(headerMetrics.labels, ["Szukaj — Ctrl+P", "Nowa notatka", "Nowy folder"]);
+  assert.deepEqual(headerMetrics.tooltips, ["Szukaj — Ctrl+P", "Nowa notatka", "Nowy folder"]);
+  assert.equal(headerMetrics.overflow, false);
+  for (const r of headerMetrics.rects) {
+    assert.equal(r.w, r.h);
+    assert.ok(Math.abs(r.y - headerMetrics.h2Y) < 12, "Icon buttons must align in single row with title");
+  }
+  // Open search via magnifying glass icon, verify Escape closes higher menu first (Plik), then closes search.
+  await click('[aria-label="Szukaj — Ctrl+P"]');
+  await visible(".library-search input[type=search]");
+  await waitFor('document.activeElement.matches(".library-search input[type=search]")');
+  await click(".file-menu-trigger");
+  await visible(".file-menu-content");
+  await keys(Escape);
+  await gone(".file-menu-content");
+  assert.equal(await evaluate('Boolean(document.querySelector(".library-search"))'), true);
+  await focus(".library-search input[type=search]");
+  await keys(Escape);
+  await gone(".library-search");
+  await waitFor('document.activeElement.matches(\'[aria-label="Szukaj — Ctrl+P"]\')');
+
   if (!await evaluate('Boolean(document.querySelector("details[aria-label=Ulubione]"))')) {
     await click(".library-footer button");
     await click(".section-switch input");
@@ -136,6 +172,14 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await click(item("Algebra"));
   assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
   await evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].find(b => b.textContent.trim() === "Biblioteka").click()');
+  assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
+  // Open search via icon, type query, then press Escape -> restores scrollTop cleanly.
+  await click('[aria-label="Szukaj — Ctrl+P"]');
+  await waitFor('document.activeElement.matches(".library-search input[type=search]")');
+  await keys(..."wektor");
+  await visible(item("Norma"));
+  await keys(Escape);
+  await gone(".library-search");
   assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
   await resize(1280, 800);
 
@@ -292,7 +336,16 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await button("Zamknij");
   await visible('details[aria-label=Ulubione]');
   await focus(".separator-left");
-  await keys("\uE011","\uE014");
+  await keys("\uE011");
+  // Verify compact header has no overflow even at minimum library width (176px).
+  assert.equal(await evaluate('document.querySelector(".separator-left")?.getAttribute("aria-valuenow")'), "176");
+  assert.equal(await evaluate(`(() => {
+    const h = document.querySelector(".library-header");
+    const panel = document.querySelector("#library-panel").getBoundingClientRect();
+    const btns = [...h.querySelectorAll(".library-icon-btn")].map(b => b.getBoundingClientRect());
+    return h.scrollWidth <= h.clientWidth + 1 && btns.every(r => r.right <= panel.right + 1 && r.height === r.width);
+  })()`), true);
+  await keys("\uE014");
   assert.equal(await evaluate('JSON.parse(localStorage.getItem("mathnotes.library.expanded")).length >= 2'),true);
   await openPage("/", 1280, 800);
   await waitFor('document.querySelector(".separator-left")?.getAttribute("aria-valuenow") === "192"');
@@ -311,7 +364,7 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await visible(".cm-content");
   await evaluate('scenario.failBeforeCommit = true; scenario.edit("niezapisany szkic")');
   await click('[aria-controls="library-panel"]');
-  await click(".library-actions .primary-button");
+  await click('[aria-label="Nowa notatka"]');
   await keys(..."Test", Enter);
   await visible("dialog [role=alert]");
   assert.equal(await evaluate('document.querySelector("dialog input").getBoundingClientRect().width > 0'), true);

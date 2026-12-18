@@ -1,5 +1,5 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Clock3, FilePlus2, FolderPlus, Import, Search, Settings, Star, Trash2 } from "lucide-react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Clock3, FilePlus2, FolderPlus, Import, Search, Settings, Star, Trash2, X } from "lucide-react";
 import type { Folder, LibraryItem, LibraryPort, Note, TrashEntry } from "../../platform/contracts/library";
 import { pages, parent, treeIndex, type Entry } from "./tree";
 import { useIds } from "./preferences";
@@ -48,10 +48,12 @@ function libraryFailure(error: unknown): LibraryState {
 
 interface LibraryListProps {
   library: LibraryPort;
+  titleRef?: RefObject<HTMLHeadingElement | null>;
   selectedId: string | undefined;
   refresh: number;
   searchRevision: number;
   createRequest: number;
+  searchRequest?: number;
   renameActiveRequest?: number;
   locked: boolean;
   onSelect(item: LibraryItem): void;
@@ -70,7 +72,7 @@ const titles = {
   move: "Przenieś do folderu", settings: "Ustawienia biblioteki", trash: "Kosz",
 };
 
-export const LibraryList = memo(function LibraryList({ library, selectedId, refresh, searchRevision, createRequest, renameActiveRequest, locked, onSelect, onCreate, onFolders,
+export const LibraryList = memo(function LibraryList({ library, titleRef, selectedId, refresh, searchRevision, createRequest, searchRequest, renameActiveRequest, locked, onSelect, onCreate, onFolders,
   onLibraryError, onImportPdf, onCancelImport, onChangeDocument, onTrashActive }: LibraryListProps) {
   const [state, setState] = useState<LibraryState>({ status: "loading" });
   const [attempt, retry] = useState(0);
@@ -78,6 +80,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   const [trailExpanded, setTrailExpanded] = useState(false);
   const [folders, setFolders] = useState<readonly Folder[]>([]);
   const [folderIssue, setFolderIssue] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<readonly LibraryItem[]>([]);
   const [issue, setIssue] = useState("");
@@ -93,6 +96,11 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   const [hidden, setHidden] = useIds("hidden");
   const content = useRef<HTMLDivElement>(null);
   const breadcrumbsRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchToggleRef = useRef<HTMLButtonElement>(null);
+  const savedScrollTop = useRef<number | null>(null);
+  const restoreScrollPending = useRef(false);
   const busy = working || locked;
   const search = query.trim();
   const index = useMemo(() => treeIndex(folders, state.status === "ready" ? state.items : []), [folders, state]);
@@ -109,6 +117,14 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     if (nav) nav.scrollLeft = nav.scrollWidth;
   }, [folder, trailExpanded, trail.length]);
 
+  useLayoutEffect(() => {
+    if (!searchOpen && restoreScrollPending.current && scrollRef.current && savedScrollTop.current !== null) {
+      scrollRef.current.scrollTop = savedScrollTop.current;
+      restoreScrollPending.current = false;
+      savedScrollTop.current = null;
+    }
+  }, [searchOpen, search]);
+
   useEffect(() => {
     if (selectedId) setRecent(ids => [selectedId, ...ids.filter(id => id !== selectedId)].slice(0, 8));
   }, [selectedId, setRecent]);
@@ -116,6 +132,16 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   useEffect(() => {
     if (createRequest) show("note");
   }, [createRequest]);
+
+  useEffect(() => {
+    if (!searchRequest || state.status !== "ready") return;
+    if (!searchOpen && scrollRef.current) savedScrollTop.current = scrollRef.current.scrollTop;
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, [searchRequest, state.status]);
 
   useEffect(() => {
     if (!renameActiveRequest || !selectedId) return;
@@ -164,8 +190,35 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     return () => { clearTimeout(timer); current = false; };
   }, [library, search, refresh, attempt, searchRevision]);
 
+  function openSearch() {
+    if (state.status !== "ready") return;
+    if (!searchOpen && scrollRef.current) savedScrollTop.current = scrollRef.current.scrollTop;
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }
+
+  function closeSearch(restoreFocus = false) {
+    setIssue("");
+    setQuery("");
+    setHits([]);
+    if (savedScrollTop.current !== null) restoreScrollPending.current = true;
+    setSearchOpen(false);
+    if (restoreFocus) requestAnimationFrame(() => searchToggleRef.current?.focus());
+  }
+
+  function toggleSearch() {
+    if (searchOpen) closeSearch(true);
+    else openSearch();
+  }
+
   function filter(text: string) {
     setIssue("");
+    if (!search && text.trim() && savedScrollTop.current === null && scrollRef.current) {
+      savedScrollTop.current = scrollRef.current.scrollTop;
+    }
     if (search !== text.trim()) setHits([]);
     setQuery(text);
   }
@@ -207,7 +260,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     if (busy) return;
     setFolder(id);
     if (id && revealFromSearch) ensureExpanded(index.ancestors(id));
-    if (search) filter("");
+    if (search) closeSearch(false);
   }
 
   function toggleExpand(id: string) {
@@ -221,7 +274,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
     setFolder(folderId);
     if (folderId) ensureExpanded(index.ancestors(folderId));
     onSelect(entry);
-    if (search) filter("");
+    if (search) closeSearch(false);
   }
 
   function activateShortcut(entry: Entry) {
@@ -322,30 +375,122 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
   const hiddenTrail = collapseMiddle ? trail.slice(0, -2) : [];
   const fullTrailLabel = trail.length ? `Biblioteka / ${trail.map(item => item.title).join(" / ")}` : "Biblioteka";
 
-  return <div ref={content} role="group" aria-label="Pozycje biblioteki" tabIndex={-1} className="library-content">
+  return <div
+    ref={content}
+    role="group"
+    aria-label="Pozycje biblioteki"
+    tabIndex={-1}
+    className="library-content"
+    onKeyDown={event => {
+      if (event.key === "Escape" && searchOpen && !event.defaultPrevented && !menu && !form
+          && !document.querySelector("dialog[open], .file-menu-content")) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSearch(true);
+      }
+    }}
+  >
+    <header className="library-header">
+      <h2 id="library-title" ref={titleRef} tabIndex={-1}>Biblioteka</h2>
+      {state.status === "ready" && (
+        <div className="library-header-actions" role="toolbar" aria-label="Akcje biblioteki">
+          <button
+            ref={searchToggleRef}
+            type="button"
+            className="library-icon-btn"
+            aria-label="Szukaj — Ctrl+P"
+            aria-keyshortcuts="Control+p"
+            aria-expanded={searchOpen}
+            aria-controls="library-search-box"
+            data-tooltip="Szukaj — Ctrl+P"
+            onClick={toggleSearch}
+          >
+            <Search size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="library-icon-btn"
+            disabled={busy}
+            aria-label="Nowa notatka"
+            data-tooltip="Nowa notatka"
+            onClick={() => show("note")}
+          >
+            <FilePlus2 size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="library-icon-btn"
+            disabled={busy}
+            aria-label="Nowy folder"
+            data-tooltip="Nowy folder"
+            onClick={() => show("folder")}
+          >
+            <FolderPlus size={15} aria-hidden="true" />
+          </button>
+          {onImportPdf && !onCancelImport && (
+            <button
+              type="button"
+              className="library-icon-btn"
+              disabled={busy}
+              aria-label="Importuj dokument"
+              data-tooltip="Importuj dokument"
+              onClick={() => onImportPdf(folder)}
+            >
+              <Import size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+    </header>
     {state.status === "loading" && <p role="status">Wczytywanie biblioteki…</p>}
     {state.status === "failed" && <>
       <p role="alert">{state.message}</p>
       {state.canRetry && <button type="button" onClick={reload}>Spróbuj ponownie</button>}
     </>}
     {state.status === "ready" && <>
-      <div className="library-actions">
-        <button type="button" className="primary-button" disabled={busy} onClick={() => show("note")}><FilePlus2 size={16}/> Nowa notatka</button>
-        <button type="button" disabled={busy} title="Nowy folder" aria-label="Nowy folder" onClick={() => show("folder")}><FolderPlus size={17}/></button>
-        {onImportPdf && !onCancelImport && <button type="button" disabled={busy} title="Importuj PDF" aria-label="Importuj PDF"
-          onClick={() => onImportPdf(folder)}><Import size={16}/></button>}
-        {onCancelImport && <button type="button" onClick={onCancelImport}>Anuluj import PDF</button>}
-      </div>
-      <label className="library-search">
-        <Search size={15} />
-        <input type="search" aria-label="Szukaj w bibliotece" aria-keyshortcuts="Control+p" placeholder="Szukaj" maxLength={240}
-          value={query} onChange={event => filter(event.target.value)} onKeyDown={event => {
-            if (event.key === "Escape" && query) { event.preventDefault(); filter(""); }
-            if (event.key === "Enter" && rows[0] && search && !event.nativeEvent.isComposing) activateShortcut(rows[0].entry);
-            if (event.key === "ArrowDown") { event.preventDefault(); content.current?.querySelector<HTMLButtonElement>('[role="treeitem"]')?.focus(); }
-          }} />
-        <kbd>Ctrl P</kbd>
-      </label>
+      {onCancelImport && (
+        <div className="library-import-cancel">
+          <button type="button" onClick={onCancelImport}>Anuluj import PDF</button>
+        </div>
+      )}
+      {searchOpen && (
+        <div id="library-search-box" className="library-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            aria-label="Szukaj w bibliotece"
+            aria-keyshortcuts="Control+p"
+            placeholder="Szukaj w bibliotece…"
+            maxLength={240}
+            value={query}
+            onChange={event => filter(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Escape") {
+                if (menu || form || document.querySelector("dialog[open], .file-menu-content")) return;
+                event.preventDefault();
+                event.stopPropagation();
+                closeSearch(true);
+                return;
+              }
+              if (event.key === "Enter" && rows[0] && search && !event.nativeEvent.isComposing) activateShortcut(rows[0].entry);
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                content.current?.querySelector<HTMLButtonElement>('[role="treeitem"]')?.focus();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="library-search-close"
+            aria-label="Zamknij wyszukiwarkę"
+            title="Zamknij (Esc)"
+            onClick={() => closeSearch(true)}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <nav ref={breadcrumbsRef} className="library-breadcrumbs" aria-label="Ścieżka folderu" title={fullTrailLabel}>
         <button
           type="button"
@@ -390,7 +535,7 @@ export const LibraryList = memo(function LibraryList({ library, selectedId, refr
           </Fragment>;
         })}
       </nav>
-      <div className="library-scroll" onScroll={() => { if (menu) closeMenu(false); }}>
+      <div ref={scrollRef} className="library-scroll" onScroll={() => { if (menu) closeMenu(false); }}>
         {folderIssue && <><p role="alert">{folderIssue}</p><button type="button" onClick={reload}>Ponów wczytywanie folderów</button></>}
         {issue && !form && <p role="alert">{issue}</p>}
         <LibraryTree rows={rows} current={folder} active={selectedId} search={!!search} busy={busy} expanded={expanded}

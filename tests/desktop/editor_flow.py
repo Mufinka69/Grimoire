@@ -219,6 +219,7 @@ def run(binary, images, data):
         until(lambda: find("Biblioteka", "button"), "No window after restart")
         sp.run(["xdotool", "windowfocus", until(window, "No visible X11 window")], check=True)
         open_library()
+        click("Szukaj — Ctrl+P", "button")
         focus("Szukaj w bibliotece")
         paste("pierwszych")
         click(TITLE, "button", prefix=True)

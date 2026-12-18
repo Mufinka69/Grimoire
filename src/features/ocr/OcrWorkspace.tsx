@@ -198,6 +198,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const originalDraft = exported ?? proposal?.latex ?? "";
   const dirty = source !== originalDraft;
   const hasUnsavedResult = Boolean(source.trim() && source !== exported);
+  const hasUnsavedWork = hasUnsavedResult || Boolean(pendingRun);
 
   const isVerifiedLocalOllama = Boolean(
     selectedModel.providerId === "ollama"
@@ -424,14 +425,14 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     if (activeExport.current) return false;
     const running = Boolean(active.current || activeLocalAttemptId.current);
     if (running) {
-      const message = hasUnsavedResult
+      const message = hasUnsavedWork
         ? "Trwa przetwarzanie OCR i masz niezapisany wynik transkrypcji. Przerwać operację i zamknąć okno?"
         : "Trwa przetwarzanie OCR. Przerwać operację i zamknąć okno?";
       if (!window.confirm(message)) return false;
       abortAllOcrWork();
       return true;
     }
-    if (hasUnsavedResult) {
+    if (hasUnsavedWork) {
       if (!window.confirm("Masz niezapisany wynik transkrypcji. Zamknąć okno i porzucić zmiany?")) return false;
     }
     invalidatePendingManifest();
@@ -443,9 +444,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }
 
   useEffect(() => {
-    registerCloseGuard?.(() => closeGuardRef.current(), hasUnsavedResult || busy);
+    registerCloseGuard?.(() => closeGuardRef.current(), hasUnsavedWork || busy);
     return () => registerCloseGuard?.(null, false);
-  }, [busy, hasUnsavedResult, registerCloseGuard]);
+  }, [busy, hasUnsavedWork, registerCloseGuard]);
 
   useEffect(() => {
     if (registerCloseGuard) return;
@@ -545,7 +546,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }
 
   function load(file: File) {
-    if (dirty && !window.confirm("Zastąpić zdjęcie i porzucić niewyeksportowaną korektę?")) return;
+    if (hasUnsavedWork && !window.confirm("Masz niezapisany wynik transkrypcji. Zastąpić zdjęcie i porzucić niezapisane dane?")) return;
     void run("Wczytywanie i oczyszczanie zdjęcia…", async (signal) => {
       const inspected = await inspectLocalImage(file, signal);
       return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
@@ -690,11 +691,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     });
     setHighlightedUncertainty(null);
 
-    // NEVER automatically overwrite unsaved user manual edits!
-    if (dirty && source.trim().length > 0) {
+    // NEVER automatically overwrite unexported OCR results or user manual edits!
+    if (hasUnsavedResult) {
       setPendingRun(entry);
       setStatus({
-        message: `${successMessage} Zapisano wynik w historii bez nadpisywania Twoich ręcznych poprawek.`,
+        message: dirty
+          ? `${successMessage} Zapisano wynik w historii bez nadpisywania Twoich ręcznych poprawek.`
+          : `${successMessage} Zapisano wynik w historii bez nadpisywania niezapisanego wyniku transkrypcji w edytorze.`,
       });
       return;
     }
@@ -717,7 +720,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       setStatus({ message: `Dołączono transkrypcję (${entry.strategyLabel}) na końcu edytora.` });
       return;
     }
-    if (dirty && source.trim()) {
+    if (source.trim()) {
       setPreviousManualEdit(source);
     }
     setProposal(entry.proposal);
@@ -827,7 +830,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           if (result.status !== "complete" || !result.latex || !result.origin) {
             const detail = result.failureMessage ?? fallbackFailureMessage(result.status, result.failure);
             setStatus({
-              message: dirty ? `${detail} Zachowano ręczną korektę.` : detail,
+              message: hasUnsavedResult ? `${detail} Zachowano niezapisaną treść edytora.` : detail,
               error: true,
             });
             return;
@@ -909,7 +912,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function loadRawModelOutput() {
     if (!proposal?.rawLatex) return;
-    if (dirty && !window.confirm("Zastąpić treść edytora surową (nieznormalizowaną) odpowiedzią modelu?")) return;
+    if (hasUnsavedResult && !window.confirm("Zastąpić treść edytora surową (nieznormalizowaną) odpowiedzią modelu?")) return;
     if (source.trim()) setPreviousManualEdit(source);
     setSource(proposal.rawLatex);
     setStatus({ message: "Wczytano surową odpowiedź modelu bez normalizacji składniowej." });
