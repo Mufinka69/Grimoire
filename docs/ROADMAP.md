@@ -8,7 +8,8 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 |---|---|
 | v10.2 | Zakończony eksperyment lokalnego OCR. Jakość rzeczywistych notatek matematycznych jest niewystarczająca. Zachowujemy kod, integrację Ollama, benchmark i wyniki. |
 | v10.3 | Przebudowa biblioteki (wspólne drzewo, odwracalny kosz, zmiana nazw folderów, statyczny WebP). |
-| v10.3.1 | Dopracowanie UX i nawigacji (breadcrumbs folderów, rozdzielenie zaznaczania od rozwijania, przycisk zwijania biblioteki w lewym górnym rogu, ergonomia okna OCR z `X`/`Anuluj`/`Escape` i ochroną niezapisanych wyników, automatyczne zamykanie menu, usunięcie zbędnego panelu „Tytuł i folder”). Przekazane do zewnętrznej recenzji. |
+| v10.3.1 | Dopracowanie UX i nawigacji (breadcrumbs folderów, rozdzielenie zaznaczania od rozwijania, przycisk zwijania biblioteki w lewym górnym rogu, ergonomia okna OCR z `X`/`Anuluj`/`Escape`, automatyczne zamykanie menu, usunięcie panelu „Tytuł i folder”). |
+| v10.3.2 | Uproszczenie nagłówka biblioteki (jednowierszowy nagłówek z ikonami i podpowiedziami, domyślnie ukryta wyszukiwarka otwierana lupą i `Ctrl+P`) oraz poprawka bezpieczeństwa OCR (ochrona niewyeksportowanej transkrypcji bez ręcznej edycji przed utratą przy imporcie kolejnego zdjęcia, próbce i ponownym OCR). Przekazane do zewnętrznej recenzji. |
 | v10.4 | OCR chmurowy OpenAI, Anthropic i Gemini |
 | v10.5 | Import wielu zdjęć i tworzenie dokumentów |
 | v11 | Asystent matematyczny AI |
@@ -19,7 +20,7 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 | v15 | Aplikacja webowa |
 | v16 | Android i iOS |
 
-Po v10.3.1 obowiązuje przerwa na niezależną recenzję ChatGPT i akceptację właściciela przed rozpoczęciem v10.4.
+Po v10.3.2 obowiązuje przerwa na niezależną recenzję ChatGPT i akceptację właściciela przed rozpoczęciem v10.4.
 
 P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuścił warunkowo P2 i odroczył część OCR. Po odbiorze v7 (czytnik P3, eksport `.tex`, lokalny skład Arch P2 i prototyp OCR) właściciel zatwierdził fundament P4 (`v8`). Każdy etap implementacji kończy się działającym scenariuszem i dowodem z próby odbiorowej. [Rejestr decyzji](DECISIONS.md)
 

@@ -1,4 +1,21 @@
-# Architektura · v10.3.1
+# Architektura · v10.3.2
+
+## v10.3.2 · Uproszczenie nagłówka biblioteki i poprawka bezpieczeństwa OCR (18 grudnia 2026 r.)
+
+Na gałęzi `review/v10.3.2` (utworzonej z `review/v10.3.1` `f7af105`, commit implementacji i testów `e3f0518f4b0551673d8fbdad208ed6494da18650`) wprowadzono dwie precyzyjne zmiany frontendowe bez zmian w backendzie Rust, schemacie SQLite v10, uprawnieniach IPC ani zależnościach:
+
+- **Kompaktowy nagłówek biblioteki i rozwijana wyszukiwarka (`LibraryList.tsx`, `App.tsx`, `App.css`):**
+  - Scalono górny pasek panelu biblioteki do jednego rzędu `.library-header`: napis `Biblioteka` (`#library-title`) po lewej oraz pasek `role="toolbar"` z czterema jednolitymi przyciskami ikon (`28 × 28 px`, przy szerokości panelu ≤ 220 px przez `@container` płynnie zmniejszane do `24 × 24 px`, mieszcząc się bez zawijania i przepełnienia już przy minimalnych `176 px`): `Szukaj — Ctrl+P`, `Nowa notatka`, `Nowy folder`, `Importuj dokument`. Usunięto duży przycisk `.primary-button` oraz stale widoczne pole wyszukiwania.
+  - Każda ikona ma opisową etykietę `aria-label` i natychmiastową podpowiedź CSS (`[data-tooltip]::after`, wyrównaną do prawej krawędzi przycisku wewnątrz panelu, widoczną zarówno po najechaniu `:hover`, jak i po uzyskaniu fokusu klawiaturą `:focus-visible`).
+  - Pole wyszukiwania (`#library-search-box`) jest domyślnie ukryte i rozwija się bezpośrednio pod `.library-header` (nad dotychczasowymi breadcrumbs, które pozostały na miejscu) po kliknięciu lupy lub naciśnięciu `Ctrl+P` (z pominięciem pól edycji, `.cm-editor` i otwartych dialogów). Zapamiętywanie i odtwarzanie `savedScrollTop` przy zamykaniu wyszukiwarki chroni pozycję przewijania drzewa. `Escape` zamyka wyszukiwarkę wyłącznie wtedy, gdy nie jest otwarte nadrzędne menu (`Plik`, menu kontekstowe) ani dialog modalny, i zatrzymuje propagację, aby w trybie kompaktowym nie zamknąć równocześnie całej szuflady.
+- **Poprawka bezpieczeństwa niewyeksportowanej transkrypcji OCR (`OcrWorkspace.tsx`, `App.tsx`):**
+  - Zewnętrzna recenzja `v10.3.1` słusznie wskazała, że `load(file)` sprawdzało wyłącznie `dirty` (`source !== (exported ?? proposal?.latex ?? "")`), przez co niewyeksportowany wynik OCR bez ręcznej edycji mógł zostać zastąpiony bez ostrzeżenia przy imporcie kolejnego zdjęcia lub wczytaniu próbki.
+  - Wprowadzono spójny predykat `hasUnsavedWork = hasUnsavedResult || Boolean(pendingRun)` (gdzie `hasUnsavedResult = Boolean(source.trim() && source !== exported)`) obejmujący **wszystkie** ścieżki: `load(file)` (zarówno `Importuj zdjęcie`, jak i `Wczytaj próbkę`), ponowne uruchomienie OCR (`recordCompletedTranscription` kieruje nowy wynik do historii i banera `pendingRun` zamiast nadpisywać edytor), `applyHistoryEntry` (zawsze zachowuje poprzednią treść do przywrócenia), `loadRawModelOutput` oraz zamykanie okna (`closeGuardRef`, `×`, `Anuluj`, `Escape`, kliknięcie tła, `beforeunload`, `onCloseRequested`).
+  - Błąd dekodowania/importu nowego pliku nie wywołuje gałęzi `apply()` w `run()`, więc poprzednie zdjęcie, transkrypcja, historia i stan edytora pozostają nienaruszone. W `App.tsx` przywracanie fokusu w `closeOcr()` zamieniono na synchroniczne, eliminując opóźnione przejęcie fokusu po zamknięciu okna OCR.
+
+---
+
+## Archiwum · Architektura · v10.3.1
 
 ## v10.3.1 · Dopracowanie ergonomii i nawigacji (18 grudnia 2026 r.)
 

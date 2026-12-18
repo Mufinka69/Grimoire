@@ -1,4 +1,45 @@
-# Wyniki prób · v10.3.1
+# Wyniki prób · v10.3.2
+
+18 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox headless BiDi, WebKitGTK (Tauri 2). Kod aplikacji i testów w commicie `e3f0518f4b0551673d8fbdad208ed6494da18650` na gałęzi `review/v10.3.2` (baza: `review/v10.3.1` `f7af105`). Budżet zewnętrznych API = **0 USD**, bez pobierania modeli, bez prywatnych danych.
+
+## Wyniki wykonanych prób · v10.3.2
+
+| Próba | Polecenie / zakres | Wynik |
+|---|---|---|
+| Rust formatowanie | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | **PASS** (0 błędów) |
+| Rust Clippy | `cargo clippy --locked --offline --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings` | **PASS** (0 ostrzeżeń, 0 błędów) |
+| Rust testy domyślne | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml` | **PASS** (`103` zaliczone, `0` błędów, `4` pominięte) |
+| Rust testy z `local-latex` | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features local-latex` | **PASS** (`104` zaliczone, `0` błędów, `5` pominiętych) |
+| TypeScript + Vite build | `pnpm exec tsc && pnpm build` | **PASS** (0 błędów TS; znane ostrzeżenie Vite o chunku `document` > 500 kB) |
+| Wydanie Tauri (`--no-bundle`) | `pnpm tauri build --no-bundle -- --locked --offline` | **PASS** (znane ostrzeżenie identyfikatora `.app` dla macOS) |
+| Launcher ELF | `bash tools/ocr/run-mathnotes-isolated.sh --check-binary src-tauri/target/release/mathnotes` | **PASS** (`MATHNOTES_FRONTEND_KIND=app;SCHEMA_VERSION=10;IPC_OLLAMA_STATUS=1`; SHA-256 `a6f65f2831c3b0237c4e9ebfefc0d3aa6e3b7e5c63efc9dcadb49a222a6d2b60`) |
+| LaTeX podgląd i walidacja (Node) | `node tests/editor/preview.mjs` + `node tests/editor/validation.mjs` | **PASS** (`T10` 6/6 + pełny zestaw `validation.mjs`) |
+| Python OCR harness i walidacja próbek | `python3 -B -m unittest discover -s tests/ocr -p 'test_real_benchmark_*.py'` + `python3 -B tools/ocr/rehearse.py --validate-only` | **PASS** (`9/9` testów w `0.853 s`; `24` obrazy, `24` strony, `5` pytań) |
+| Firefox BiDi · `workspace.mjs` | `800×600`, `1280×800`, klawiatura, fokus, panele, `temporary`, `profileLocked`, `newerSchema`, `invalidSchema`, `T13` | **PASS** |
+| Firefox BiDi · `workspace.mjs --library` | Kompaktowy jednowierszowy nagłówek (także przy minimalnej szerokości `176 px` bez przepełnienia), spójne wymiary ikon, podpowiedzi `Szukaj — Ctrl+P` / `Nowa notatka` / `Nowy folder`, domyślnie ukryta wyszukiwarka, otwieranie lupą i `Ctrl+P`, zamykanie `Escape` z pierwszeństwem nadrzędnego menu `Plik`, zachowanie `scrollTop` po wyszukiwaniu, pełna regresja `v10.3` i `v10.3.1` (breadcrumbs, długie ścieżki, rozdzielenie zaznaczania od szewronu, lewy górny przycisk biblioteki, auto-zamykanie menu, `F2`, drag & drop, kosz, 700 poziomów) | **PASS** |
+| Firefox BiDi · `workspace.mjs --editor` | Autosave (`747 ms` / `4999 ms`), `Ctrl+S`, `Plik → Zapisz`, konflikt, historia, przywracanie, `O01`, `T14/T15` | **PASS** |
+| Firefox BiDi · `workspace.mjs --pdf` | `T18/T19/T21`: ponowienie, ≤ 5 canvas, kotwica po obrocie, skok, anulowanie/wznowienie indeksu, brak trafień, skan | **PASS** |
+| Firefox BiDi · `tests/ocr/check.mjs` | Test reprodukujący i regresja `v10.3.2`: ochrona niewyeksportowanego wyniku OCR bez ręcznej edycji przy imporcie kolejnego zdjęcia (anulowanie zachowuje stan), przy `Wczytaj próbkę` (anulowanie zachowuje stan), przy ponownym OCR (baner `pendingRun` bez nadpisania edytora), przy błędzie importu (zachowanie poprzedniego zdjęcia i transkrypcji), brak zbędnego monitu dla pustego edytora i po eksporcie `.tex`, przerwanie aktywnego OCR przy zamknięciu, `Runtime fetch attempts: 0` | **PASS** |
+| Natywny Tauri WebKitGTK · `library_flow.py` | Xvfb `1440×960` + AT-SPI: domyślnie ukryta wyszukiwarka, 4 ikony w jednym rzędzie (`Szukaj — Ctrl+P`, `Nowa notatka`, `Nowy folder`, `Importuj dokument`), rozwijanie wyszukiwarki i zamykanie `Escape`, breadcrumbs, niezmienna pozycja lewego górnego przycisku `Biblioteka`, auto-zamykanie `Plik`, import PDF, przeciąganie, restart (`328 px`), kosz, WebP.jpg, zamknięcie OCR przez `×` (powtórzone także po ukryciu `::-webkit-search-cancel-button`) | **PASS** |
+| Natywny Tauri WebKitGTK · `editor_flow.py` | Autosave, `Ctrl+S`, `Plik → Zapisz`, przeniesienie z menu kontekstowego, wyszukiwanie przez rozwiniętą wyszukiwarkę, `SIGKILL`/restart, historia, przywracanie, zapis przy zamknięciu | **PASS** |
+| Natywny Tauri WebKitGTK · `reader_flow.py` | `T18/T19/T21`: import PDF przez `Importuj dokument` (w tym 500-stronicowy PDF), przeniesienie z menu kontekstowego, kotwica po obrocie i restarcie, indeks, polska fraza, stan skanu | **PASS** |
+| Natywny Tauri WebKitGTK · `tex_flow.py --export-only` | Natywny eksport `.tex` (anulowanie, odmowa i potwierdzenie nadpisania, UTF-8), próbka OCR, ręczna korekta, eksport i zamknięcie okna OCR przez `×` | **PASS** |
+
+## Próby niewykonane w tym cyklu (jawnie odnotowane)
+
+- **Żywy model lokalny Ollama (`live_ocr_flow.py`, `v10_1_regression_flow.py`, `v10_2_gui_flow.py`, ignorowane testy Rust):** niewykonywane — adapter i mostek Ollama nie były modyfikowane.
+- **Prywatny demon Secret Service (`tools/secrets/run-private-keyring-test.sh`, 2 ignorowane testy Rust):** niewykonywane — moduł sekretów nie był zmieniany.
+- **Izolowany skład LaTeX z przypiętym profilem Arch Tectonic (`--features local-latex` test ignorowany, `tex_flow.py` bez `--export-only`):** niewykonywane — brak przypiętego profilu Tectonic w tym środowisku.
+- **Ubuntu 24.04 i Windows:** nieuruchamiane (brak środowisk docelowych w tym cyklu).
+
+## Zrzuty ekranu (dane syntetyczne · natywny WebKitGTK)
+
+- **Przed (`review/v10.3.1`):** [biblioteka przed zmianą](v10.3.2/before/biblioteka-edytor.png)
+- **Po (`review/v10.3.2`):** [biblioteka po uproszczeniu nagłówka](v10.3.2/after/biblioteka-edytor.png) · [biblioteka z rozwiniętą wyszukiwarką](v10.3.2/after/biblioteka-szukaj.png)
+
+---
+
+## Archiwum · Wyniki prób · v10.3.1
 
 18 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox headless BiDi, WebKitGTK (Tauri 2). Kod aplikacji i testów w commicie `43cc9af055273afab04e0a285364e8b26ac2ee68` na gałęzi `review/v10.3.1` (baza: `review/v10.3` `70ec516`). Budżet zewnętrznych API = **0 USD**, bez pobierania modeli, bez prywatnych danych.
 

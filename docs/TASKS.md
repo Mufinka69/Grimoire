@@ -1,6 +1,13 @@
 # Zadania i kryteria odbioru
 
-Stan na 18 grudnia 2026 r. L10.3a–c wykonane na `review/v10.3`. Na `review/v10.3.1` zrealizowano dopracowanie ergonomii i nawigacji (L10.3.1a–e) i zweryfikowano w Firefox BiDi oraz natywnym WebKitGTK. Oczekuje na niezależną recenzję ChatGPT i akceptację właściciela przed v10.4. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+Stan na 18 grudnia 2026 r. Na `review/v10.3.2` (z `review/v10.3.1` `f7af105`) zrealizowano uproszczenie nagłówka biblioteki, rozwijaną wyszukiwarkę oraz poprawkę bezpieczeństwa niewyeksportowanych transkrypcji OCR (L10.3.2a–d) i zweryfikowano w Rust, Firefox BiDi oraz natywnym WebKitGTK. Oczekuje na niezależną recenzję ChatGPT i akceptację właściciela przed v10.4. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+
+## v10.3.2 · uproszczenie biblioteki i poprawka bezpieczeństwa OCR
+
+- L10.3.2a · kompaktowy nagłówek biblioteki: jeden rząd z napisem „Biblioteka” po lewej oraz 4 spójnymi ikonami akcji z czytelnymi podpowiedziami hover/focus (`Szukaj — Ctrl+P`, `Nowa notatka`, `Nowy folder`, `Importuj dokument`), usunięcie dużego przycisku „Nowa notatka” i stale widocznej wyszukiwarki, poprawność układu od minimalnej szerokości `176 px`.
+- L10.3.2b · wyszukiwarka: domyślnie ukryta, otwierana lupą lub `Ctrl+P` bezpośrednio pod nagłówkiem, zamykana `Escape` tylko gdy brak nadrzędnego menu/okna, zachowanie pozycji przewijania i brak kolizji z edytorem.
+- L10.3.2c · poprawka bezpieczeństwa OCR: potwierdzenie przed zastąpieniem niewyeksportowanego wyniku OCR (niezależnie od ręcznej edycji) przy imporcie zdjęcia i wczytywaniu próbki, zachowanie danych po anulowaniu lub błędzie importu, nienadpisywanie edytora przy ponownym OCR, ochrona przy zamykaniu okna i zachowanie anulowania aktywnej inferencji + testy regresji.
+- L10.3.2d · pełne testy (Rust, `local-latex`, Clippy, TS, build, Firefox BiDi, Tauri WebKitGTK), zrzuty przed/po i rozwiniętej wyszukiwarki, aktualizacja dokumentacji oraz zatrzymanie przed v10.4. [Kolejność wersji](ROADMAP.md).
 
 ## v10.3.1 · dopracowanie ergonomii i nawigacji
 

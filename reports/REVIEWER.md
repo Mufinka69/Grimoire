@@ -1,4 +1,25 @@
-# Raport przeglądu · v10.3.1
+# Raport przeglądu · v10.3.2
+
+> [!IMPORTANT]
+> **Autorecenzja (self-review · Gemini 4 Neon):** Weryfikacja uwagi z zewnętrznej recenzji `v10.3.1`, implementacja `v10.3.2`, przegląd kodu oraz pełna regresja zostały wykonane w tej sesji na jednym modelu (**Gemini 4 Neon**). Prace zatrzymano przed `v10.4` w oczekiwaniu na niezależną recenzję ChatGPT i akceptację właściciela.
+
+## Potwierdzenie i naprawa ustalenia z zewnętrznej recenzji v10.3.1 (`e3f0518`)
+
+| Waga | Ustalenie | Rozwiązanie i dowód |
+|---|---|---|
+| Wysoka | **Utrata niewyeksportowanej transkrypcji OCR bez ręcznej edycji przy imporcie kolejnego zdjęcia.** Potwierdzono w `OcrWorkspace.tsx`: `load(file)` sprawdzało jedynie `dirty`, a `recordCompletedTranscription` nadpisywało edytor przy kolejnym uruchomieniu OCR, gdy użytkownik nie edytował ręcznie poprzedniego wyniku. | Zabezpieczono `load(file)`, `recordCompletedTranscription`, `applyHistoryEntry`, `loadRawModelOutput`, `closeGuardRef` i `registerCloseGuard` wspólnym predykatem `hasUnsavedResult` / `hasUnsavedWork`. Anulowanie potwierdzenia lub błąd importu pozostawiają zdjęcie, transkrypcję i stan edytora bez zmian. Dodano pełny test reprodukujący i regresyjny w `tests/ocr/check.mjs` (import zdjęcia z anulowaniem, wczytanie próbki z anulowaniem, ponowne OCR z banerem `pendingRun`, błąd importu, brak zbędnego monitu po eksporcie `.tex` i przy pustym edytorze). |
+| Średnia | **Opóźnione przejęcie fokusu przy zamknięciu okna OCR (`closeOcr`).** `requestAnimationFrame(() => ocrButton.current?.focus())` w `App.tsx` mogło po zamknięciu modala ukraść fokus elementowi wybranemu przez użytkownika w bibliotece. | Zamieniono przywracanie fokusu w `closeOcr()` na synchroniczne (`App.tsx`). Zweryfikowano w `tests/browser/library.mjs`. |
+| Niska | **Podwójna ikona czyszczenia pola wyszukiwania w WebKitGTK.** Natywny przycisk `-webkit-search-cancel-button` wyświetlał się obok przycisku zamykania wyszukiwarki `×`. | Ukryto `::-webkit-search-cancel-button` w `App.css` i potwierdzono na zrzucie `reports/v10.3.2/after/biblioteka-szukaj.png`. |
+
+## Ograniczenia (jawnie odnotowane)
+
+- **Brak niezależnej recenzji cross-model w tej sesji:** niniejszy raport stanowi autorecenzję (**Gemini 4 Neon**); przed `v10.4` wymagana jest niezależna recenzja ChatGPT i decyzja właściciela.
+- **Próby niewykonane w tym cyklu:** nie uruchamiano testów z żywym lokalnym modelem Ollama (`live_ocr_flow.py`, `v10_1_regression_flow.py`, `v10_2_gui_flow.py`, ignorowane testy Rust), dwóch ignorowanych prób prywatnego keyringu, izolowanego składu Tectonic (brak przypiętego profilu Arch) ani prób Ubuntu 24.04 / Windows.
+- **Zakres zachowany bez zmian:** brak zmian w backendzie Rust, schemacie SQLite 10, uprawnieniach IPC, modelu OCR i roadmapie `v12.1` (przyszły pełny redesign).
+
+---
+
+## Archiwum · Raport przeglądu · v10.3.1
 
 > [!IMPORTANT]
 > **Autorecenzja (self-review · Gemini 4 Neon):** Przegląd kodu, wykrycie i usunięcie poniższych ustaleń oraz pełna regresja `v10.3.1` zostały wykonane w tej sesji na jednym modelu (**Gemini 4 Neon**). Prace zatrzymano przed `v10.4` w oczekiwaniu na niezależną recenzję ChatGPT i akceptację właściciela.
