@@ -1,3 +1,107 @@
+# Wyniki prób · v10.4
+
+**18–19 grudnia 2026 r.** Arch Linux x86_64, gałąź `review/v10.4`, baza `review/v10.3.2` (`a3fef58`). Budżet rzeczywistych zewnętrznych API **0 USD**. Zero prywatnych notatek wysłanych do usług i zero pobranych modeli. Próby wykorzystują syntetyczne obrazy i PDF, tymczasowe profile, lokalne serwery mock lub wcześniej zainstalowany model Ollama.
+
+## Wyniki zakończonych prób
+
+| Próba | Wynik i zakres |
+|---|---|
+| Rust domyślny · `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml` | **PASS** 18 XII, 106 zaliczonych, 0 błędów, 4 pominięte. |
+| Rust `local-latex` · to samo z `--features local-latex` | **PASS** 19 XII, 107 zaliczonych, 0 błędów, 5 pominiętych. Ukończono ostatnią przerwaną próbę. |
+| Formatowanie i Clippy | **PASS** `cargo fmt --manifest-path src-tauri/Cargo.toml --check` i `cargo clippy --locked --offline --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings`. |
+| OpenAI, Anthropic, Gemini · lokalne mock API | **PASS** `cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_providers`, istniejące testy adapterów i ledgeru. Pełne żądania obrazowe, bez wysyłki przed zgodą, zgodny SHA-256, schema, wykluczenie kluczy z body/logów, 401, 429, błędny JSON i zachowanie kosztu mimo wadliwej odpowiedzi, powtórzenie/wygaszenie manifestu. |
+| Zliczanie tokenów, niepełne odpowiedzi i anulowanie | **PASS** `cloud_gemini_malformed_usage_timeout_and_cancel_keep_reservation` plus R06–R11. Niepełne lub wadliwe usage, anulowanie podczas oczekiwania na nagłówki, timeout, zachowanie rezerwacji i nadwyżka raportowanego kosztu. |
+| Prywatność przygotowanego PNG | **PASS** `cloud_preview_flattens_hidden_pixels_and_rejects_noncanonical_input`. Identyczny hash dla różnych RGB pod zerową alfą, spłaszczenie półprzezroczystości, odmowa niekanonicznych bajtów. |
+| Magazyn sekretów | **PASS** 18 XII, `bash tools/secrets/run-private-keyring-test.sh`, 2 osobne testy ignorowane w domyślnym Cargo (brak usługi oraz cykl klucza/blokada w izolowanym prywatnym Secret Service). Wyłącznie syntetyczny klucz. |
+| TypeScript i Vite | **PASS** `pnpm build` (tsc + Vite). Znane ostrzeżenie o chunku PDF.js > 500 kB. |
+| Wydanie Tauri | **PASS** `pnpm tauri build --no-bundle -- --locked --offline`, końcowe binarium aplikacji, 19 XII. Znane ostrzeżenie identyfikatora .app dla macOS. Kontrola launchera potwierdziła `MATHNOTES_FRONTEND_KIND=app;SCHEMA_VERSION=10;IPC_OLLAMA_STATUS=1`. SHA-256 binarium `cfa3007f0756b62830e57bad0780e2aa7910f75a388fbf19e0842f9f5c0fb742`. |
+| Node | **PASS** `node tests/editor/preview.mjs` (6 przypadków), `node tests/editor/validation.mjs` (pełny zestaw), `node tests/ocr/cloud-port.mjs` (syntetyczne przerwanie IPC cancel, ponowienie trafia do cloud, osobny routing Ollama). |
+| Python | **PASS** `python3 -B -m unittest discover -s tests/ocr -p 'test_real_benchmark_*.py'` (11 testów); `python3 -B tools/ocr/rehearse.py --validate-only` (24 obrazy, 24 przypisane strony, 5 pytań). |
+| Firefox BiDi workspace | **PASS** 19 XII `tests/browser/workspace.mjs` (800×600/1280×800, klawiatura, fokus, panele, błędy profilu i folderu). |
+| Firefox BiDi biblioteka, edytor, PDF | **PASS** 18 XII `workspace.mjs --library`, `--editor`, `--pdf` (drzewo, skróty, kosz, autosave z konfliktem i historią, PDF/indeks/pozycja). |
+| Firefox BiDi OCR | **PASS** 19 XII `tests/ocr/check.mjs`. PNG/JPEG/WebP, pochodzenie, kadr, koszt, odmowa modelu tekstowego, ochrona i anulowanie szkicu, cztery rodziny dostawców, 0 prób runtime fetch. |
+| Natywne release Tauri z odciętą siecią | **PASS** 19 XII `library_flow.py`, `editor_flow.py`, `reader_flow.py`, `tex_flow.py --export-only`. Zmiany drzewa, odczyt po restarcie i SIGKILL, historia, 500-stronicowy PDF, indeks, kotwica po obrocie, eksport/odmowa nadpisania i ręczna korekta. |
+| Natywne release Tauri cloud OCR przy budżecie 0 USD | **PASS** 19 XII `cloud_ocr_flow.py`. Syntetyczny podgląd, manifest i rezerwacja, zgoda, blokada wysyłki, poprzedni LaTeX zachowany, 0 wpisów ai_attempts, sieć odcięta. |
+| Natywna sonda IPC/CSP | **PASS** 19 XII `tests/desktop/run-probe.py` na osobnym binarium debug ze stroną próbną, odcięta sieć z włączonym loopback. PASS P1, jedno kontrolne żądanie HTTP, zero z webview. Sonda sprawdza również natywny manifest cloud, koszt i bramkę budżetu 0. Pierwszą budowę wariantu release sondy przerwał SIGTERM (kod 143), powtórka debug przeszła. Normalne wydanie release aplikacji zbadano osobno. |
+| Lokalna izolacja Ollama | **PASS** 19 XII `run-ollama-isolated.sh --verify-only`, odmowa IPv4/IPv6, lokalny loopback, wagi RO, token niewidoczny w sandboxie, odmowa nieautoryzowanego żądania, Origin i /api/pull, wzajemny HMAC. |
+| Rzeczywisty lokalny OCR · release + Qwen3-VL Instruct | **PASS** 19 XII `live_ocr_flow.py`, istniejący `qwen3-vl:8b-instruct`, syntetyczne zdjęcie. Zweryfikowany izolowany mostek w odciętej zewnętrznej przestrzeni sieciowej. Rzeczywisty szkic LaTeX (83 znaki), ręczna korekta, eksport UTF-8 i anulowanie bez utraty zmian. To próba funkcjonalna, bez deklaracji dokładności na rzeczywistym korpusie. |
+
+Zestawy z 18 XII zaliczono w pierwszej sesji implementacyjnej. Jej tymczasowe logi wygasły przed wznowieniem prac. Zestawy z 19 XII uruchomiono po ostatnich poprawkach, w tym ponownie pełną regresję natywną na końcowym wydaniu i testy mock API w wariancie local-latex. W pierwszej próbie Rust sandbox odmówił otwarcia lokalnych socketów; po dopuszczeniu loopback zakończono testy. Poprawiono także wadliwą linię statusu syntetycznego HTTP w nowym teście. Żaden test nie wymagał zewnętrznego API.
+
+## Ujęcie wymagań v10.4 i granice wyniku
+
+| Zakres pierwotnego zlecenia | Dowód |
+|---|---|
+| 1–3. Gałąź robocza, wspólny system AI, oficjalne API | Baza a3fef58, ProviderRegistry/ModelSpec, adaptery, [zweryfikowane źródła i modele](../docs/CLOUD_OCR.md). Mocki działają przez normalny natywny port i bramkę. |
+| 4–5. Matematyczna transkrypcja i UI | Wspólna polityka zachowania treści i błędów, schemat, surowe i znormalizowane wyniki oraz niepewności. Model, status, klucz, koszt, zgoda i wynik w dotychczasowym oknie OCR. Regresja webview i ochrony v10.3.2. |
+| 6–7. Prywatność, zgoda i koszty | Istniejący magazyn sekretów, kanoniczny PNG, nierozszerzony CSP, wąskie IPC, rezerwacja, jednorazowa zgoda, raporty i anulowanie. Domyślne limity 0 i odrębne konta API. |
+| 8. Benchmark | Import z zatwierdzonych prób lokalnego ledgeru, identyczny digest, zachowanie dev/val/final, niezależne referencje, ułamki, macierze, znaki, kompletność, halucynacje, składnia, koszty i powtarzalność. 11 testów syntetycznych infrastruktury, brak płatnego eksperymentu. |
+| 9–12. Wymagania, portfolio i roadmapa | [README po angielsku (4 diagramy Mermaid)](../README.md), [AI_DEVELOPMENT](../docs/AI_DEVELOPMENT.md), [REQUIREMENTS](../docs/REQUIREMENTS.md), [ROADMAP](../docs/ROADMAP.md), [ARCHITECTURE](../docs/ARCHITECTURE.md). Zaplanowano v10.6/v10.7 i konsekwencje wieloplatformowe, bez implementacji silników. |
+| 13–14. Próby, raporty i przekazanie | Powyższe wyniki, [przegląd](REVIEWER.md), [architektura](ARCHITECT.md) i [NEXT_TASK](../NEXT_TASK.md). Odbiór zewnętrzny pozostaje otwarty. |
+
+## Zrzuty ekranu z końcowego natywnego wydania (dane wyłącznie syntetyczne)
+
+- [Biblioteka i edytor](v10.4/library-editor.png), [czytnik i indeks PDF](v10.4/pdf-reader.png).
+- [Cloud OCR, konfiguracja klucza, szacunek i zgoda](v10.4/cloud-ocr-zero-budget.png).
+- [Blokada wysyłki przy budżecie 0 USD, zachowany poprzedni szkic](v10.4/cloud-ocr-blocked.png).
+- [Rzeczywisty lokalny OCR z istniejącym modelem Instruct](v10.4/local-ocr.png).
+
+## Próby niewykonane i otwarte obszary przed odbiorem
+
+- **Płatne API i jakość chmury** — wszystkie testy providerów były lokalnymi mockami. Brak rzeczywistej autoryzacji kont, dostępności poszczególnych modeli, rachunku operatora, pomiaru dokładności lub porównania na prywatnych notatkach. Wymagana osobna zgoda właściciela na dane i budżet oraz aktualizacja cennika, w tym zapowiedziana zmiana Gemini 4 w styczniu 2027.
+- **Budżet** — lokalna rezerwacja jest kalkulacją z cennika i heurystyk tokenów, rzeczywiste przekroczenia rozlicza dostawca. Po błędzie lub anulowaniu bez finalnych liczników pozostaje obciążenie konserwatywne.
+- **Izolowany skład Tectonic** — test w ignorowanej próbie wymaga przypiętego profilu Arch i delegacji zasobów. Sprawdzono kontrakty, podgląd, walidację, lokalny eksport i budowę/testy z flagą local-latex. Pełny odbiór składu wydaniowego w tym cyklu pozostaje otwarty.
+- **Inne platformy** — Ubuntu 24.04, Windows, produkcyjny web, Android i iOS/iPadOS nie były testowane. Nie uruchamiano benchmarku realnych notatek, dodatkowego hooka złożonych próbek i ignorowanej próby Thinking. Przepływ Instruct zweryfikowano natywnie.
+- **Recenzja i odbiór** — zamknięta niezależna wewnętrzna recenzja kodu ze wskazanymi korektami i powtórkami. Zewnętrzna recenzja ChatGPT i akceptacja właściciela nadal wymagana. Nie rozpoczęto v10.5.
+
+## Pliki zmienione względem review/v10.3.2
+
+- `NEXT_TASK.md`
+- `README.md`
+- `docs/AI_DEVELOPMENT.md`
+- `docs/ARCHITECTURE.md`
+- `docs/CLOUD_OCR.md`
+- `docs/DECISIONS.md`
+- `docs/OCR_EVALUATION.md`
+- `docs/PROGRESS.md`
+- `docs/REQUIREMENTS.md`
+- `docs/ROADMAP.md`
+- `docs/TASKS.md`
+- `reports/ARCHITECT.md`
+- `reports/REVIEWER.md`
+- `reports/TEST_RESULTS.md`
+- `reports/v10.4/cloud-ocr-blocked.png`
+- `reports/v10.4/cloud-ocr-zero-budget.png`
+- `reports/v10.4/library-editor.png`
+- `reports/v10.4/local-ocr.png`
+- `reports/v10.4/pdf-reader.png`
+- `src-tauri/build.rs`
+- `src-tauri/capabilities/default.json`
+- `src-tauri/src/ai/adapter_tests.rs`
+- `src-tauri/src/ai/anthropic.rs`
+- `src-tauri/src/ai/chat.rs`
+- `src-tauri/src/ai/gemini.rs`
+- `src-tauri/src/ai/http_stream.rs`
+- `src-tauri/src/ai/ocr.rs`
+- `src-tauri/src/ai/ocr_commands.rs`
+- `src-tauri/src/ai/openai.rs`
+- `src-tauri/src/ai/provider.rs`
+- `src-tauri/src/ai/secrets_commands.rs`
+- `src-tauri/src/lib.rs`
+- `src/features/ocr/OcrWorkspace.tsx`
+- `src/features/ocr/ocr.css`
+- `src/platform/contracts/ocr.ts`
+- `src/platform/tauri/ocr.ts`
+- `tests/desktop/cloud_ocr_flow.py`
+- `tests/desktop/probe.js`
+- `tests/ocr/cloud-port.mjs`
+- `tests/ocr/test_real_benchmark_cloud.py`
+- `tools/ocr/real_benchmark/cli.py`
+- `tools/ocr/real_benchmark/cloud.py`
+- `tools/ocr/real_benchmark/metrics.py`
+
+---
+
 # Wyniki prób · v10.3.2
 
 18 grudnia 2026, Arch Linux x86_64, Cargo 1.100.1, pnpm 12.28.0, Firefox headless BiDi, WebKitGTK (Tauri 2). Kod aplikacji i testów w commicie `e3f0518f4b0551673d8fbdad208ed6494da18650` na gałęzi `review/v10.3.2` (baza: `review/v10.3.1` `f7af105`). Budżet zewnętrznych API = **0 USD**, bez pobierania modeli, bez prywatnych danych.

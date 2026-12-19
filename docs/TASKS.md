@@ -1,6 +1,18 @@
 # Zadania i kryteria odbioru
 
-Stan na 18 grudnia 2026 r. Na `review/v10.3.2` (z `review/v10.3.1` `f7af105`) zrealizowano uproszczenie nagłówka biblioteki, rozwijaną wyszukiwarkę oraz poprawkę bezpieczeństwa niewyeksportowanych transkrypcji OCR (L10.3.2a–d) i zweryfikowano w Rust, Firefox BiDi oraz natywnym WebKitGTK. Oczekuje na niezależną recenzję ChatGPT i akceptację właściciela przed v10.4. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+Stan na 18 grudnia 2026 r. Właściciel zlecił v10.4 na review/v10.4 (baza review/v10.3.2 a3fef58). Odbiór zewnętrzny i decyzja o kolejnych etapach pozostają otwarte. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md)
+
+## v10.4 · Cloud OCR and portfolio documentation
+
+| Zadanie | Odpowiedzialność | Próba odbiorowa |
+|---|---|---|
+| C10.4a | Backend i AI: oficjalne API, registry, obrazy, schemat, walidacja, surowe i znormalizowane wyniki | Lokalne mocki 3 API, porównanie wysyłanego obrazu z SHA manifestu, błędy i odmowy, anulowanie, limity. |
+| C10.4b | Backend: współdzielona sesja OCR, keyring, zgoda, cennik i rozliczenia | Zero ruchu bez zgody i rezerwacji, brak duplikacji, błędna autoryzacja, przerwane/częściowe raporty, przekroczenie budżetu. |
+| C10.4c | Frontend: selektor modeli, klucze, status i koszt w istniejącym OCR | Zmiana modelu/kadru unieważnia zgodę, błędy nie kasują szkicu, wyczerpany budżet blokuje wysyłkę. |
+| C10.4d | AI: infrastruktura benchmarku | Import lokalnej historii z manualnego manifestu, kontrola zbioru dev/val/final, ocena referencji i powtarzalności na danych syntetycznych. |
+| C10.4e | Koordynator i reviewer: angielski README, diagramy, AI_DEVELOPMENT, roadmapa v10.6/v10.7, raporty i regresja | Raport bez fałszywych deklaracji, niezależna recenzja wewnętrzna i przekazanie do odbioru zewnętrznego. |
+
+Próby żywych API i płatny benchmark wymagają osobnego zatwierdzenia budżetu i danych. v10.5 pozostaje zablokowane do odbioru właściciela.
 
 ## v10.3.2 · uproszczenie biblioteki i poprawka bezpieczeństwa OCR
 

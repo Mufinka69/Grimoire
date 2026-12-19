@@ -114,7 +114,12 @@ pub fn run() {
         .manage(jobs::Jobs::default())
         .manage(pdf_commands::PdfImports::default())
         .manage(latex::Compiler::default())
-        .manage(ai::secrets::SystemCredentialStore::default())
+        .manage(std::sync::Arc::new(
+            ai::secrets::SystemCredentialStore::default(),
+        ))
+        .manage(std::sync::Arc::new(
+            ai::ocr_commands::CloudOcrState::default(),
+        ))
         .manage(std::sync::Arc::new(
             ai::ocr_commands::LocalOllamaOcrState::default(),
         ))
@@ -166,6 +171,10 @@ pub fn run() {
             ai::ocr_commands::ai_ocr_ollama_prepare_manifest,
             ai::ocr_commands::ai_ocr_ollama_run,
             ai::ocr_commands::ai_ocr_ollama_cancel,
+            ai::ocr_commands::ai_ocr_cloud_budget,
+            ai::ocr_commands::ai_ocr_cloud_prepare_manifest,
+            ai::ocr_commands::ai_ocr_cloud_run,
+            ai::ocr_commands::ai_ocr_cloud_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MathNotes");

@@ -104,9 +104,9 @@ function base64ToBytes(b64) {
 
 async function checkOcrNativeIpc() {
   const catalog = await invoke("ai_ocr_catalog");
-  assert(catalog.some((m) => m.providerId === "openai" && !m.liveEnabled), "catalog openai");
-  assert(catalog.some((m) => m.providerId === "anthropic" && !m.liveEnabled), "catalog anthropic");
-  assert(catalog.some((m) => m.providerId === "gemini" && !m.liveEnabled), "catalog gemini");
+  assert(catalog.some((m) => m.providerId === "openai" && m.liveEnabled), "catalog openai");
+  assert(catalog.some((m) => m.providerId === "anthropic" && m.liveEnabled), "catalog anthropic");
+  assert(catalog.some((m) => m.providerId === "gemini" && m.liveEnabled), "catalog gemini");
   assert(catalog.some((m) => m.providerId === "ollama" && m.execution === "local" && !m.modelVersion), "catalog ollama unverified");
 
   const canvas = document.createElement("canvas");
@@ -148,6 +148,21 @@ async function checkOcrNativeIpc() {
   assert(prepared.width === 16 && prepared.height === 12, `prepare dims: ${prepared.width}x${prepared.height}`);
   assert(prepared.sha256.length === 64, "prepare sha256");
 
+  const budget = await invoke("ai_ocr_cloud_budget");
+  assert(budget.sessionBudgetMicrousd === 0 && budget.requestBudgetMicrousd === 0, "zero cloud budget");
+  const manifest = await invoke("ai_ocr_cloud_prepare_manifest", { input: {
+    providerId: "openai", recipientId: "api.openai.com", modelId: "gpt-6.2-sol",
+    mediaType: prepared.mediaType, width: prepared.width, height: prepared.height,
+    preparedBase64: prepared.previewBase64, outputCap: 500,
+  } });
+  assert(manifest.imageSha256 === prepared.sha256 && manifest.reservedMicrousd > 0, "cloud sealed image");
+  let blocked = false;
+  try {
+    await invoke("ai_ocr_cloud_run", { input: { attemptId: manifest.attemptId, manifestHash: manifest.manifestHash, confirmedByUser: true } });
+  } catch (error) { blocked = error.code === "budget"; }
+  assert(blocked, "cloud zero budget blocked");
+  assert(await invoke("ai_ocr_cloud_cancel", { attemptId: manifest.attemptId }), "cloud pending cancelled");
+
   const estOpenAi = await invoke("ai_ocr_estimate", {
     input: {
       providerId: "openai",
@@ -160,7 +175,7 @@ async function checkOcrNativeIpc() {
       outputCap: 500,
     },
   });
-  assert(estOpenAi.imageUnits === 255 && estOpenAi.costEstimateMicrousd > 0, "estimate openai");
+  assert(estOpenAi.imageUnits === 2 && estOpenAi.costEstimateMicrousd > 0, "estimate openai");
 
   const estGemini = await invoke("ai_ocr_estimate", {
     input: {

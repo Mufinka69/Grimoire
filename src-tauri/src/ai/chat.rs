@@ -303,6 +303,22 @@ impl<'db> Chat<'db, ProviderRegistry> {
 }
 
 impl Chat<'static, ProviderRegistry> {
+    /// One shared paid OCR session per native application process.
+    pub(in crate::ai) fn with_remote_registry_owned(
+        db: Arc<Mutex<Connection>>,
+        registry: ProviderRegistry,
+        credentials: Arc<dyn CredentialGate>,
+        budget_microusd: u64,
+    ) -> Result<Self, Failure> {
+        Self::open(
+            DbHandle::Owned(db),
+            registry,
+            true,
+            Some(credentials),
+            budget_microusd,
+        )
+    }
+
     /// Opens a strictly local-only (0 USD, `allow_remote = false`, no credentials)
     /// multi-provider session owning its SQLite WAL connection for native local
     /// Ollama OCR IPC commands.
@@ -363,6 +379,11 @@ impl<'db, P: Provider> Chat<'db, P> {
     pub(in crate::ai) fn with_credentials(mut self, credentials: Arc<dyn CredentialGate>) -> Self {
         self.credentials = Some(credentials);
         self
+    }
+
+    pub(in crate::ai) fn remaining_budget(&self) -> Result<u64, Failure> {
+        let gate = self.gate.lock().map_err(|_| Failure::Storage)?;
+        Ok(gate.budget.saturating_sub(gate.committed()))
     }
 
     pub fn create_conversation(&self) -> Result<Uuid, Failure> {
@@ -1152,6 +1173,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             self.db.as_ref(),
             &attempt_id,
             &prepared.manifest.image_sha256,
+            self.model(&prepared.manifest.target)?.execution == Execution::Remote,
         );
         self.provider.generate(
             &AuthorizedRequest::with_credential(prepared.to_request(), credential),
@@ -1673,7 +1695,7 @@ impl<'a> Sink<'a> {
                 self.failure = Some(error.code());
             }
             Event::Cancelled => self.status = Some(Status::Cancelled),
-            Event::OcrDraft(_) => {
+            Event::OcrDraft(_) | Event::OcrRaw(_) => {
                 self.status = Some(Status::Failed);
                 self.failure = Some("invalidStream");
             }
@@ -1795,6 +1817,9 @@ struct OcrSink<'a> {
     db: &'a Mutex<Connection>,
     attempt: &'a str,
     expected_image_sha256: &'a str,
+    remote: bool,
+    raw_response: Option<String>,
+    started_at: std::time::Instant,
     started: bool,
     draft: Option<OcrDraft>,
     usage: Option<Usage>,
@@ -1804,11 +1829,19 @@ struct OcrSink<'a> {
 }
 
 impl<'a> OcrSink<'a> {
-    fn new(db: &'a Mutex<Connection>, attempt: &'a str, expected_image_sha256: &'a str) -> Self {
+    fn new(
+        db: &'a Mutex<Connection>,
+        attempt: &'a str,
+        expected_image_sha256: &'a str,
+        remote: bool,
+    ) -> Self {
         Self {
             db,
             attempt,
             expected_image_sha256,
+            remote,
+            raw_response: None,
+            started_at: std::time::Instant::now(),
             started: false,
             draft: None,
             usage: None,
@@ -1824,6 +1857,18 @@ impl<'a> OcrSink<'a> {
         }
         match event {
             Event::Started => self.started = true,
+            Event::OcrRaw(raw) => {
+                self.started = true;
+                if !self.remote
+                    || self.raw_response.is_some()
+                    || raw.len() > ocr::MAX_TRANSCRIPT_BYTES
+                {
+                    self.status = Some(Status::Failed);
+                    self.failure = Some("invalidStream");
+                } else {
+                    self.raw_response = Some(raw);
+                }
+            }
             Event::OcrDraft(draft) => {
                 self.started = true;
                 if self.draft.is_some()
@@ -1907,7 +1952,20 @@ impl<'a> OcrSink<'a> {
             status = Status::Failed;
             failure = Some("invalidStream");
         }
-        let response = if draft.is_some() {
+        // Preserve the original structured text alongside its editable normalization.
+        // Historical local attempts retain their existing plain-LaTeX response format.
+        let response = if self.remote {
+            let normalized = draft.as_ref().map(OcrDraft::render_normalized_latex);
+            serde_json::json!({
+                "format": "ocr-structured-response-v1",
+                "durationMs": self.started_at.elapsed().as_millis() as u64,
+                "rawModelResponse": self.raw_response.as_deref(),
+                "rawLatex": if draft.is_some() { Some(rendered) } else { None },
+                "latex": normalized.as_ref().map(|value| &value.latex),
+                "normalizationNotes": normalized.as_ref().map(|value| &value.applied_rules),
+            })
+            .to_string()
+        } else if draft.is_some() {
             rendered
         } else {
             String::new()

@@ -8,8 +8,8 @@ use tokio::time::Instant;
 
 use super::{
     http_stream::{
-        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
-        append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
+        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, Timeouts, append_bounded, build_client,
+        cloud_ocr_instruction, map_http_error, parse_cloud_ocr_transcript_json, race_cancel,
         read_sse_stream, run_async, validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
@@ -23,7 +23,7 @@ use super::{
 pub const PROVIDER_ID: &str = "gemini";
 pub const RECIPIENT_ID: &str = "generativelanguage.googleapis.com";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const PRICE_VERSION: &str = "2026-12-12";
+pub const PRICE_VERSION: &str = "2026-12-18";
 
 pub struct GeminiProvider {
     models: Vec<ModelSpec>,
@@ -136,7 +136,7 @@ impl GeminiProvider {
             }
             Input::Transcribe { image } => {
                 system_prompt.push('\n');
-                system_prompt.push_str(OCR_JSON_FORMAT_INSTRUCTION);
+                system_prompt.push_str(&cloud_ocr_instruction());
                 contents.push(json!({
                     "role": "user",
                     "parts": [
@@ -158,7 +158,7 @@ impl GeminiProvider {
         }
 
         // Stateless streaming call with explicit systemInstruction, no tools exposed.
-        json!({
+        let mut payload = json!({
             "systemInstruction": {
                 "parts": [{ "text": system_prompt }],
             },
@@ -166,7 +166,13 @@ impl GeminiProvider {
             "generationConfig": {
                 "maxOutputTokens": request.output_cap,
             },
-        })
+        });
+        if matches!(request.input, Input::Transcribe { .. }) {
+            payload["generationConfig"]["responseMimeType"] = json!("application/json");
+            payload["generationConfig"]["responseJsonSchema"] =
+                super::http_stream::cloud_ocr_json_schema();
+        }
+        payload
     }
 
     async fn run_request(
@@ -232,6 +238,18 @@ impl GeminiProvider {
                 let value: Value =
                     serde_json::from_str(trimmed).map_err(|_| ProviderError::MalformedResponse)?;
 
+                if let Some(mut usage) = extract_usage(&value, estimate.image_units) {
+                    usage.final_report = stop_reason.is_some()
+                        || value
+                            .pointer("/candidates/0/finishReason")
+                            .and_then(Value::as_str)
+                            .is_some()
+                        || value
+                            .pointer("/promptFeedback/blockReason")
+                            .and_then(Value::as_str)
+                            .is_some();
+                    final_usage = Some(usage);
+                }
                 if value.get("error").is_some() {
                     return Err(if saw_delta {
                         ProviderError::IncompleteResponse
@@ -245,10 +263,6 @@ impl GeminiProvider {
                     .is_some()
                 {
                     return Err(ProviderError::Refused);
-                }
-
-                if let Some(usage) = extract_usage(&value, estimate.image_units) {
-                    final_usage = Some(usage);
                 }
 
                 if let Some(candidate) = value.pointer("/candidates/0") {
@@ -296,6 +310,12 @@ impl GeminiProvider {
             })
             .await;
 
+        if let Some(usage) = final_usage {
+            emit(Event::Usage(usage));
+        }
+        if is_ocr && !ocr_buffer.is_empty() {
+            emit(Event::OcrRaw(ocr_buffer.clone()));
+        }
         stream_result?;
         let reason = stop_reason.ok_or(if saw_delta {
             ProviderError::IncompleteResponse
@@ -304,16 +324,11 @@ impl GeminiProvider {
         })?;
 
         if is_ocr && reason == StopReason::Complete {
-            let transcript = parse_ocr_transcript_json(&ocr_buffer)?;
+            let transcript = parse_cloud_ocr_transcript_json(&ocr_buffer)?;
             let draft = OcrDraft::bind(transcript, authorized, model)
                 .ok_or(ProviderError::MalformedResponse)?;
             cancel.check()?;
             emit(Event::OcrDraft(draft));
-        }
-
-        if let Some(mut usage) = final_usage {
-            usage.final_report = true;
-            emit(Event::Usage(usage));
         }
         cancel.check()?;
         Ok(reason)
@@ -326,23 +341,16 @@ fn extract_usage(payload: &Value, image_units: Option<u32>) -> Option<Usage> {
         .get("promptTokenCount")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok());
-    let candidate_tokens = usage
-        .get("candidatesTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let candidate_tokens = usage.get("candidatesTokenCount").and_then(Value::as_u64);
     // Gemini bills thinking tokens under the output token rate alongside candidatesTokenCount.
-    let thought_tokens = usage
-        .get("thoughtsTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_sum = candidate_tokens.saturating_add(thought_tokens);
-    let output_tokens = if usage.get("candidatesTokenCount").is_some()
-        || usage.get("thoughtsTokenCount").is_some()
-    {
-        u32::try_from(output_sum).ok()
-    } else {
-        None
+    let thought_tokens = match usage.get("thoughtsTokenCount") {
+        Some(value) => value.as_u64(),
+        None => Some(0),
     };
+    let output_tokens = candidate_tokens
+        .zip(thought_tokens)
+        .and_then(|(tokens, thoughts)| tokens.checked_add(thoughts))
+        .and_then(|tokens| u32::try_from(tokens).ok());
     if input_tokens.is_none() && output_tokens.is_none() {
         return None;
     }
@@ -361,7 +369,7 @@ fn vision_limits() -> ImageLimits {
         max_edge: ocr::MAX_EDGE,
         max_pixels: ocr::MAX_PIXELS,
         media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
-        token_model: ImageTokenModel::GeminiTiles768,
+        token_model: ImageTokenModel::GeminiAspectTiles,
     }
 }
 

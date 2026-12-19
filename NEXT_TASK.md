@@ -1,22 +1,24 @@
-# MathNotes · v10.3.2 · przerwa na zewnętrzną recenzję ChatGPT
+# MathNotes · v10.4 · przekazanie do recenzji ChatGPT
 
-**Stan 18 grudnia 2026.** Zakończono etap **v10.3.2 (uproszczenie nagłówka biblioteki i poprawka bezpieczeństwa OCR)** na gałęzi `review/v10.3.2` (utworzonej z `review/v10.3.1` `f7af105`). Oczekuje na niezależną recenzję ChatGPT i akceptację właściciela. **Nie scalać do `master` przed odbiorem. Nie zaczynać `v10.4` (OCR chmurowy) przed odbiorem i osobną zgodą właściciela.** Budżet zewnętrznych API = **0 USD**, bez pobierania modeli i bez prywatnych danych w Git.
+**19 grudnia 2026.** Gałąź `review/v10.4` utworzona na podstawie `review/v10.3.2` (`a3fef58`). Właściciel zlecił Cloud OCR i dokumentację portfolio wraz z planem przyszłych silników ink/annotation. Budżet zewnętrznych API w sesji implementacyjnej = **0 USD**, bez przesyłania prywatnych zdjęć i bez pobierania modeli.
 
 ## Materiał do recenzji
 
-- [Porównanie z review/v10.3.1](https://github.com/Mufinka69/MathNotes/compare/review/v10.3.1...review/v10.3.2). Baza `f7af105` (`review/v10.3.1`), commit implementacji i testów `e3f0518f4b0551673d8fbdad208ed6494da18650`. Kolejny commit zawiera dokumentację, raporty i zrzuty ekranu. Zdalny stan gałęzi: `git ls-remote origin refs/heads/review/v10.3.2`.
-- **Zrzuty ekranu (dane syntetyczne · natywny WebKitGTK):** [biblioteka przed (`v10.3.1`)](reports/v10.3.2/before/biblioteka-edytor.png) · [biblioteka po (`v10.3.2`)](reports/v10.3.2/after/biblioteka-edytor.png) · [rozwinięta wyszukiwarka (`v10.3.2`)](reports/v10.3.2/after/biblioteka-szukaj.png).
-- [Uruchomienie](README.md) · [Roadmapa v10.2–v16](docs/ROADMAP.md) · [Wyniki i odtworzenie prób](reports/TEST_RESULTS.md) · [Architektura](reports/ARCHITECT.md) · [Raport przeglądu](reports/REVIEWER.md).
+- [Porównanie zmian](https://github.com/Mufinka69/MathNotes/compare/review/v10.3.2...review/v10.4).
+- [README](README.md) · [Cloud OCR, źródła, konfiguracja i benchmark](docs/CLOUD_OCR.md) · [AI-assisted development](docs/AI_DEVELOPMENT.md).
+- [Architektura](reports/ARCHITECT.md) · [Przegląd wewnętrzny](reports/REVIEWER.md) · [Wyniki wykonanych prób](reports/TEST_RESULTS.md) · [Roadmapa](docs/ROADMAP.md).
+- [Zrzuty z bieżącego natywnego wydania](reports/v10.4/) (dane syntetyczne, bez kluczy i bez płatnych wywołań).
+- Pełny SHA końcowy można zweryfikować przez `git rev-parse HEAD` oraz `git ls-remote origin refs/heads/review/v10.4`. Przed scaleniem porównać obydwa.
 
-## Zrealizowany zakres v10.3.2
+## Zakres
 
-1. **Kompaktowy nagłówek biblioteki:** jednowierszowy nagłówek (`Biblioteka` po lewej + 4 jednorodne ikony z podpowiedziami hover/focus po prawej: `Szukaj — Ctrl+P`, `Nowa notatka`, `Nowy folder`, `Importuj dokument`). Usunięto duży przycisk „Nowa notatka” i stale widoczną wyszukiwarkę; zachowano kolorystykę aplikacji i poprawność układu już przy `176 px`.
-2. **Rozwijana wyszukiwarka:** domyślnie ukryta, rozwijana lupą lub `Ctrl+P` bezpośrednio pod nagłówkiem biblioteki, zamykana `Escape` (z poszanowaniem otwartych nadrzędnych menu i okien) oraz przywracająca zapisaną pozycję przewijania bez kolizji z edytorem.
-3. **Zachowana nawigacja:** breadcrumbs pod nagłówkiem biblioteki, drzewo folderów z oddzielnym zaznaczaniem i rozwijaniem, menu kontekstowe, drag & drop, ulubione, ostatnie, kosz, przycisk zwijania w lewym górnym rogu, regulowana szerokość i brak formularza „Tytuł i folder”.
-4. **Poprawka bezpieczeństwa OCR:** potwierdzono i naprawiono lukę utraty niewyeksportowanej transkrypcji bez ręcznej edycji. Niewyeksportowany wynik OCR jest teraz traktowany jako niezapisane dane we wszystkich ścieżkach (import kolejnego zdjęcia, wczytanie próbki, ponowne uruchomienie OCR, błąd importu, zamykanie okna), przy zachowaniu anulowania aktywnej inferencji i pełnych testach regresji.
+Natychmiastowo dostępne w trybie lokalnym pozostają notatki i biblioteka, edycja, PDF, eksport i eksperymentalny Ollama. Chmurowa ścieżka używa istniejącego ProviderRegistry, zgód, budżetu, historii i magazynu sekretów. Nowy port OCR dopuszcza wyłącznie kanoniczny PNG odpowiadający podglądowi. Budżet uruchomienia jest domyślnie zerowy. Rezerwację i koszt ostatniego żądania wyświetla UI. Klucz konfiguruje się w polu OCR, a zapis wykonuje Rust w systemowym store. Płatna próba wymaga oddzielnej zgody i odpowiednio skonfigurowanego konta API.
 
-## Blokady i warunki kolejnego etapu
+Benchmark importuje lokalne próby po SHA-256 z zachowaniem frozen split i właścicielskich referencji. Nie wykonano pomiaru jakości chmury. Roadmapa i wymagania obejmują v10.6 Digital Ink Engine oraz v10.7 Document Annotation Engine bez ich implementacji.
 
-- **Zatrzymanie przed `v10.4`:** wymagana niezależna recenzja ChatGPT i akceptacja właściciela dla `review/v10.3.2` przed rozpoczęciem `v10.4` (OCR chmurowy OpenAI, Anthropic, Gemini) oraz przed scaleniem do `master`.
-- **Brak zmian schematu i backendu:** profil użytkownika pozostaje na schemacie SQLite `10` bez naruszania danych użytkownika.
-- **Pozostałe ograniczenia:** próby z żywym modelem Ollama, prywatnym keyringiem, izolowanym składem Tectonic (brak przypiętego profilu Arch) oraz Ubuntu 24.04 / Windows nie były uruchamiane w tym cyklu.
+## Blokady i warunki kolejnej pracy
+
+- Niezależna zewnętrzna recenzja ChatGPT i akceptacja właściciela pozostają otwarte. **Nie scalać do master, nie rozpoczynać v10.5.**
+- Rzeczywiste integracyjne próby providerów, rachunki i jakość na rzeczywistych odręcznych notatkach wymagają osobnej zgody właściciela na dane, budżet i protokół.
+- Przed wydaniem sprawdzić aktualność cenników (w tym zapowiedziane zmiany Gemini 4 w styczniu 2027), dostępność modeli na koncie, limity operatorów i politykę retencji.
+- Odbiór wydaniowy LaTeX oraz środowiska Ubuntu/Windows pozostają osobne. Szczegóły niewykonanych i wykonanych prób w raporcie TEST_RESULTS.

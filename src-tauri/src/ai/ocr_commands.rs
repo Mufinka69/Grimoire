@@ -1,6 +1,5 @@
 //! Native IPC commands for T30 OCR image preparation, model catalog, local
-//! preflight cost estimation, and the local-only Ollama loopback OCR pipeline.
-//! Performs zero external network calls.
+//! preflight estimation and consent-gated local/cloud OCR pipelines.
 
 use std::{
     collections::HashMap,
@@ -18,7 +17,7 @@ use crate::{library_commands, storage};
 
 use super::{
     anthropic::AnthropicProvider,
-    chat::{Chat, Failure, Status},
+    chat::{Chat, CostKind, Failure, Status},
     context::{PreparedOcr, Target},
     gemini::GeminiProvider,
     ocr::{Block, Image, ImageError, ImageMediaType, ImagePrepareOptions, PixelRect, Rotation},
@@ -28,14 +27,31 @@ use super::{
         self, DeterministicProvider, Execution, Input, ModelSpec, Provider, ProviderError,
         ProviderRegistry, Request,
     },
+    secrets::{BlockingCredentials, SystemCredentialStore},
 };
 
 const MAX_BASE64_INPUT_BYTES: usize = 12 * 1024 * 1024;
-const MAX_PENDING_LOCAL_OCR: usize = 4;
+const MAX_PENDING_OCR: usize = 4;
 
-struct PendingLocalOcr {
+#[derive(Clone)]
+struct PendingOcr {
     chat: Arc<Chat<'static, ProviderRegistry>>,
     prepared: Arc<PreparedOcr>,
+}
+
+#[derive(Default)]
+struct OcrQueue {
+    pending: HashMap<Uuid, PendingOcr>,
+    active: HashMap<Uuid, PendingOcr>,
+}
+
+impl OcrQueue {
+    fn insert(&mut self, id: Uuid, entry: PendingOcr) {
+        if self.pending.len() >= MAX_PENDING_OCR {
+            self.pending.clear();
+        }
+        self.pending.insert(id, entry);
+    }
 }
 
 /// Process-local state holding verified discovered Ollama models (with pinned
@@ -48,8 +64,7 @@ pub(crate) struct LocalOllamaOcrState {
     config_error: Option<String>,
     isolated_verified_live: Mutex<bool>,
     discovered: Mutex<Vec<ModelSpec>>,
-    pending: Mutex<HashMap<Uuid, PendingLocalOcr>>,
-    active: Mutex<HashMap<Uuid, PendingLocalOcr>>,
+    queue: Mutex<OcrQueue>,
 }
 
 impl Default for LocalOllamaOcrState {
@@ -133,8 +148,7 @@ impl LocalOllamaOcrState {
             config_error,
             isolated_verified_live: Mutex::new(false),
             discovered: Mutex::new(Vec::new()),
-            pending: Mutex::new(HashMap::new()),
-            active: Mutex::new(HashMap::new()),
+            queue: Mutex::new(OcrQueue::default()),
         }
     }
 
@@ -155,8 +169,7 @@ impl LocalOllamaOcrState {
             config_error: None,
             isolated_verified_live: Mutex::new(false),
             discovered: Mutex::new(Vec::new()),
-            pending: Mutex::new(HashMap::new()),
-            active: Mutex::new(HashMap::new()),
+            queue: Mutex::new(OcrQueue::default()),
         }
     }
 
@@ -276,11 +289,13 @@ pub(crate) struct OcrCatalogEntry {
     pub model_version: Option<String>,
     pub execution: &'static str,
     pub supports_vision: bool,
+    pub structured_output: bool,
+    pub output_limit: u32,
     pub requires_credential: bool,
     pub price_version: Option<String>,
     pub input_microusd_per_million: Option<u64>,
     pub output_microusd_per_million: Option<u64>,
-    /// Remote providers remain gated until R04 and O03 quality/budget approval.
+    /// Native dispatch is available subject to the manifest and budget gates.
     pub live_enabled: bool,
 }
 
@@ -352,8 +367,35 @@ fn default_registry() -> ProviderRegistry {
     .expect("built-in catalog has unique targets")
 }
 
+fn cloud_price_current(model_id: &str) -> bool {
+    // Google announced paid Gemini 4 cache writes from 2027-01-12. Until a
+    // reviewed price/configuration update, prevent that model's dispatch.
+    model_id != "gemini-4-neon"
+        || std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_ok_and(|elapsed| elapsed.as_secs() < 1_799_712_000)
+}
+
+fn cloud_ocr_enabled(spec: &ModelSpec) -> bool {
+    spec.execution == Execution::Remote
+        && spec.requires_credential
+        && spec.image_limits.is_some()
+        && spec.pricing.is_some()
+        && spec.price_version.is_some()
+        && cloud_price_current(&spec.model_id)
+        && matches!(
+            (spec.provider_id.as_str(), spec.model_id.as_str()),
+            (
+                "openai",
+                "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6-luna" | "gpt-6.3-astra"
+            ) | ("anthropic", "claude-sonnet-5-5" | "claude-opus-5-5")
+                | ("gemini", "gemini-4-neon" | "gemini-3.5-flash-lite")
+        )
+}
+
 fn map_catalog_entry(spec: &ModelSpec, verified_local_ollama: bool) -> OcrCatalogEntry {
-    let live_enabled = (spec.provider_id == provider::PROVIDER_ID && !spec.requires_credential)
+    let live_enabled = cloud_ocr_enabled(spec)
+        || (spec.provider_id == provider::PROVIDER_ID && !spec.requires_credential)
         || (verified_local_ollama
             && spec.provider_id == ollama::PROVIDER_ID
             && spec.execution == Execution::Local
@@ -369,6 +411,9 @@ fn map_catalog_entry(spec: &ModelSpec, verified_local_ollama: bool) -> OcrCatalo
             Execution::Remote => "remote",
         },
         supports_vision: spec.image_limits.is_some(),
+        structured_output: spec.image_limits.is_some()
+            && (cloud_ocr_enabled(spec) || verified_local_ollama),
+        output_limit: spec.output_limit.min(6144),
         requires_credential: spec.requires_credential,
         price_version: spec.price_version.clone(),
         input_microusd_per_million: spec.pricing.map(|p| p.input_microusd_per_million),
@@ -521,6 +566,8 @@ pub(crate) struct OllamaOcrManifestDto {
     pub input_tokens_estimate: u32,
     pub image_units_estimate: Option<u32>,
     pub cost_estimate_microusd: u64,
+    pub reserved_microusd: u64,
+    pub price_version: Option<String>,
     pub policy_version: String,
     pub schema_version: String,
 }
@@ -575,6 +622,10 @@ pub(crate) struct OllamaOcrRunDto {
     pub attempt_id: String,
     pub status: &'static str,
     pub duration_ms: u64,
+    pub actual_cost_microusd: Option<u64>,
+    pub cost_kind: Option<CostKind>,
+    pub usage: Option<serde_json::Value>,
+    pub raw_model_response: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -778,8 +829,12 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
         chat.prepare_ocr_target(conversation, &target, image, input.output_cap)
             .map_err(map_chat_failure)?,
     );
+    enqueue_manifest(&state.queue, chat, prepared)
+}
+
+fn manifest_dto(prepared: &PreparedOcr) -> OllamaOcrManifestDto {
     let manifest = prepared.manifest();
-    let dto = OllamaOcrManifestDto {
+    OllamaOcrManifestDto {
         attempt_id: manifest.attempt.to_string(),
         manifest_hash: prepared.hash().to_owned(),
         provider_id: manifest.target.provider.clone(),
@@ -795,20 +850,24 @@ pub(crate) fn prepare_ollama_manifest_with_profile(
         input_tokens_estimate: manifest.input_tokens_estimate,
         image_units_estimate: manifest.image_units_estimate,
         cost_estimate_microusd: manifest.cost_estimate_microusd.unwrap_or(0),
+        reserved_microusd: manifest.reserved_microusd,
+        price_version: manifest.price_version.clone(),
         policy_version: manifest.policy_version.clone(),
         schema_version: manifest.schema_version.clone(),
-    };
-    let attempt_id = manifest.attempt;
-    let mut pending = state.pending.lock().map_err(|_| {
-        OcrCommandError::new(
-            "storageUnavailable",
-            "Błąd kolejki lokalnych manifestów OCR.",
-        )
-    })?;
-    if pending.len() >= MAX_PENDING_LOCAL_OCR {
-        pending.clear();
     }
-    pending.insert(attempt_id, PendingLocalOcr { chat, prepared });
+}
+
+fn enqueue_manifest(
+    queue: &Mutex<OcrQueue>,
+    chat: Arc<Chat<'static, ProviderRegistry>>,
+    prepared: Arc<PreparedOcr>,
+) -> Result<OllamaOcrManifestDto, OcrCommandError> {
+    let dto = manifest_dto(&prepared);
+    let id = prepared.manifest().attempt;
+    queue
+        .lock()
+        .map_err(|_| OcrCommandError::new("storageUnavailable", "Błąd kolejki OCR."))?
+        .insert(id, PendingOcr { chat, prepared });
     Ok(dto)
 }
 
@@ -822,26 +881,35 @@ pub(crate) fn run_ollama_ocr_dto(
             config_err.clone(),
         ));
     }
+    run_ocr_dto(&state.queue, input, false)
+}
+
+fn run_ocr_dto(
+    queue: &Mutex<OcrQueue>,
+    input: RunOllamaOcrInput,
+    cloud: bool,
+) -> Result<OllamaOcrRunDto, OcrCommandError> {
     if !input.confirmed_by_user {
         return Err(OcrCommandError::new(
             "unapproved",
-            "Wymagana jest jawna ręczna zgoda użytkownika przed uruchomieniem lokalnego OCR.",
+            "Wymagana jest jawna ręczna zgoda użytkownika przed uruchomieniem OCR.",
         ));
     }
     let attempt_id = Uuid::parse_str(&input.attempt_id).map_err(|_| {
         OcrCommandError::new("invalidRequest", "Nieprawidłowy identyfikator próby OCR.")
     })?;
     let entry = {
-        let mut pending = state.pending.lock().map_err(|_| {
-            OcrCommandError::new(
-                "storageUnavailable",
-                "Błąd kolejki lokalnych manifestów OCR.",
-            )
-        })?;
-        match pending.get(&attempt_id) {
-            Some(found) if found.prepared.hash() == input.manifest_hash => {
-                pending.remove(&attempt_id).unwrap()
-            }
+        let mut queue = queue
+            .lock()
+            .map_err(|_| OcrCommandError::new("storageUnavailable", "Błąd kolejki OCR."))?;
+        if queue.active.len() >= 4 {
+            return Err(OcrCommandError::new(
+                "busy",
+                "Zbyt wiele aktywnych prób OCR.",
+            ));
+        }
+        match queue.pending.get(&attempt_id) {
+            Some(found) if found.prepared.hash() == input.manifest_hash => {}
             Some(_) => {
                 return Err(OcrCommandError::new(
                     "unapproved",
@@ -855,29 +923,20 @@ pub(crate) fn run_ollama_ocr_dto(
                 ));
             }
         }
+        let entry = queue.pending.remove(&attempt_id).unwrap();
+        queue.active.insert(attempt_id, entry.clone());
+        entry
     };
-    {
-        let mut active = state.active.lock().map_err(|_| {
-            OcrCommandError::new("storageUnavailable", "Błąd rejestru aktywnych prób OCR.")
-        })?;
-        active.insert(
-            attempt_id,
-            PendingLocalOcr {
-                chat: Arc::clone(&entry.chat),
-                prepared: Arc::clone(&entry.prepared),
-            },
-        );
-    }
     let started_at = Instant::now();
     let result = (|| -> Result<OllamaOcrRunDto, OcrCommandError> {
         let approval = entry
             .chat
             .approve_ocr(&entry.prepared)
-            .map_err(map_chat_failure)?;
+            .map_err(|err| map_run_failure(err, cloud))?;
         let outcome = entry
             .chat
             .send_ocr(&entry.prepared, approval)
-            .map_err(map_chat_failure)?;
+            .map_err(|err| map_run_failure(err, cloud))?;
         let duration_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let status = match outcome.attempt.status {
             Status::Complete => "complete",
@@ -932,6 +991,16 @@ pub(crate) fn run_ollama_ocr_dto(
                 attempt_id: outcome.attempt.id.to_string(),
                 status,
                 duration_ms,
+                actual_cost_microusd: outcome.attempt.actual_cost_microusd,
+                cost_kind: outcome.attempt.cost_kind,
+                usage: outcome.attempt.usage,
+                raw_model_response: if cloud {
+                    serde_json::from_str::<serde_json::Value>(&outcome.attempt.response)
+                        .ok()
+                        .and_then(|value| value["rawModelResponse"].as_str().map(str::to_owned))
+                } else {
+                    None
+                },
                 failure: None,
                 failure_message: None,
                 latex: Some(normalized.latex),
@@ -950,12 +1019,28 @@ pub(crate) fn run_ollama_ocr_dto(
                 }),
             });
         }
-        let failure_message =
-            describe_attempt_failure(outcome.attempt.status, outcome.attempt.failure.as_deref());
+        let failure_message = if cloud {
+            Some(
+                cloud_failure_message(outcome.attempt.status, outcome.attempt.failure.as_deref())
+                    .to_owned(),
+            )
+        } else {
+            describe_attempt_failure(outcome.attempt.status, outcome.attempt.failure.as_deref())
+        };
         Ok(OllamaOcrRunDto {
             attempt_id: outcome.attempt.id.to_string(),
             status,
             duration_ms,
+            actual_cost_microusd: outcome.attempt.actual_cost_microusd,
+            cost_kind: outcome.attempt.cost_kind,
+            usage: outcome.attempt.usage,
+            raw_model_response: if cloud {
+                serde_json::from_str::<serde_json::Value>(&outcome.attempt.response)
+                    .ok()
+                    .and_then(|value| value["rawModelResponse"].as_str().map(str::to_owned))
+            } else {
+                None
+            },
             failure: outcome.attempt.failure,
             failure_message,
             latex: None,
@@ -966,8 +1051,11 @@ pub(crate) fn run_ollama_ocr_dto(
             origin: None,
         })
     })();
-    if let Ok(mut active) = state.active.lock() {
-        active.remove(&attempt_id);
+    if result.is_err() {
+        let _ = entry.chat.cancel_ocr(&entry.prepared);
+    }
+    if let Ok(mut queue) = queue.lock() {
+        queue.active.remove(&attempt_id);
     }
     result
 }
@@ -976,19 +1064,25 @@ pub(crate) fn cancel_ollama_ocr_dto(
     state: &LocalOllamaOcrState,
     attempt_id: &str,
 ) -> Result<bool, OcrCommandError> {
+    cancel_ocr_dto(&state.queue, attempt_id)
+}
+
+fn cancel_ocr_dto(queue: &Mutex<OcrQueue>, attempt_id: &str) -> Result<bool, OcrCommandError> {
     let id = Uuid::parse_str(attempt_id).map_err(|_| {
         OcrCommandError::new("invalidRequest", "Nieprawidłowy identyfikator próby OCR.")
     })?;
-    if let Ok(active) = state.active.lock()
-        && let Some(entry) = active.get(&id)
-    {
-        let _ = entry.chat.cancel_ocr(&entry.prepared);
-        return Ok(true);
-    }
-    if let Ok(mut pending) = state.pending.lock()
-        && let Some(entry) = pending.remove(&id)
-    {
-        let _ = entry.chat.cancel_ocr(&entry.prepared);
+    let mut queue = queue
+        .lock()
+        .map_err(|_| OcrCommandError::new("storageUnavailable", "Błąd kolejki OCR."))?;
+    let entry = queue
+        .pending
+        .remove(&id)
+        .or_else(|| queue.active.get(&id).cloned());
+    if let Some(entry) = entry {
+        entry
+            .chat
+            .cancel_ocr(&entry.prepared)
+            .map_err(map_chat_failure)?;
         return Ok(true);
     }
     Ok(false)
@@ -1076,6 +1170,284 @@ pub(crate) async fn ai_ocr_ollama_cancel(
     .await
 }
 
+/// One process-wide session and one bounded queue for all cloud targets.
+/// Budget values are read once at startup, never from untrusted IPC input.
+pub(crate) struct CloudOcrState {
+    session_budget: u64,
+    request_budget: u64,
+    session: Mutex<Option<Arc<Chat<'static, ProviderRegistry>>>>,
+    queue: Mutex<OcrQueue>,
+}
+
+impl Default for CloudOcrState {
+    fn default() -> Self {
+        let read_budget = |name| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value <= 9_007_199_254_740_991)
+                .unwrap_or(0)
+        };
+        let session_budget = read_budget("MATHNOTES_CLOUD_OCR_BUDGET_MICROUSD");
+        let request_budget =
+            read_budget("MATHNOTES_CLOUD_OCR_REQUEST_MICROUSD").min(session_budget);
+        Self {
+            session_budget,
+            request_budget,
+            session: Mutex::new(None),
+            queue: Mutex::new(OcrQueue::default()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CloudBudgetDto {
+    session_budget_microusd: u64,
+    request_budget_microusd: u64,
+    remaining_microusd: u64,
+}
+
+impl CloudOcrState {
+    #[cfg(test)]
+    pub(super) fn with_test_budget(session_budget: u64, request_budget: u64) -> Self {
+        Self {
+            session_budget,
+            request_budget,
+            session: Mutex::new(None),
+            queue: Mutex::new(OcrQueue::default()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_test_attempt(&self, id: &str) -> Result<bool, OcrCommandError> {
+        cancel_ocr_dto(&self.queue, id)
+    }
+
+    fn budget(&self) -> Result<CloudBudgetDto, OcrCommandError> {
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| map_chat_failure(Failure::Storage))?;
+        let remaining_microusd = match session.as_ref() {
+            Some(chat) => chat.remaining_budget().map_err(map_chat_failure)?,
+            None => self.session_budget,
+        };
+        Ok(CloudBudgetDto {
+            session_budget_microusd: self.session_budget,
+            request_budget_microusd: self.request_budget,
+            remaining_microusd,
+        })
+    }
+
+    fn session(
+        &self,
+        profile: &storage::Profile,
+        credentials: Arc<SystemCredentialStore>,
+    ) -> Result<Arc<Chat<'static, ProviderRegistry>>, OcrCommandError> {
+        let mut session = self
+            .session
+            .lock()
+            .map_err(|_| map_chat_failure(Failure::Storage))?;
+        if let Some(chat) = session.as_ref() {
+            return Ok(Arc::clone(chat));
+        }
+        let conn = profile
+            .open_ai_connection()
+            .map_err(|_| map_chat_failure(Failure::Storage))?;
+        let registry = default_registry();
+        let chat = Arc::new(
+            Chat::with_remote_registry_owned(
+                Arc::new(Mutex::new(conn)),
+                registry,
+                Arc::new(BlockingCredentials(credentials)),
+                self.session_budget,
+            )
+            .map_err(map_chat_failure)?,
+        );
+        *session = Some(Arc::clone(&chat));
+        Ok(chat)
+    }
+}
+
+fn map_run_failure(error: Failure, cloud: bool) -> OcrCommandError {
+    if !cloud {
+        return map_chat_failure(error);
+    }
+    match error {
+        Failure::Budget => OcrCommandError::new(
+            "budget",
+            "Przekroczono limit kosztu żądania lub pozostały budżet sesji OCR.",
+        ),
+        Failure::Credential(err) => {
+            let error: super::secrets_commands::CredentialCommandError = err.into();
+            OcrCommandError::new(error.code, error.message)
+        }
+        Failure::Provider(err) => OcrCommandError::new(
+            err.code(),
+            cloud_failure_message(Status::Failed, Some(err.code())),
+        ),
+        _ => map_chat_failure(error),
+    }
+}
+
+fn cloud_failure_message(status: Status, failure: Option<&str>) -> &'static str {
+    match (status, failure) {
+        (Status::Limited, _) => {
+            "Model wyczerpał limit wyjścia przed zakończeniem transkrypcji. Zwiększ limit lub przytnij obraz."
+        }
+        (Status::Cancelled, _) => "Anulowano żądanie. Dostawca mógł już naliczyć koszt.",
+        (_, Some("authentication")) => {
+            "API odrzuciło klucz lub uprawnienia do modelu. Sprawdź konto API i klucz."
+        }
+        (_, Some("rate_limited")) => {
+            "Dostawca ograniczył liczbę żądań lub dostępny limit API. Spróbuj później."
+        }
+        (_, Some("transport")) => "Błąd połączenia z API lub przekroczony czas odpowiedzi.",
+        (_, Some("incomplete_response" | "incompleteStream")) => {
+            "Przerwano odpowiedź API przed zakończeniem."
+        }
+        (_, Some("malformed_response" | "malformedResponse")) => {
+            "Odpowiedź modelu nie spełnia schematu OCR."
+        }
+        (_, Some("refused")) => "Model odmówił transkrypcji obrazu.",
+        (_, Some("image_limit" | "context_limit")) => {
+            "Obraz lub żądanie przekracza limit wybranego modelu."
+        }
+        (_, Some("unknown_model")) => "Model nie jest dostępny na koncie API.",
+        _ => "Nie udało się zakończyć chmurowej transkrypcji OCR.",
+    }
+}
+
+pub(super) fn prepare_cloud_manifest(
+    state: &CloudOcrState,
+    chat: Arc<Chat<'static, ProviderRegistry>>,
+    input: EstimateOcrInput,
+) -> Result<OllamaOcrManifestDto, OcrCommandError> {
+    let registry = default_registry();
+    if !registry.models().iter().any(|spec| {
+        cloud_ocr_enabled(spec)
+            && spec.provider_id == input.provider_id
+            && spec.recipient_id == input.recipient_id
+            && spec.model_id == input.model_id
+    }) {
+        return Err(OcrCommandError::new(
+            "unknownModel",
+            "Brak zweryfikowanego modelu chmurowego i cennika.",
+        ));
+    }
+    if input.prepared_base64.is_empty() || input.prepared_base64.len() > MAX_BASE64_INPUT_BYTES {
+        return Err(ImageError::ByteLimit.into());
+    }
+    if input.media_type != "image/png" {
+        return Err(ImageError::InvalidMedia.into());
+    }
+    let bytes = BASE64
+        .decode(input.prepared_base64.as_bytes())
+        .map_err(|_| ImageError::InvalidMedia)?;
+    let image = Image::from_cloud_preview(input.width, input.height, bytes)?;
+    let target = Target {
+        provider: input.provider_id,
+        recipient: input.recipient_id,
+        model: input.model_id,
+    };
+    let conversation = chat.create_conversation().map_err(map_chat_failure)?;
+    let prepared = Arc::new(
+        chat.prepare_ocr_target(conversation, &target, image, input.output_cap)
+            .map_err(|err| map_run_failure(err, true))?,
+    );
+    enqueue_manifest(&state.queue, chat, prepared)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_ocr_cloud_budget(
+    state: State<'_, Arc<CloudOcrState>>,
+) -> Result<CloudBudgetDto, OcrCommandError> {
+    let state = Arc::clone(state.inner());
+    spawn_os_blocking(move || state.budget(), map_chat_failure(Failure::Storage)).await
+}
+
+#[tauri::command]
+pub(crate) async fn ai_ocr_cloud_prepare_manifest(
+    app: AppHandle,
+    profile_state: State<'_, library_commands::ProfileState>,
+    state: State<'_, Arc<CloudOcrState>>,
+    credentials: State<'_, Arc<SystemCredentialStore>>,
+    input: EstimateOcrInput,
+) -> Result<OllamaOcrManifestDto, OcrCommandError> {
+    let profile = library_commands::get_profile(&app, &profile_state)
+        .await
+        .map_err(|err| OcrCommandError::new(err.code, err.message.into_owned()))?;
+    let state = Arc::clone(state.inner());
+    let credentials = Arc::clone(credentials.inner());
+    spawn_os_blocking(
+        move || {
+            let chat = state.session(&profile, credentials)?;
+            prepare_cloud_manifest(&state, chat, input)
+        },
+        OcrCommandError::new(
+            "storageUnavailable",
+            "Przerwano przygotowanie manifestu chmurowego.",
+        ),
+    )
+    .await
+}
+
+pub(super) fn run_cloud_ocr(
+    state: &CloudOcrState,
+    input: RunOllamaOcrInput,
+) -> Result<OllamaOcrRunDto, OcrCommandError> {
+    let id = Uuid::parse_str(&input.attempt_id)
+        .map_err(|_| OcrCommandError::new("invalidRequest", "Błędny identyfikator próby."))?;
+    {
+        let queue = state
+            .queue
+            .lock()
+            .map_err(|_| map_chat_failure(Failure::Storage))?;
+        if let Some(entry) = queue.pending.get(&id)
+            && !cloud_price_current(&entry.prepared.manifest().target.model)
+        {
+            return Err(OcrCommandError::new(
+                "priceChanged",
+                "Cennik modelu wymaga ponownej weryfikacji.",
+            ));
+        }
+        if let Some(entry) = queue.pending.get(&id)
+            && (state.request_budget == 0
+                || entry.prepared.manifest().reserved_microusd > state.request_budget)
+        {
+            return Err(map_run_failure(Failure::Budget, true));
+        }
+    }
+    run_ocr_dto(&state.queue, input, true)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_ocr_cloud_run(
+    state: State<'_, Arc<CloudOcrState>>,
+    input: RunOllamaOcrInput,
+) -> Result<OllamaOcrRunDto, OcrCommandError> {
+    let state = Arc::clone(state.inner());
+    spawn_os_blocking(
+        move || run_cloud_ocr(&state, input),
+        OcrCommandError::new("storageUnavailable", "Przerwano próbę OCR."),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn ai_ocr_cloud_cancel(
+    state: State<'_, Arc<CloudOcrState>>,
+    attempt_id: String,
+) -> Result<bool, OcrCommandError> {
+    let state = Arc::clone(state.inner());
+    spawn_os_blocking(
+        move || cancel_ocr_dto(&state.queue, &attempt_id),
+        map_chat_failure(Failure::Storage),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1088,17 +1460,17 @@ mod tests {
         assert!(
             catalog
                 .iter()
-                .any(|m| m.provider_id == "openai" && !m.live_enabled)
+                .any(|m| m.provider_id == "openai" && m.live_enabled)
         );
         assert!(
             catalog
                 .iter()
-                .any(|m| m.provider_id == "anthropic" && !m.live_enabled)
+                .any(|m| m.provider_id == "anthropic" && m.live_enabled)
         );
         assert!(
             catalog
                 .iter()
-                .any(|m| m.provider_id == "gemini" && !m.live_enabled)
+                .any(|m| m.provider_id == "gemini" && m.live_enabled)
         );
         assert!(
             catalog
@@ -1154,8 +1526,8 @@ mod tests {
             output_cap: 500,
         })
         .unwrap();
-        // 300x200 -> 1 OpenAI tile: 85 + 170 = 255 image tokens.
-        assert_eq!(est.image_units, Some(255));
+        // 300x200 -> 10 × 7 full-resolution patches × 1.2.
+        assert_eq!(est.image_units, Some(84));
         assert!(est.cost_estimate_microusd.unwrap() > 0);
         assert!(est.budget_debit_microusd.unwrap() >= est.cost_estimate_microusd.unwrap());
         assert_eq!(est.currency.as_deref(), Some("USD"));

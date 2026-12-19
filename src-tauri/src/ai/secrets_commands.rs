@@ -146,7 +146,7 @@ pub(crate) async fn remove_for<S: CredentialStore>(
 
 #[tauri::command]
 pub(crate) async fn ai_credential_status(
-    store: State<'_, SystemCredentialStore>,
+    store: State<'_, std::sync::Arc<SystemCredentialStore>>,
     input: ScopeInput,
 ) -> Result<CredentialStatusResponse, CredentialCommandError> {
     status_for(store.inner(), input).await
@@ -154,7 +154,7 @@ pub(crate) async fn ai_credential_status(
 
 #[tauri::command]
 pub(crate) async fn ai_credential_set(
-    store: State<'_, SystemCredentialStore>,
+    store: State<'_, std::sync::Arc<SystemCredentialStore>>,
     input: SetCredentialInput,
 ) -> Result<(), CredentialCommandError> {
     set_for(store.inner(), input).await
@@ -162,7 +162,7 @@ pub(crate) async fn ai_credential_set(
 
 #[tauri::command]
 pub(crate) async fn ai_credential_remove(
-    store: State<'_, SystemCredentialStore>,
+    store: State<'_, std::sync::Arc<SystemCredentialStore>>,
     input: ScopeInput,
 ) -> Result<(), CredentialCommandError> {
     remove_for(store.inner(), input).await

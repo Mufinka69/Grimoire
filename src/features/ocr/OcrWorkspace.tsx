@@ -21,6 +21,8 @@ import {
 import sampleImage from "../../../tests/fixtures/ocr/v0.1.0/images/pl-03.png?inline";
 import type {
   LocalOcrAdapter,
+  CloudOcrBudget,
+  OllamaOcrRunResult,
   NativeOcrPreparePort,
   OcrCostEstimate,
   OcrHistoryEntry,
@@ -51,7 +53,7 @@ import "./ocr.css";
 
 const MAX_TRANSCRIPT_LENGTH = 256 * 1024;
 const DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP = 6144;
-const LOCAL_OUTPUT_CAP_OPTIONS = [2048, 4096, 6144, 8192] as const;
+const LOCAL_OUTPUT_CAP_OPTIONS = [2048, 4096, 6144] as const;
 const MAX_HISTORY_ENTRIES = 20;
 
 const OCR_STRATEGY_OPTIONS: readonly { value: OcrStrategy; label: string; shortLabel: string; hint: string }[] = [
@@ -141,8 +143,8 @@ function modelKey(model: OcrModelOption) {
 }
 
 function formatMicroUsd(micro?: number, currency?: string) {
-  if (micro === undefined) return "nieznany (blokuje wysyłkę w limicie budżetu)";
-  if (micro === 0) return "0,0000 USD (lokalnie)";
+  if (micro == null) return "nieznany (blokuje wysyłkę w limicie budżetu)";
+  if (micro === 0) return "0,0000 USD";
   const dollars = micro / 1_000_000;
   return `${dollars.toFixed(6).replace(".", ",")} ${currency ?? "USD"}`;
 }
@@ -164,6 +166,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [image, setImage] = useState<InspectedLocalImage>();
   const [nativeEstimate, setNativeEstimate] = useState<OcrCostEstimate>();
   const [localOutputCap, setLocalOutputCap] = useState<number>(DEFAULT_LOCAL_OLLAMA_OUTPUT_CAP);
+  const [cloudOutputCap, setCloudOutputCap] = useState(4096);
+  const [cloudBudget, setCloudBudget] = useState<CloudOcrBudget>();
+  const [credentialStatus, setCredentialStatus] = useState<string>("Sprawdzanie magazynu sekretów…");
+  const [credentialBusy, setCredentialBusy] = useState(false);
+  const [lastCloudResult, setLastCloudResult] = useState<OllamaOcrRunResult>();
+  const keyRef = useRef<HTMLInputElement>(null);
+  const credentialGeneration = useRef(0);
   const [strategy, setStrategy] = useState<OcrStrategy>("full_page");
   const [localManifest, setLocalManifest] = useState<OllamaOcrManifest>();
   const [manifestBusy, setManifestBusy] = useState(false);
@@ -190,6 +199,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [cropDraft, setCropDraft] = useState({ x: "0", y: "0", width: "", height: "" });
 
   const active = useRef<AbortController | null>(null);
+  const manualModelChoice = useRef(false);
   const activeLocalAttemptId = useRef<string | null>(null);
   const activeExport = useRef(false);
   const currentManifestRef = useRef<OllamaOcrManifest | undefined>(undefined);
@@ -210,21 +220,73 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       && nativePort?.runOllamaOcr,
   );
 
+  const isCloud = selectedModel.execution === "remote" && selectedModel.liveEnabled
+    && Boolean(nativePort?.prepareCloudManifest && nativePort.runCloudOcr);
+  const usesManifest = isVerifiedLocalOllama || isCloud;
+  const outputCap = isCloud ? Math.min(cloudOutputCap, selectedModel.outputLimit ?? 4096) : localOutputCap;
+  const cancelNative = nativePort?.cancelOcr ?? nativePort?.cancelOllamaOcr;
+  const cloudScope = { providerId: selectedModel.providerId, recipientId: selectedModel.recipientId };
+
+  useEffect(() => {
+    if (!isCloud || !nativePort) return;
+    let cancelled = false;
+    const generation = ++credentialGeneration.current;
+    setCredentialStatus("Sprawdzanie magazynu sekretów…");
+    setLastCloudResult(undefined);
+    setCloudBudget(undefined);
+    void nativePort.credentialStatus?.(cloudScope).then((value) => {
+      if (!cancelled && generation === credentialGeneration.current) setCredentialStatus(value.status === "configured" ? "configured" : "missing");
+    }).catch((error) => {
+      if (!cancelled && generation === credentialGeneration.current) setCredentialStatus(displayError(error, "Magazyn sekretów niedostępny."));
+    });
+    void nativePort.cloudBudget?.().then((value) => {
+      if (!cancelled) setCloudBudget(value);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isCloud, selectedModel.providerId, selectedModel.recipientId, nativePort]);
+
+  async function updateCredential(remove: boolean) {
+    if (!nativePort || credentialBusy || !isCloud) return;
+    setCredentialBusy(true);
+    ++credentialGeneration.current;
+    invalidatePendingManifest();
+    try {
+      if (remove) {
+        await nativePort.removeCredential?.(cloudScope);
+      } else {
+        const apiKey = keyRef.current?.value ?? "";
+        if (keyRef.current) keyRef.current.value = "";
+        if (!apiKey) return;
+        await nativePort.setCredential?.({ ...cloudScope, apiKey });
+      }
+      const result = await nativePort.credentialStatus?.(cloudScope);
+      setCredentialStatus(result?.status ?? "missing");
+    } catch (error) {
+      setCredentialStatus(displayError(error, "Magazyn sekretów niedostępny."));
+    } finally {
+      setCredentialBusy(false);
+      setLastCloudResult(undefined);
+      setManifestGeneration((value) => value + 1);
+    }
+  }
+
   const manifestMatchesCurrent = Boolean(
     localManifest
       && image
-      && isVerifiedLocalOllama
+      && usesManifest
       && selectedModel.modelVersion
       && localManifest.imageSha256 === image.source.sha256
       && localManifest.width === image.source.width
       && localManifest.height === image.source.height
       && localManifest.mediaType === image.source.mediaType
+      && localManifest.providerId === selectedModel.providerId
+      && localManifest.recipientId === selectedModel.recipientId
       && localManifest.modelId === selectedModel.modelId
       && localManifest.modelVersion === selectedModel.modelVersion
-      && localManifest.outputCap === localOutputCap,
+      && localManifest.outputCap === outputCap,
   );
 
-  const currentBinding = isVerifiedLocalOllama
+  const currentBinding = usesManifest
     ? (manifestMatchesCurrent && localManifest ? `manifest::${localManifest.manifestHash}` : null)
     : (image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null);
   const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
@@ -237,8 +299,8 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     setLocalManifest(undefined);
     setApprovedBinding(null);
     setManifestError(null);
-    if (target && target.attemptId !== activeLocalAttemptId.current && nativePort?.cancelOllamaOcr) {
-      void nativePort.cancelOllamaOcr(target.attemptId).catch(() => {});
+    if (target && target.attemptId !== activeLocalAttemptId.current && cancelNative) {
+      void cancelNative(target.attemptId).catch(() => {});
     }
   }
 
@@ -247,7 +309,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     void nativePort.ollamaStatus().then((info) => setOllamaStatus(info)).catch(() => {});
   }
 
-  function mergeDiscoveredOllama(discovered: readonly OcrModelOption[]) {
+  function mergeDiscoveredOllama(discovered: readonly OcrModelOption[], select = true) {
     if (discovered.length === 0) return undefined;
     setCatalog((prev) => {
       const withoutOldOllama = prev.filter((item) => item.providerId !== "ollama");
@@ -255,7 +317,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     });
     const preferredVision = discovered.find((m) => m.supportsVision && m.liveEnabled && m.modelId.toLowerCase().includes("instruct"))
       ?? discovered.find((m) => m.supportsVision && m.liveEnabled);
-    if (preferredVision) {
+    if (preferredVision && select) {
       setSelectedKey(modelKey(preferredVision));
       invalidatePendingManifest();
     }
@@ -287,7 +349,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           void nativePort.discoverOllama().then((discovered) => {
             if (cancelled) return;
             refreshOllamaStatus();
-            mergeDiscoveredOllama(discovered);
+            mergeDiscoveredOllama(discovered, !manualModelChoice.current && !active.current);
           }).catch(() => {});
         }
       }).catch(() => {});
@@ -298,7 +360,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   // Automatic immutable manifest sealing whenever photo, model, or parameters change.
   // Any change immediately invalidates the prior manifest (on both frontend and Rust backend)
   // and resets user consent so conscious opt-in is always required for the exact current manifest.
-  const manifestParamsKey = isVerifiedLocalOllama && image && selectedModel.modelVersion
+  const manifestParamsKey = usesManifest && image && selectedModel.modelVersion
     ? JSON.stringify([
         image.source.sha256,
         image.source.width,
@@ -310,32 +372,35 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         selectedModel.recipientId,
         selectedModel.modelId,
         selectedModel.modelVersion,
-        localOutputCap,
+        outputCap,
         manifestGeneration,
       ])
     : null;
 
   useEffect(() => {
     invalidatePendingManifest();
-    if (!manifestParamsKey || !image || image.source.mediaType === "image/webp" || !isVerifiedLocalOllama || !nativePort?.prepareOllamaManifest || !selectedModel.modelVersion) {
+    if (!manifestParamsKey || !image || image.source.mediaType === "image/webp" || !usesManifest || !nativePort || !selectedModel.modelVersion) {
       setManifestBusy(false);
       return;
     }
     let cancelled = false;
     setManifestBusy(true);
     setManifestError(null);
-    void nativePort.prepareOllamaManifest({
+    const input = {
       modelId: selectedModel.modelId,
-      modelVersion: selectedModel.modelVersion,
       mediaType: image.source.mediaType,
       width: image.source.width,
       height: image.source.height,
       preparedBase64: image.preparedBase64,
-      outputCap: localOutputCap,
-    }).then((manifest) => {
+      outputCap,
+    };
+    const prepare = isCloud
+      ? nativePort.prepareCloudManifest!({ ...input, ...cloudScope })
+      : nativePort.prepareOllamaManifest!({ ...input, modelVersion: selectedModel.modelVersion });
+    void prepare.then((manifest) => {
       if (cancelled) {
-        if (nativePort.cancelOllamaOcr) {
-          void nativePort.cancelOllamaOcr(manifest.attemptId).catch(() => {});
+        if (cancelNative) {
+          void cancelNative(manifest.attemptId).catch(() => {});
         }
         return;
       }
@@ -355,9 +420,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function abortAllOcrWork() {
     const running = activeLocalAttemptId.current;
-    if (running && nativePort?.cancelOllamaOcr) {
+    if (running && cancelNative) {
       activeLocalAttemptId.current = null;
-      void nativePort.cancelOllamaOcr(running).catch(() => {});
+      void cancelNative(running).catch(() => {});
     }
     active.current?.abort();
     invalidatePendingManifest();
@@ -367,14 +432,14 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   useEffect(() => () => {
     active.current?.abort();
     const running = activeLocalAttemptId.current;
-    if (running && nativePort?.cancelOllamaOcr) {
+    if (running && cancelNative) {
       activeLocalAttemptId.current = null;
-      void nativePort.cancelOllamaOcr(running).catch(() => {});
+      void cancelNative(running).catch(() => {});
     }
     const pending = currentManifestRef.current;
-    if (pending && pending.attemptId !== running && nativePort?.cancelOllamaOcr) {
+    if (pending && pending.attemptId !== running && cancelNative) {
       currentManifestRef.current = undefined;
-      void nativePort.cancelOllamaOcr(pending.attemptId).catch(() => {});
+      void cancelNative(pending.attemptId).catch(() => {});
     }
   }, [nativePort]);
 
@@ -391,7 +456,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   // Request authoritative preflight estimate from Rust when nativePort is wired.
   useEffect(() => {
-    if (!nativePort || !image || image.source.mediaType === "image/webp" || !selectedModel.supportsVision) {
+    if (usesManifest || !nativePort || !image || image.source.mediaType === "image/webp" || !selectedModel.supportsVision) {
       setNativeEstimate(undefined);
       return;
     }
@@ -404,21 +469,34 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       width: image.source.width,
       height: image.source.height,
       preparedBase64: image.preparedBase64,
-      outputCap: selectedModel.providerId === "ollama" ? localOutputCap : DEFAULT_OCR_OUTPUT_CAP,
+      outputCap: usesManifest ? outputCap : DEFAULT_OCR_OUTPUT_CAP,
     }).then((result) => {
       if (!cancelled) setNativeEstimate(result);
     }).catch(() => {
       if (!cancelled) setNativeEstimate(undefined);
     });
     return () => { cancelled = true; };
-  }, [image, localOutputCap, nativePort, selectedModel]);
+  }, [image, outputCap, nativePort, selectedModel, usesManifest]);
 
   const estimate = useMemo(() => {
     if (!image || !selectedModel.supportsVision) return undefined;
+    if (usesManifest) {
+      if (!manifestMatchesCurrent || !localManifest) return undefined;
+      return {
+        inputTokens: localManifest.inputTokensEstimate,
+        outputCap: localManifest.outputCap,
+        imageUnits: localManifest.imageUnitsEstimate,
+        costEstimateMicrousd: localManifest.costEstimateMicrousd,
+        budgetDebitMicrousd: localManifest.reservedMicrousd,
+        currency: "USD",
+        priceVersion: localManifest.priceVersion,
+      };
+    }
     if (nativeEstimate) return nativeEstimate;
+    if (nativePort && selectedModel.execution === "remote") return undefined;
     const fn = adapter.estimate ?? estimateOcrCostLocally;
     return fn(image.source, selectedModel, DEFAULT_OCR_OUTPUT_CAP);
-  }, [adapter, image, nativeEstimate, selectedModel]);
+  }, [adapter, image, nativeEstimate, selectedModel, nativePort, usesManifest, manifestMatchesCurrent, localManifest]);
 
   const closeGuardRef = useRef<() => boolean>(() => true);
   closeGuardRef.current = () => {
@@ -470,12 +548,19 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }
 
   function cancelActiveOperation() {
-    if (activeLocalAttemptId.current && nativePort?.cancelOllamaOcr) {
-      void nativePort.cancelOllamaOcr(activeLocalAttemptId.current);
-    }
-    active.current?.abort();
     setBusyLabel("Anulowanie operacji…");
     setStatus({ message: "Anulowanie…" });
+    const running = activeLocalAttemptId.current;
+    const controller = active.current;
+    if (running && cancelNative) {
+      void cancelNative(running).then((cancelled) => {
+        if (cancelled) controller?.abort();
+      }).catch(() => {
+        setStatus({ message: "Nie potwierdzono anulowania OCR. Spróbuj ponownie.", error: true });
+      });
+    } else {
+      controller?.abort();
+    }
   }
 
   async function run<T>(
@@ -552,6 +637,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       return prepareWithNativeOrLocal(inspected, 0, undefined, signal);
     }, (opened) => {
       invalidatePendingManifest();
+      setManifestGeneration((g) => g + 1);
       setImage(opened);
       syncCropDraft(opened);
       setProposal(undefined);
@@ -598,6 +684,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       (signal) => prepareWithNativeOrLocal(image, rotation, crop, signal),
       (prepared) => {
         invalidatePendingManifest();
+        setManifestGeneration((g) => g + 1);
         setImage(prepared);
         syncCropDraft(prepared);
         setProposal(undefined);
@@ -773,7 +860,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }
 
   function transcribe() {
-    if (!image) return;
+    if (!image || active.current || activeExport.current || credentialBusy) return;
     if (!selectedModel.supportsVision) {
       setStatus({
         message: "Wybrany model nie obsługuje wejścia obrazowego. Wybierz model wizyjny.",
@@ -781,7 +868,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       });
       return;
     }
-    if (isVerifiedLocalOllama && nativePort?.runOllamaOcr) {
+    if (usesManifest && nativePort) {
       if (manifestBusy) {
         setStatus({ message: "Trwa przygotowywanie niezmiennego manifestu OCR — poczekaj chwilę." });
         return;
@@ -795,34 +882,45 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       }
       if (!imageApproved) {
         setStatus({
-          message: "Zaznacz ręczne zatwierdzenie dokładnie tego manifestu OCR przed uruchomieniem lokalnego modelu Ollama.",
+          message: "Zaznacz ręczne zatwierdzenie dokładnie tego manifestu OCR przed uruchomieniem wybranego modelu OCR.",
           error: true,
         });
+        return;
+      }
+      if (isCloud && (credentialStatus !== "configured" || !cloudBudget
+        || localManifest.reservedMicrousd == null
+        || localManifest.reservedMicrousd > cloudBudget.remainingMicrousd
+        || localManifest.reservedMicrousd > cloudBudget.requestBudgetMicrousd
+        || cloudBudget.requestBudgetMicrousd === 0)) {
+        setStatus({ message: "Skonfiguruj klucz API i dodatni limit kosztu w ramach budżetu sesji.", error: true });
         return;
       }
       const manifestToRun = localManifest;
       activeLocalAttemptId.current = manifestToRun.attemptId;
       currentManifestRef.current = undefined;
       void run(
-        `Lokalne rozpoznawanie OCR przez Ollama (${manifestToRun.modelId})…`,
+        `Rozpoznawanie OCR (${manifestToRun.providerId} · ${manifestToRun.modelId})…`,
         async () => {
           try {
-            return await nativePort.runOllamaOcr!({
+            const dispatch = isCloud ? nativePort.runCloudOcr! : nativePort.runOllamaOcr!;
+            const result = await dispatch({
               attemptId: manifestToRun.attemptId,
               manifestHash: manifestToRun.manifestHash,
               confirmedByUser: true,
             });
+            if (isCloud) setLastCloudResult(result);
+            return result;
           } finally {
             activeLocalAttemptId.current = null;
+            setLocalManifest(undefined);
+            setApprovedBinding(null);
+            setManifestGeneration((g) => g + 1);
+            if (isCloud) void nativePort.cloudBudget?.().then(setCloudBudget).catch(() => setCloudBudget(undefined));
           }
         },
         (result, wallMs) => {
           const effectiveMs = result.durationMs ?? wallMs;
           setLastDurationMs(effectiveMs);
-          setLocalManifest(undefined);
-          setApprovedBinding(null);
-          // Automatically seal a fresh single-use manifest for any subsequent run (still requires fresh consent).
-          setManifestGeneration((g) => g + 1);
           if (result.status === "cancelled") {
             setStatus({ message: "Anulowano." });
             return;
@@ -835,22 +933,31 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             });
             return;
           }
-          if (result.origin.imageSha256 !== image.source.sha256 || result.latex.length > MAX_TRANSCRIPT_LENGTH) {
+          if (result.attemptId !== manifestToRun.attemptId
+            || result.origin.imageSha256 !== image.source.sha256
+            || result.origin.providerId !== manifestToRun.providerId
+            || result.origin.recipientId !== manifestToRun.recipientId
+            || result.origin.modelId !== manifestToRun.modelId
+            || result.origin.modelVersion !== manifestToRun.modelVersion
+            || result.origin.policyVersion !== manifestToRun.policyVersion
+            || result.origin.schemaVersion !== manifestToRun.schemaVersion
+            || result.latex.length > MAX_TRANSCRIPT_LENGTH) {
             throw new Error("Nieprawidłowa odpowiedź lokalnego adaptera Ollama.");
           }
           const nextProposal: OcrProposal = {
             latex: result.latex,
             rawLatex: result.rawLatex ?? result.latex,
+            rawModelResponse: result.rawModelResponse ?? undefined,
             normalizationNotes: result.normalizationNotes ?? [],
             blocks: result.blocks,
             uncertainties: result.uncertainties,
             origin: {
-              adapterId: "ollama-local-loopback",
+              adapterId: isCloud ? "cloud-ocr" : "ollama-local-loopback",
               providerId: result.origin.providerId,
               modelId: result.origin.modelId,
               modelVersion: result.origin.modelVersion,
               sourceSha256: result.origin.imageSha256,
-              fixtureId: `ollama:${result.origin.modelId}`,
+              fixtureId: `${result.origin.providerId}:${result.origin.modelId}`,
               fixtureVersion: result.origin.modelVersion.slice(0, 12),
             },
           };
@@ -858,7 +965,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             nextProposal,
             effectiveMs,
             image,
-            `Zakończono lokalne rozpoznawanie OCR (${result.origin.modelId} · ${strategyShortLabel(strategy)} · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
+            `Zakończono ${isCloud ? "chmurowe" : "lokalne"} rozpoznawanie OCR (${result.origin.modelId} · ${strategyShortLabel(strategy)} · czas ${formatDurationMs(effectiveMs)}). Zweryfikuj i popraw LaTeX przed eksportem.`,
           );
         },
       );
@@ -950,7 +1057,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     }
   }
 
-  const locked = busy || exporting;
+  const locked = busy || exporting || credentialBusy;
   const illegibleBlocks = proposal?.blocks?.filter((b) => b.kind === "illegible") ?? [];
   const requiresExplicitApproval = selectedModel.execution === "remote" || !selectedModel.liveEnabled || isVerifiedLocalOllama;
   const hasNormalizationNotes = Boolean(proposal?.normalizationNotes && proposal.normalizationNotes.length > 0);
@@ -960,7 +1067,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const compareRight = history.find((item) => item.id === compareRightId) ?? history[1];
 
   return <section className="ocr-workspace" aria-label="Przygotowanie i transkrypcja OCR zdjęcia">
-    {ollamaStatus && (
+    {ollamaStatus && selectedModel.execution !== "remote" && (
       <div
         className={`ocr-bridge-badge ${
           ollamaStatus.configError
@@ -1015,7 +1122,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         <button
           type="button"
           className="ocr-btn-primary"
-          disabled={locked || (isVerifiedLocalOllama && manifestBusy)}
+          disabled={locked || (usesManifest && manifestBusy)}
           onClick={transcribe}
         >
           {isVerifiedLocalOllama
@@ -1046,12 +1153,17 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             value={modelKey(selectedModel)}
             disabled={locked}
             onChange={(event) => {
+              manualModelChoice.current = true;
               setSelectedKey(event.target.value);
               invalidatePendingManifest();
             }}
           >
-            {catalog.map((option) => (
-              <option key={modelKey(option)} value={modelKey(option)}>{option.label}</option>
+            {[...new Set(catalog.map((option) => option.providerId))].map((provider) => (
+              <optgroup key={provider} label={provider}>
+                {catalog.filter((option) => option.providerId === provider).map((option) => (
+                  <option key={modelKey(option)} value={modelKey(option)}>{option.label}</option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
@@ -1092,13 +1204,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         </div>
       )}
 
-      {isVerifiedLocalOllama && manifestBusy && (
+      {usesManifest && manifestBusy && (
         <p className="ocr-manifest-pending" role="status">
           Automatyczne przygotowywanie niezmiennego manifestu OCR dla bieżącego kadru i modelu…
         </p>
       )}
 
-      {isVerifiedLocalOllama && manifestError && (
+      {usesManifest && manifestError && (
         <div className="ocr-status-error" role="alert">
           <span>{manifestError}</span>{" "}
           <button type="button" className="ocr-mini-btn" disabled={locked} onClick={retryManifestPreparation}>
@@ -1107,16 +1219,36 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         </div>
       )}
 
-      {requiresExplicitApproval && (!isVerifiedLocalOllama || manifestMatchesCurrent) && (
+      {isCloud && (
+        <div className="ocr-advanced-body" aria-label="Konfiguracja API OCR">
+          <p>Chmura · {selectedModel.recipientId} · {selectedModel.structuredOutput ? "JSON Schema" : "walidacja odpowiedzi"} · klucz: {credentialStatus === "configured" ? "zapisany w systemie" : credentialStatus === "missing" ? "brak" : credentialStatus}.
+            {" "}Połączenie: {lastCloudResult?.status === "complete" ? "ostatnia próba zakończona" : lastCloudResult ? "ostatnia próba " + lastCloudResult.status : "jeszcze niesprawdzone"}.</p>
+          <div className="ocr-advanced-row">
+            <label>Klucz API <input key={selectedModel.providerId} ref={keyRef} type="password" autoComplete="off" disabled={locked} /></label>
+            <button type="button" disabled={locked} onClick={() => void updateCredential(false)}>Zapisz klucz</button>
+            <button type="button" disabled={locked || credentialStatus !== "configured"} onClick={() => void updateCredential(true)}>Usuń klucz</button>
+          </div>
+          <p>Klucz wymaga odrębnego konta API. Budżet sesji {formatMicroUsd(cloudBudget?.sessionBudgetMicrousd)} · pozostało {formatMicroUsd(cloudBudget?.remainingMicrousd)} · limit żądania {formatMicroUsd(cloudBudget?.requestBudgetMicrousd)}.
+            {cloudBudget?.requestBudgetMicrousd === 0 && " Ustaw limity przy uruchomieniu aplikacji (README)."}
+          </p>
+          {lastCloudResult?.status !== "complete" && lastCloudResult?.rawModelResponse && (
+            <details><summary>Niekompletna odpowiedź API do diagnostyki</summary><pre className="ocr-raw-json">{lastCloudResult.rawModelResponse}</pre></details>
+          )}
+          {lastCloudResult && <p role="status">Ostatnia próba: {formatMicroUsd(lastCloudResult.actualCostMicrousd)} ({lastCloudResult.costKind === "confirmed" ? "wyliczenie z raportu tokenów i cennika" : "zachowana rezerwacja, koszt niepotwierdzony"}) · tokeny wejścia {lastCloudResult.usage?.inputTokens ?? "?"}, wyjścia {lastCloudResult.usage?.outputTokens ?? "?"}.</p>}
+        </div>
+      )}
+      {requiresExplicitApproval && (!usesManifest || manifestMatchesCurrent) && (
         <label className="ocr-approval-check">
           <input
             type="checkbox"
             checked={imageApproved}
-            disabled={locked || (isVerifiedLocalOllama && manifestBusy)}
+            disabled={locked || (usesManifest && manifestBusy)}
             onChange={(event) => setApprovedBinding(event.target.checked ? currentBinding : null)}
           />
           <span>
-            {isVerifiedLocalOllama && localManifest
+            {isCloud && localManifest
+              ? <>Jawnie zatwierdzam wysłanie kadru {localManifest.width}×{localManifest.height} ({localManifest.byteLength} B, SHA-256 <code>{localManifest.imageSha256.slice(0, 12)}…</code>) oraz polecenia transkrypcji do <strong>{localManifest.providerId} / {localManifest.recipientId} / {localManifest.modelId}</strong>. Szacunek {formatMicroUsd(localManifest.costEstimateMicrousd)}, rezerwacja {formatMicroUsd(localManifest.reservedMicrousd)} (cennik {localManifest.priceVersion}, limit wyjścia {localManifest.outputCap}).</>
+              : isVerifiedLocalOllama && localManifest
               ? <>Jawnie zatwierdzam manifest <code>{localManifest.manifestHash.slice(0, 12)}…</code> — przetworzenie tego kadru ({localManifest.width}×{localManifest.height}) lokalnym modelem <strong>{localManifest.modelId}</strong> na <strong>{localManifest.recipientId}</strong> (0,0000 USD).</>
               : <>Jawnie zatwierdzam przekazanie dokładnie tego przygotowanego obrazu ({image.source.width}×{image.source.height}) do odbiorcy <strong>{selectedModel.recipientId}</strong> ({selectedModel.modelId}).</>}
           </span>
@@ -1129,7 +1261,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         </summary>
         <div className="ocr-advanced-body">
           <p className="ocr-notice">
-            Tryb OCR ({nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; wywołania zdalne pozostają zablokowane do decyzji O03.
+            Tryb OCR ({nativePort ? "silnik natywny Rust" : "adapter pamięciowy przeglądarki"}). Obraz jest lokalnie normalizowany i pozbawiany metadanych; chmurowy OCR wymaga klucza, budżetu oraz osobnej zgody na każdy manifest.
           </p>
 
           {nativePort?.discoverOllama && (
@@ -1145,21 +1277,21 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             </div>
           )}
 
-          {isVerifiedLocalOllama && (
+          {usesManifest && (
             <div className="ocr-advanced-row">
               <label className="ocr-cap-field">
                 <span>Limit tokenów wyjścia (zmiana unieważnia manifest)</span>
                 <select
                   aria-label="Limit tokenów wyjścia OCR"
-                  value={localOutputCap}
+                  value={outputCap}
                   disabled={locked}
                   onChange={(event) => {
                     const nextCap = Number(event.target.value);
-                    setLocalOutputCap(nextCap);
+                    if (isCloud) setCloudOutputCap(nextCap); else setLocalOutputCap(nextCap);
                     invalidatePendingManifest();
                   }}
                 >
-                  {LOCAL_OUTPUT_CAP_OPTIONS.map((cap) => (
+                  {(isCloud ? [1024, 2048, 4096, 6144].filter((cap) => cap <= (selectedModel.outputLimit ?? 4096)) : LOCAL_OUTPUT_CAP_OPTIONS).map((cap) => (
                     <option key={cap} value={cap}>{cap} tokenów</option>
                   ))}
                 </select>
@@ -1195,14 +1327,17 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
             </span>
           </div>
 
-          {isVerifiedLocalOllama && localManifest && manifestMatchesCurrent && (
-            <div className="ocr-tech-meta" aria-label="Szczegóły niezmiennego manifestu lokalnego OCR">
+          {usesManifest && localManifest && manifestMatchesCurrent && (
+            <div className="ocr-tech-meta" aria-label="Szczegóły niezmiennego manifestu OCR">
               <span>
-                Manifest <code>{localManifest.manifestHash}</code> · próba <code>{localManifest.attemptId.slice(0, 8)}…</code> · digest modelu <code>{localManifest.modelVersion.slice(0, 16)}…</code> · polityka <code>{localManifest.policyVersion}</code> · schemat <code>{localManifest.schemaVersion}</code> · limit wyjścia {localManifest.outputCap} tok.
+                Manifest <code>{localManifest.manifestHash}</code> · próba <code>{localManifest.attemptId.slice(0, 8)}…</code> · wersja katalogu / digest <code>{localManifest.modelVersion.slice(0, 16)}…</code> · polityka <code>{localManifest.policyVersion}</code> · schemat <code>{localManifest.schemaVersion}</code> · limit wyjścia {localManifest.outputCap} tok.
               </span>
             </div>
           )}
 
+          {proposal?.rawModelResponse && (
+            <details><summary>Oryginalna odpowiedź strukturalna modelu</summary><pre className="ocr-raw-json">{proposal.rawModelResponse}</pre></details>
+          )}
           {proposal?.rawLatex && (
             <div className="ocr-raw-box" aria-label="Surowa odpowiedź modelu OCR">
               <div className="ocr-raw-header">
@@ -1298,7 +1433,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
         )}
         {proposal && (
           <p className="ocr-origin-line">
-            {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : "Wynik testowy"} · {proposal.origin.modelId ?? proposal.origin.fixtureId}
+            {proposal.origin.adapterId === "ollama-local-loopback" ? "Wynik lokalnego OCR (Ollama)" : proposal.origin.adapterId === "cloud-ocr" ? "Wynik chmurowego OCR" : "Wynik testowy"} · {proposal.origin.modelId ?? proposal.origin.fixtureId}
             {dirty ? " · zawiera ręczną korektę" : " · zgodny z rozpoznaniem"}
             {hasNormalizationNotes ? ` · znormalizowano składnię (${proposal.normalizationNotes!.length} reguł; surowa odpowiedź w „Zaawansowane”)` : ""}
           </p>

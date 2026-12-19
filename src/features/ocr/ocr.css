@@ -51,6 +51,7 @@
 .ocr-model-field, .ocr-cap-field, .ocr-strategy-field { display: grid; gap: 4px; flex: 1 1 16rem; min-width: 0; }
 .ocr-model-field span, .ocr-cap-field span, .ocr-strategy-field span { font-weight: 600; }
 .ocr-model-field select, .ocr-cap-field select, .ocr-strategy-field select {
+  width: 100%; min-width: 0; max-width: 100%;
   min-height: 36px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px;
   background: var(--surface); color: inherit; font: inherit;
 }
@@ -246,3 +247,10 @@
 }
 .ocr-footer-actions button:not(:disabled):hover { background: var(--accent-soft); }
 .ocr-footer-actions button:disabled { opacity: .6; }
+
+.ocr-raw-json {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

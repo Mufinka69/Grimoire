@@ -148,6 +148,7 @@ impl Image {
             decoded = crop_pixels(decoded, rect)?;
         }
         check_dimensions(decoded.width, decoded.height)?;
+        flatten_transparency(&mut decoded);
         let encoded = encode_clean_png(&decoded)?;
         if encoded.is_empty() || encoded.len() > MAX_BYTES {
             return Err(ImageError::ByteLimit);
@@ -204,6 +205,19 @@ impl Image {
             bytes: bytes.into(),
             sha256,
         })
+    }
+
+    /// Cloud OCR accepts only the exact opaque PNG produced by native preparation.
+    pub(super) fn from_cloud_preview(
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Self, ImageError> {
+        let image = Self::prepare_from_untrusted(ImageMediaType::Png, &bytes)?;
+        if image.dimensions() != (width, height) || image.bytes() != bytes {
+            return Err(ImageError::InvalidMedia);
+        }
+        Ok(image)
     }
 
     pub fn media_type(&self) -> ImageMediaType {
@@ -977,6 +991,27 @@ fn decode_jpeg_checked(
     })
 }
 
+/// Composite alpha onto white in place before encoding the preview and manifest.
+fn flatten_transparency(decoded: &mut DecodedPixels) {
+    let (channels, color) = match decoded.color {
+        png::ColorType::Rgba => (3, png::ColorType::Rgb),
+        png::ColorType::GrayscaleAlpha => (1, png::ColorType::Grayscale),
+        _ => return,
+    };
+    let stride = channels + 1;
+    let count = decoded.pixels.len() / stride;
+    for i in 0..count {
+        let alpha = u16::from(decoded.pixels[i * stride + channels]);
+        for c in 0..channels {
+            let value = u16::from(decoded.pixels[i * stride + c]);
+            decoded.pixels[i * channels + c] =
+                ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+        }
+    }
+    decoded.pixels.truncate(count * channels);
+    decoded.color = color;
+}
+
 fn encode_clean_png(decoded: &DecodedPixels) -> Result<Vec<u8>, ImageError> {
     let mut out = Vec::new();
     {
@@ -1344,4 +1379,32 @@ fn lossless_webp_and_exif_are_normalized_and_animation_is_rejected() {
     assert!(Image::from_prepared(ImageMediaType::Webp, 17, 13, still).is_err());
     extended[20] |= 2;
     assert!(Image::prepare_from_untrusted(ImageMediaType::Webp, &extended).is_err());
+}
+
+#[test]
+fn cloud_preview_flattens_hidden_pixels_and_rejects_noncanonical_input() {
+    fn rgba(hidden: [u8; 3]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[hidden[0], hidden[1], hidden[2], 0, 0, 0, 0, 128])
+                .unwrap();
+        }
+        bytes
+    }
+    let raw = rgba([15, 20, 45]);
+    let first = Image::prepare_from_untrusted(ImageMediaType::Png, &raw).unwrap();
+    let second = Image::prepare_from_untrusted(ImageMediaType::Png, &rgba([255, 0, 0])).unwrap();
+    assert_eq!(first.bytes(), second.bytes());
+    assert_eq!(first.sha256(), second.sha256());
+    let pixels = decode_png_checked(first.bytes(), 2, 1).unwrap();
+    assert_eq!(pixels.color, png::ColorType::Rgb);
+    assert_eq!(pixels.pixels, vec![255, 255, 255, 127, 127, 127]);
+    assert!(Image::from_cloud_preview(2, 1, raw).is_err());
+    assert!(Image::from_cloud_preview(2, 1, first.bytes().to_vec()).is_ok());
 }

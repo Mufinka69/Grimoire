@@ -1,3 +1,35 @@
+# Architektura · v10.4
+
+Baza review/v10.3.2 a3fef58, gałąź review/v10.4. Rozszerzono istniejący port Provider/Registry i ledger bez nowych zależności oraz migracji (schemat 10).
+
+```mermaid
+flowchart LR
+    UI["OcrWorkspace / port TS"] --> IPC["Rust: prepare, budget, run, cancel"]
+    IPC --> Canonical["Kanoniczny PNG / SHA-256"]
+    Canonical --> Manifest["PreparedOcr"]
+    Manifest --> Gate["Chat: zgoda i rezerwacja"]
+    Secret["SystemCredentialStore"] --> Gate
+    Gate --> Registry["ProviderRegistry"]
+    Registry --> OpenAI["Responses"]
+    Registry --> Anthropic["Messages"]
+    Registry --> Gemini["GenerateContent"]
+    Registry --> Local["Ollama / fixture"]
+    Registry --> Sink["OcrSink"]
+    Sink --> DB[("SQLite: ai_attempts, ai_sessions")]
+    Sink --> Draft["Surowy JSON + LaTeX i niepewność"]
+    Draft --> UI
+```
+
+- Wspólny OcrQueue chroni atomowe przejście manifestu do aktywnej próby. Blokada kosztu sesji wynika z istniejącego ledgeru, z limitem pojedynczej próby odczytywanym z konfiguracji procesu. Po rozpoczęciu HTTP koszt może powstać także po anulowaniu lub błędzie.
+- Uprawnienia IPC rozszerzono jedynie o komendy cloud OCR w oknie main. Klucze są dostępne przez istniejące komendy magazynu sekretów. Endpointy produkcyjne są stałe, mocki mają osobne konstruktory dostępne tylko w testach.
+- Wszystkie importowane obrazy są spłaszczane na białym tle, a chmura przyjmuje wyłącznie dokładny kanoniczny PNG użyty w podglądzie. Nie ma wysyłki oryginalnego pliku, metadanych ani ukrytego RGB pod alfą.
+- JSON Schema w API, lokalna walidacja typów, niepustej treści, liczby bloków i współrzędnych. Zachowano surowy tekst także gdy strumień jest niekompletny. Koperta odpowiedzi w polu response dla cloud OCR zawiera czas, surową odpowiedź, LaTeX i normalizacje. Nie opublikowano szkicu bez poprawnego zakończenia.
+- Późniejsze warstwy Digital Ink i Document Annotation będą wymagać stabilnych współrzędnych dokumentu, wektorowych operacji/rewizji, kotwic dla ponownego składu LaTeX i jawnej obsługi konfliktów. Analiza została dodana do ARCHITECTURE.md; implementacja pozostaje poza bieżącym etapem.
+
+[Źródła API, cennik, konfiguracja i benchmark](../docs/CLOUD_OCR.md) · [Architektura aplikacji](../docs/ARCHITECTURE.md)
+
+---
+
 # Architektura · v10.3.2
 
 ## v10.3.2 · Uproszczenie nagłówka biblioteki i poprawka bezpieczeństwa OCR (18 grudnia 2026 r.)

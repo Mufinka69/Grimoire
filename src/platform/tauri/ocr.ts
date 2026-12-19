@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   NativeOcrPreparePort,
+  CloudOcrBudget,
   OcrCostEstimate,
   OcrModelOption,
   OllamaBridgeStatus,
@@ -15,6 +16,8 @@ interface RawCatalogEntry {
   modelVersion?: string | null;
   execution: "local" | "remote";
   supportsVision: boolean;
+  structuredOutput: boolean;
+  outputLimit: number;
   requiresCredential: boolean;
   priceVersion?: string | null;
   inputMicrousdPerMillion?: number | null;
@@ -38,8 +41,8 @@ function toOption(entry: RawCatalogEntry): OcrModelOption {
     }
   } else {
     mode = entry.liveEnabled
-      ? "zdalny · wizja"
-      : "wizja · zdalny zablokowany do O03";
+      ? "chmurowy · wejście obrazowe"
+      : "chmurowy · niedostępny";
   }
   return {
     providerId: entry.providerId,
@@ -49,6 +52,8 @@ function toOption(entry: RawCatalogEntry): OcrModelOption {
     modelVersion: entry.modelVersion ?? undefined,
     execution: entry.execution,
     supportsVision: entry.supportsVision,
+    structuredOutput: entry.structuredOutput,
+    outputLimit: entry.outputLimit,
     requiresCredential: entry.requiresCredential,
     priceVersion: entry.priceVersion ?? undefined,
     inputMicrousdPerMillion: entry.inputMicrousdPerMillion ?? undefined,
@@ -69,7 +74,35 @@ function sortCatalog(entries: OcrModelOption[]): OcrModelOption[] {
 }
 
 export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
+  const cloudAttempts = new Set<string>();
   return {
+    cloudBudget: () => invoke<CloudOcrBudget>("ai_ocr_cloud_budget"),
+    credentialStatus: (input) => invoke("ai_credential_status", { input }),
+    setCredential: (input) => invoke("ai_credential_set", { input }),
+    removeCredential: (input) => invoke("ai_credential_remove", { input }),
+    async prepareCloudManifest(input) {
+      const manifest = await invoke<OllamaOcrManifest>("ai_ocr_cloud_prepare_manifest", { input });
+      cloudAttempts.add(manifest.attemptId);
+      return manifest;
+    },
+    async runCloudOcr(input) {
+      try {
+        return await invoke<OllamaOcrRunResult>("ai_ocr_cloud_run", { input });
+      } catch (error) {
+        await invoke("ai_ocr_cloud_cancel", { attemptId: input.attemptId }).catch(() => {});
+        throw error;
+      } finally {
+        cloudAttempts.delete(input.attemptId);
+      }
+    },
+    async cancelOcr(attemptId) {
+      if (cloudAttempts.has(attemptId)) {
+        const cancelled = await invoke<boolean>("ai_ocr_cloud_cancel", { attemptId });
+        cloudAttempts.delete(attemptId);
+        return cancelled;
+      }
+      return invoke<boolean>("ai_ocr_ollama_cancel", { attemptId });
+    },
     async catalog() {
       const rows = await invoke<RawCatalogEntry[]>("ai_ocr_catalog");
       return sortCatalog(rows.map(toOption));

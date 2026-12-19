@@ -10,17 +10,19 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 | v10.3 | Przebudowa biblioteki (wspólne drzewo, odwracalny kosz, zmiana nazw folderów, statyczny WebP). |
 | v10.3.1 | Dopracowanie UX i nawigacji (breadcrumbs folderów, rozdzielenie zaznaczania od rozwijania, przycisk zwijania biblioteki w lewym górnym rogu, ergonomia okna OCR z `X`/`Anuluj`/`Escape`, automatyczne zamykanie menu, usunięcie panelu „Tytuł i folder”). |
 | v10.3.2 | Uproszczenie nagłówka biblioteki (jednowierszowy nagłówek z ikonami i podpowiedziami, domyślnie ukryta wyszukiwarka otwierana lupą i `Ctrl+P`) oraz poprawka bezpieczeństwa OCR (ochrona niewyeksportowanej transkrypcji bez ręcznej edycji przed utratą przy imporcie kolejnego zdjęcia, próbce i ponownym OCR). Przekazane do zewnętrznej recenzji. |
-| v10.4 | OCR chmurowy OpenAI, Anthropic i Gemini |
-| v10.5 | Import wielu zdjęć i tworzenie dokumentów |
+| v10.4 | Cloud OCR i dokumentacja portfolio (OpenAI, Anthropic, Gemini, wspólne zgody, koszty, benchmark i uczciwy opis projektu). |
+| v10.5 | Multi-image OCR and document creation. |
+| v10.6 | Digital Ink Engine — wektorowe pismo odręczne, narzędzia i OCR zaznaczenia. |
+| v10.7 | Document Annotation Engine — nieniszczące warstwy PDF, zdjęć i renderowanego LaTeX. |
 | v11 | Asystent matematyczny AI |
 | v12 | RAG |
 | v12.1 | Pełny redesign graficzny i identyfikacja wizualna (własna nazwa aplikacji, logo, typografia, kolorystyka, motywy jasny i ciemny oraz spójny system komponentów — bez podejmowania jeszcze decyzji dotyczących ostatecznej nazwy i stylistyki). |
 | v13 | Stabilizacja i obsługa Windows |
-| v14 | Konta i synchronizacja |
+| v14 | Opcjonalne konta, backend i synchronizacja między urządzeniami z rozwiązywaniem konfliktów. |
 | v15 | Aplikacja webowa |
-| v16 | Android i iOS |
+| v16 | Android i iOS/iPadOS |
 
-Po v10.3.2 obowiązuje przerwa na niezależną recenzję ChatGPT i akceptację właściciela przed rozpoczęciem v10.4.
+Właściciel zlecił implementację v10.4 na gałęzi review/v10.4. Po tym etapie obowiązuje przerwa na niezależną recenzję ChatGPT, odbiór właściciela i osobną zgodę przed v10.5 lub próbami płatnymi. Wersje v10.6–v10.7 pozostają planem.
 
 P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuścił warunkowo P2 i odroczył część OCR. Po odbiorze v7 (czytnik P3, eksport `.tex`, lokalny skład Arch P2 i prototyp OCR) właściciel zatwierdził fundament P4 (`v8`). Każdy etap implementacji kończy się działającym scenariuszem i dowodem z próby odbiorowej. [Rejestr decyzji](DECISIONS.md)
 

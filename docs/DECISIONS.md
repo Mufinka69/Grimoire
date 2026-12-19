@@ -110,3 +110,8 @@ Poniższe punkty stanowią propozycje i rejestrację zależności wprowadzonych 
 ## 2026-12-17 · v10.3
 
 Właściciel zamknął eksperyment v10.2 ze względu na niewystarczającą dokładność lokalnego OCR i zatwierdził przebudowę biblioteki oraz import WebP. Zachowujemy eksperyment i wyniki, wstrzymujemy strojenie. Obowiązuje [kolejność wersji](ROADMAP.md), zero wydatków na API i brak pobierania modeli. Po v10.3 wymagana zewnętrzna recenzja ChatGPT. Przejście do v10.4 wymaga osobnej zgody.
+
+
+## Zlecenie v10.4 · 18 grudnia 2026
+
+Właściciel zlecił implementację chmurowego OCR na bazie review/v10.3.2 oraz dokumentację portfolio i rozszerzenie roadmapy o v10.6/v10.7. Budżet rzeczywistych żądań tej sesji to 0 USD, bez wysyłania prywatnych notatek. Dopuszczone są mocki lokalne i odczyt publicznej dokumentacji. Wysyłka w aplikacji pozostaje ręcznie zatwierdzana, z kluczem API i dodatnimi limitami uruchomienia. Niezależna recenzja ChatGPT i odbiór właściciela pozostają warunkami scalania i dalszych prac. [Warunki prób](CLOUD_OCR.md) · [Roadmapa](ROADMAP.md).

@@ -382,3 +382,8 @@ Wszystkie trzy strategie zaimplementowano w [strategies.py](../tools/ocr/real_be
   ```bash
   PYTHONPATH=tools/ocr python3 -m real_benchmark.cli eval-refs --run private_ocr_dataset/runs/<plik>.json
   ```
+
+
+## v10.4 · Cloud OCR
+
+Infrastruktura umożliwia przyszłe porównanie OpenAI, Anthropic i Gemini z lokalnym Ollama. Przyjęto wspólną politykę transkrypcji, wersjonowane kontrakty i nienaruszony podział dev/val/final. Nowy tryb import-cloud odczytuje zatwierdzone próby z lokalnej bazy SQLite i wiąże je z przygotowanym SHA-256 oraz identyfikatorem strony. Eval-refs wymaga niezależnych referencji, a compare-cloud zestawia czasy, koszty, statusy i zgodność wyników między powtórzeniami. Metryka struktury ułamków uzupełnia metryki macierzy, znaków, CER/WER, kompletności i halucynacji. Wszystkie próby wykonano na mockach i danych syntetycznych. Brak płatnych wywołań i wyników jakościowych chmury. [Instrukcja benchmarku i źródła API](CLOUD_OCR.md).

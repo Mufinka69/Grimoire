@@ -499,6 +499,18 @@ def validate_latex_batch(items: list[dict[str, str]]) -> dict[str, dict[str, Any
 # 7. Combined sample & run scorer
 # ---------------------------------------------------------------------------
 
+def extract_fractions(latex: str) -> list[str]:
+    """Compare numerator/denominator groups including nested fractions."""
+    canonical = canonicalize_latex(latex)
+    fractions = []
+    for match in re.finditer(r"\\frac\s*\{", canonical):
+        numerator, end = _extract_balanced_group(canonical, match.end() - 1)
+        if end < len(canonical) and canonical[end] == "{":
+            denominator, _ = _extract_balanced_group(canonical, end)
+            fractions.append(numerator + "\0" + denominator)
+    return fractions
+
+
 def score_pair(
     ref_latex: str,
     hyp_latex: str,
@@ -534,6 +546,7 @@ def score_pair(
         "subscripts": sub_prf,
         "superscripts": sup_prf,
         "matrices": mat_score,
+        "fractions": _multiset_prf(extract_fractions(ref_latex), extract_fractions(hyp_latex)),
         "piecewise": pw_score,
         "omissionsHallucinations": om_hal,
         "blockOrder": order_score,

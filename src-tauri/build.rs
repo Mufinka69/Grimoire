@@ -98,6 +98,10 @@ fn main() {
             "ai_ocr_ollama_prepare_manifest",
             "ai_ocr_ollama_run",
             "ai_ocr_ollama_cancel",
+            "ai_ocr_cloud_budget",
+            "ai_ocr_cloud_prepare_manifest",
+            "ai_ocr_cloud_run",
+            "ai_ocr_cloud_cancel",
         ]));
     tauri_build::try_build(attributes).expect("could not prepare MathNotes Tauri build");
 }

@@ -487,6 +487,8 @@ def cmd_eval_refs(args: argparse.Namespace) -> None:
         return
 
     run_data = json.loads(Path(args.run).read_text(encoding="utf-8"))
+    if run_data.get("split") == "final" and not args.allow_final:
+        raise SystemExit("Held-out evaluation requires --allow-final")
     refs = refs_info["references"]
     per_page = []
     for item in run_data.get("results", []):
@@ -510,6 +512,31 @@ def cmd_eval_refs(args: argparse.Namespace) -> None:
         "evaluatedPages": len(per_page),
         "perPage": per_page,
     }, indent=2))
+
+
+def cmd_import_cloud(args: argparse.Namespace) -> None:
+    from .cloud import import_cloud_run
+
+    root = Path(args.dataset).resolve()
+    # Raw output stays in the already ignored private dataset tree.
+    output = (root / "runs" / args.name).resolve()
+    if output.parent != (root / "runs").resolve() or output.suffix != ".json":
+        raise SystemExit("Use a JSON filename within the dataset runs directory")
+    mapping = json.loads(Path(args.mapping).read_text(encoding="utf-8"))
+    run = import_cloud_run(root, Path(args.database), mapping, args.split, args.allow_final)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8") as file:
+        json.dump(run, file, ensure_ascii=False, indent=2)
+    print(json.dumps({"imported": len(run["results"]), "split": run["split"]}))
+
+
+def cmd_compare_cloud(args: argparse.Namespace) -> None:
+    from .cloud import compare_cloud_runs
+
+    runs = [json.loads(Path(path).read_text(encoding="utf-8")) for path in args.runs]
+    if any(run["split"] == "final" for run in runs) and not args.allow_final:
+        raise SystemExit("Held-out comparison requires --allow-final")
+    print(json.dumps(compare_cloud_runs(runs), indent=2))
 
 
 def main() -> None:
@@ -554,7 +581,21 @@ def main() -> None:
 
     p_eval = sub.add_parser("eval-refs")
     p_eval.add_argument("--run", required=True)
+    p_eval.add_argument("--allow-final", action="store_true")
     p_eval.set_defaults(func=cmd_eval_refs)
+
+    p_cloud = sub.add_parser("import-cloud")
+    p_cloud.add_argument("--database", required=True)
+    p_cloud.add_argument("--mapping", required=True)
+    p_cloud.add_argument("--split", choices=["dev", "val", "final"], required=True)
+    p_cloud.add_argument("--allow-final", action="store_true")
+    p_cloud.add_argument("--name", required=True)
+    p_cloud.set_defaults(func=cmd_import_cloud)
+
+    p_compare = sub.add_parser("compare-cloud")
+    p_compare.add_argument("--runs", nargs="+", required=True)
+    p_compare.add_argument("--allow-final", action="store_true")
+    p_compare.set_defaults(func=cmd_compare_cloud)
 
     args = parser.parse_args()
     args.func(args)

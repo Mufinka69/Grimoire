@@ -52,6 +52,10 @@
     "allow-ai-ollama-discover",
     "allow-ai-ocr-ollama-prepare-manifest",
     "allow-ai-ocr-ollama-run",
-    "allow-ai-ocr-ollama-cancel"
+    "allow-ai-ocr-ollama-cancel",
+    "allow-ai-ocr-cloud-budget",
+    "allow-ai-ocr-cloud-prepare-manifest",
+    "allow-ai-ocr-cloud-run",
+    "allow-ai-ocr-cloud-cancel"
   ]
 }

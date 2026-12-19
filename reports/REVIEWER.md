@@ -1,3 +1,24 @@
+# Raport przeglądu · v10.4
+
+Wewnętrzny niezależny reviewer uruchomiony jako osobna rola reviewer z wyborem GPT-6.3 Astra, high. Katalog potwierdził dostępność; narzędzia nie zwróciły dodatkowego poświadczenia dokładnego modelu wykonawczego. Recenzent nie edytował ocenianej zmiany i nie wykonywał płatnych wywołań.
+
+| Waga | Ustalenie | Poprawka i sposób sprawdzenia |
+|---|---|---|
+| Wysoka | Raport usage po walidacji szkicu mógł zostać utracony, także przy odmowie i dużym koszcie. | Trzy adaptery emitują raport przed walidacją i zapisują OcrRaw. Testy mock błędnego JSON z końcowym usage i przekroczeniem kosztu. |
+| Wysoka | Kanał alfa mógł ukryć RGB w faktycznie wysyłanych bajtach. | Spłaszczenie na białym tle przed podglądem i hashem, odmowa niekanonicznego PNG. Test dwóch różnych ukrytych kolorów i półprzezroczystości. |
+| Średnia | Wadliwy typ opcjonalnego licznika mógł być traktowany jako zero, wcześniejsze usage jako finalne. | Walidacja typów i końcowości raportu, zachowanie rezerwacji bez pełnych liczników. |
+| Średnia | Wyścig przejścia pending/active i anulowania, niewygaszona zgoda po błędzie, synchroniczne IPC. | Jeden mutex kolejki, wygaszenie zgody po błędzie, asynchroniczne komendy budżetu i anulowania. |
+| Średnia | Utrata routingu cloud po błędzie cancel oraz spóźniona autodetekcja Ollama. | Zachowanie routingu po błędzie, komunikat o niepotwierdzonym anulowaniu, ochrona ręcznego wyboru dostawcy. |
+| Średnia | Import identycznego kadru kasował manifest bez odświeżenia, wycena mogła być z poprzedniego modelu. | Generacja manifestu rośnie po imporcie/transformacji, cena w panelu jest z dopasowanego manifestu. |
+| Średnia | Odpowiedź mogła nie odpowiadać próbie, wersji i polityce. | Walidacja identyfikatora, preview digest, recipient/model i wersji polityki/schematu po stronie UI. |
+| Średnia | Rozbieżność schematu strict z opcjonalnymi polami niepewności. | Cloud wymaga kluczy blockIndex/bounds (null dopuszczalne), kontrola lokalna ograniczeń i semantyki. |
+
+Powtórny przegląd statyczny nie wskazał pozostałych blokad w recenzowanym zakresie. Recenzent wskazał potrzebę prób regresyjnych błędnych liczników, częściowego zapisu oraz ponowienia anulowania. Wykonano je w Rust (106 zaliczonych; local-latex 107 zaliczonych) i w teście Node z syntetycznym przerwaniem IPC. Natywna sonda zweryfikowała także CSP i zerowy budżet; realne lokalne OCR na istniejącym Qwen3-VL Instruct przeszło w zweryfikowanej izolacji. Brak żywych chmurowych wywołań i potwierdzenia rzeczywistej faktury. Testy i ograniczenia w TEST_RESULTS.md. W chwili przekazania nadal potrzebna jest niezależna zewnętrzna recenzja ChatGPT i akceptacja właściciela.
+
+Otwarte obszary przed odbiorem produkcyjnym: rzeczywisty kontrakt API i uprawnienia kont, aktualność cenników, dokładność obrazów odręcznych, rozliczenia operatorów (w tym rabaty i cache), dostępność magazynu sekretów w środowisku docelowego użytkownika (izolowane próby z syntetycznym kluczem zaliczono), izolacja wydaniowa Tectonic oraz kwalifikacja innych platform. Nie autoryzowano wysyłki prywatnych notatek.
+
+---
+
 # Raport przeglądu · v10.3.2
 
 > [!IMPORTANT]

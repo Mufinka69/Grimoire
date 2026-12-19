@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Chat, Consent, Failure, Mode, Status, Target,
+    Chat, Consent, CostKind, Failure, Mode, Status, Target,
     anthropic::{self, AnthropicProvider},
     gemini::{self, GeminiProvider},
     ocr::{Block, Image, ImageMediaType, OcrReview},
@@ -521,6 +521,9 @@ fn openai_and_anthropic_pass_shared_contract_chat_ocr_settlement_and_provider_sw
         let outcome = chat.send_ocr(&prep_ocr, appr_ocr).unwrap();
         assert_eq!(outcome.attempt.status, Status::Complete);
         let draft = outcome.draft.expect("valid OCR draft");
+        let persisted: Value = serde_json::from_str(&outcome.attempt.response).unwrap();
+        assert_eq!(persisted["rawModelResponse"], ocr_json);
+        assert!(persisted["latex"].as_str().unwrap().contains(r"\frac"));
         assert_eq!(draft.origin().provider_id, tgt.provider);
         assert_eq!(draft.origin().recipient_id, tgt.recipient);
         assert_eq!(draft.origin().model_id, tgt.model);
@@ -539,11 +542,16 @@ fn openai_and_anthropic_pass_shared_contract_chat_ocr_settlement_and_provider_sw
         let req = server.take_requests().pop().unwrap();
         let parsed: Value = serde_json::from_str(&req.body).unwrap();
         let sent_b64 = if tgt.provider == openai::PROVIDER_ID {
+            assert_eq!(parsed["text"]["format"]["type"], "json_schema");
+            assert_eq!(parsed["text"]["format"]["strict"], true);
+            assert_eq!(parsed["store"], false);
             let url = parsed["input"][0]["content"][0]["image_url"]
                 .as_str()
                 .unwrap();
             url.strip_prefix("data:image/png;base64,").unwrap()
         } else {
+            assert_eq!(parsed["output_config"]["format"]["type"], "json_schema");
+            assert!(req.headers.contains("anthropic-version: 2026-10-21"));
             parsed["messages"][0]["content"][0]["source"]["data"]
                 .as_str()
                 .unwrap()
@@ -1465,6 +1473,14 @@ fn t38a_gemini_and_t38b_ollama_pass_shared_contract_discovery_and_four_provider_
     );
     let req_g_ocr = server.take_requests().pop().unwrap();
     let parsed_g_ocr: Value = serde_json::from_str(&req_g_ocr.body).unwrap();
+    assert_eq!(
+        parsed_g_ocr["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert_eq!(
+        parsed_g_ocr["generationConfig"]["responseJsonSchema"]["type"],
+        "object"
+    );
     let sent_g_b64 = parsed_g_ocr["contents"][0]["parts"][0]["inlineData"]["data"]
         .as_str()
         .unwrap();
@@ -2043,4 +2059,301 @@ fn v10_distinguishes_confirmed_costs_from_conservatively_retained_reservations()
     assert_eq!(confirmed_spent, 400);
     assert_eq!(conservative_spent, reserved_p2 as i64);
     assert_eq!(actual_spent, confirmed_spent + conservative_spent);
+}
+
+#[test]
+fn cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_providers() {
+    use super::ocr_commands::{
+        CloudOcrState, EstimateOcrInput, RunOllamaOcrInput, prepare_cloud_manifest, run_cloud_ocr,
+    };
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(store.0.set(
+            &CredentialScope::new(gemini::PROVIDER_ID, gemini::RECIPIENT_ID).unwrap(),
+            ApiKey::new(SYNTHETIC_GEMINI_KEY.into()).unwrap(),
+        ))
+        .unwrap();
+    let registry = ProviderRegistry::new(vec![
+        Box::new(OpenAiProvider::with_test_endpoint(
+            server.url("/v1/responses"),
+        )),
+        Box::new(AnthropicProvider::with_test_endpoint(
+            server.url("/v1/messages"),
+        )),
+        Box::new(GeminiProvider::with_test_base_url(server.url("/v1beta"))),
+    ])
+    .unwrap();
+    let budget = 500_000;
+    let chat = Arc::new(
+        Chat::with_remote_registry_owned(
+            Arc::new(std::sync::Mutex::new(profile.open_ai_connection().unwrap())),
+            registry,
+            store as Arc<dyn CredentialGate>,
+            budget,
+        )
+        .unwrap(),
+    );
+    let state = CloudOcrState::with_test_budget(budget, 50_000);
+    let zero = CloudOcrState::with_test_budget(budget, 0);
+    let input = |provider: &str, recipient: &str, model: &str| EstimateOcrInput {
+        provider_id: provider.into(),
+        recipient_id: recipient.into(),
+        model_id: model.into(),
+        media_type: "image/png".into(),
+        width: 960,
+        height: 720,
+        prepared_base64: BASE64.encode(
+            Image::prepare_from_untrusted(ImageMediaType::Png, PL_03)
+                .unwrap()
+                .bytes(),
+        ),
+        output_cap: 600,
+    };
+    let raw = ocr_json_payload();
+    for (provider, recipient, model, event) in [
+        (
+            "openai",
+            "api.openai.com",
+            "gpt-6.2-sol",
+            openai_sse_text(&[&raw], 1000, 80),
+        ),
+        (
+            "anthropic",
+            "api.anthropic.com",
+            "claude-sonnet-5-5",
+            anthropic_sse_text(&[&raw], 1000, 80, "end_turn"),
+        ),
+        (
+            "gemini",
+            "generativelanguage.googleapis.com",
+            "gemini-4-neon",
+            gemini_sse_text(&[&raw], 1000, 80, 5, "STOP"),
+        ),
+    ] {
+        let manifest =
+            prepare_cloud_manifest(&state, Arc::clone(&chat), input(provider, recipient, model))
+                .unwrap();
+        let run = |hash: String, confirmed| RunOllamaOcrInput {
+            attempt_id: manifest.attempt_id.clone(),
+            manifest_hash: hash,
+            confirmed_by_user: confirmed,
+        };
+        assert_eq!(
+            run_cloud_ocr(&state, run(manifest.manifest_hash.clone(), false))
+                .unwrap_err()
+                .code,
+            "unapproved"
+        );
+        assert_eq!(
+            run_cloud_ocr(&state, run("0".repeat(64), true))
+                .unwrap_err()
+                .code,
+            "unapproved"
+        );
+        assert!(server.take_requests().is_empty());
+        server.push(event);
+        let result = run_cloud_ocr(&state, run(manifest.manifest_hash.clone(), true)).unwrap();
+        assert_eq!(result.status, "complete");
+        assert_eq!(result.raw_model_response.as_deref(), Some(raw.as_str()));
+        assert_eq!(result.cost_kind, Some(CostKind::Confirmed));
+        assert_eq!(
+            result.actual_cost_microusd,
+            Some(if provider == "gemini" { 4275 } else { 2800 })
+        );
+        let requests = server.take_requests();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].body.contains(SYNTHETIC_OPENAI_KEY));
+        assert!(!requests[0].body.contains(SYNTHETIC_ANTHROPIC_KEY));
+        assert!(!requests[0].body.contains(SYNTHETIC_GEMINI_KEY));
+        assert_eq!(
+            run_cloud_ocr(&state, run(manifest.manifest_hash.clone(), true))
+                .unwrap_err()
+                .code,
+            "notFound"
+        );
+        assert!(server.take_requests().is_empty());
+        // Every cloud route reports authorization and rate-limit errors with a
+        // conservative settlement and no unintended retry.
+        for (status_line, failure) in [
+            ("HTTP/1.1 401 Unauthorized", "authentication"),
+            ("HTTP/1.1 429 Too Many Requests", "rate_limited"),
+        ] {
+            let denied = prepare_cloud_manifest(
+                &state,
+                Arc::clone(&chat),
+                input(provider, recipient, model),
+            )
+            .unwrap();
+            server.push(ScriptedResponse::Raw {
+                status_line,
+                extra_headers: "",
+                body: "{}".into(),
+            });
+            let result = run_cloud_ocr(
+                &state,
+                RunOllamaOcrInput {
+                    attempt_id: denied.attempt_id,
+                    manifest_hash: denied.manifest_hash,
+                    confirmed_by_user: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(result.status, "failed");
+            assert_eq!(result.failure.as_deref(), Some(failure));
+            assert_eq!(result.actual_cost_microusd, Some(denied.reserved_microusd));
+            assert_eq!(result.cost_kind, Some(CostKind::Conservative));
+            assert!(result.latex.is_none());
+            assert_eq!(server.take_requests().len(), 1);
+        }
+        // Terminal usage with malformed JSON must be retained, and a reported
+        // overrun must be debited instead of silently losing the counter.
+        let malformed =
+            prepare_cloud_manifest(&state, Arc::clone(&chat), input(provider, recipient, model))
+                .unwrap();
+        let bad = "not valid JSON";
+        server.push(match provider {
+            "openai" => openai_sse_text(&[bad], 20_000, 100),
+            "anthropic" => anthropic_sse_text(&[bad], 20_000, 100, "end_turn"),
+            _ => gemini_sse_text(&[bad], 20_000, 100, 5, "STOP"),
+        });
+        let result = run_cloud_ocr(
+            &state,
+            RunOllamaOcrInput {
+                attempt_id: malformed.attempt_id,
+                manifest_hash: malformed.manifest_hash,
+                confirmed_by_user: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.failure.as_deref(), Some("malformed_response"));
+        assert_eq!(result.raw_model_response.as_deref(), Some(bad));
+        assert!(result.actual_cost_microusd.unwrap() > malformed.reserved_microusd);
+        assert!(result.latex.is_none());
+        assert_eq!(server.take_requests().len(), 1);
+        let blocked =
+            prepare_cloud_manifest(&zero, Arc::clone(&chat), input(provider, recipient, model))
+                .unwrap();
+        assert_eq!(
+            run_cloud_ocr(
+                &zero,
+                RunOllamaOcrInput {
+                    attempt_id: blocked.attempt_id.clone(),
+                    manifest_hash: blocked.manifest_hash,
+                    confirmed_by_user: true,
+                }
+            )
+            .unwrap_err()
+            .code,
+            "budget"
+        );
+        assert!(zero.cancel_test_attempt(&blocked.attempt_id).unwrap());
+        assert!(server.take_requests().is_empty());
+    }
+    assert!(chat.remaining_budget().unwrap() < budget);
+}
+
+#[test]
+fn cloud_gemini_malformed_usage_timeout_and_cancel_keep_reservation() {
+    use super::http_stream::Timeouts;
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let store = setup_store();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(store.0.set(
+            &CredentialScope::new(gemini::PROVIDER_ID, gemini::RECIPIENT_ID).unwrap(),
+            ApiKey::new(SYNTHETIC_GEMINI_KEY.into()).unwrap(),
+        ))
+        .unwrap();
+    let registry = ProviderRegistry::new(vec![Box::new(
+        GeminiProvider::with_test_base_url(server.url("/v1beta")).with_test_timeouts(Timeouts {
+            connect: Duration::from_secs(1),
+            chunk: Duration::from_millis(150),
+            total: Duration::from_millis(250),
+        }),
+    )])
+    .unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        store as Arc<dyn CredentialGate>,
+        500_000,
+    )
+    .unwrap();
+    let convo = chat.create_conversation().unwrap();
+    let tgt = target(
+        "gemini",
+        "generativelanguage.googleapis.com",
+        "gemini-4-neon",
+    );
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+    let raw = ocr_json_payload();
+    let payload = serde_json::json!({
+        "candidates": [{"content": {"parts": [{"text": raw}]}, "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 50, "thoughtsTokenCount": -1}
+    });
+    server.push(ScriptedResponse::ChunkedSse {
+        chunks: vec![(Duration::ZERO, format!("data: {payload}\n\n"))],
+        drop_midstream: false,
+    });
+    let prepared = chat
+        .prepare_ocr_target(convo, &tgt, image.clone(), 600)
+        .unwrap();
+    let result = chat
+        .send_ocr(&prepared, chat.approve_ocr(&prepared).unwrap())
+        .unwrap();
+    assert_eq!(result.attempt.status, Status::Complete);
+    assert_eq!(result.attempt.cost_kind, Some(CostKind::Conservative));
+    assert_eq!(
+        result.attempt.actual_cost_microusd,
+        Some(prepared.manifest().reserved_microusd)
+    );
+
+    for cancel in [false, true] {
+        let (arrived, received) = std::sync::mpsc::channel();
+        server.push(ScriptedResponse::DelayedHeaders {
+            arrived,
+            header_delay: Duration::from_millis(500),
+            body: String::new(),
+        });
+        let prepared = chat
+            .prepare_ocr_target(convo, &tgt, image.clone(), 600)
+            .unwrap();
+        let approved = chat.approve_ocr(&prepared).unwrap();
+        let handle = Arc::clone(&prepared.cancel);
+        let waiter = thread::spawn(move || {
+            received.recv_timeout(Duration::from_secs(2)).unwrap();
+            if cancel {
+                handle.cancel();
+            }
+        });
+        let result = chat.send_ocr(&prepared, approved).unwrap();
+        waiter.join().unwrap();
+        assert_eq!(
+            result.attempt.status,
+            if cancel {
+                Status::Cancelled
+            } else {
+                Status::Failed
+            }
+        );
+        assert_eq!(result.attempt.cost_kind, Some(CostKind::Conservative));
+        assert_eq!(
+            result.attempt.actual_cost_microusd,
+            Some(prepared.manifest().reserved_microusd)
+        );
+        assert!(result.draft.is_none());
+        // Allow this scripted server connection to finish before the next request.
+        thread::sleep(Duration::from_millis(550));
+    }
 }

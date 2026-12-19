@@ -7,8 +7,8 @@ use tokio::time::Instant;
 
 use super::{
     http_stream::{
-        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
-        append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
+        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, Timeouts, append_bounded, build_client,
+        cloud_ocr_instruction, map_http_error, parse_cloud_ocr_transcript_json, race_cancel,
         read_sse_stream, run_async, validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
@@ -23,7 +23,7 @@ pub const PROVIDER_ID: &str = "anthropic";
 pub const RECIPIENT_ID: &str = "api.anthropic.com";
 pub const DEFAULT_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
-pub const PRICE_VERSION: &str = "2026-12-12";
+pub const PRICE_VERSION: &str = "2026-12-18";
 
 pub struct AnthropicProvider {
     models: Vec<ModelSpec>,
@@ -128,7 +128,7 @@ impl AnthropicProvider {
             }
             Input::Transcribe { image } => {
                 system_prompt.push('\n');
-                system_prompt.push_str(OCR_JSON_FORMAT_INSTRUCTION);
+                system_prompt.push_str(&cloud_ocr_instruction());
                 messages.push(json!({
                     "role": "user",
                     "content": [
@@ -153,13 +153,19 @@ impl AnthropicProvider {
         }
 
         // Streaming, stateless, no tools exposed.
-        json!({
+        let mut payload = json!({
             "model": request.model_id,
             "system": system_prompt,
             "max_tokens": request.output_cap,
             "messages": messages,
             "stream": true,
-        })
+        });
+        if matches!(request.input, Input::Transcribe { .. }) {
+            payload["output_config"] = json!({"format": {
+                "type": "json_schema", "schema": super::http_stream::cloud_ocr_json_schema()
+            }});
+        }
+        payload
     }
 
     async fn run_request(
@@ -197,7 +203,14 @@ impl AnthropicProvider {
         let send_fut = client
             .post(&self.endpoint)
             .header("x-api-key", api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header(
+                "anthropic-version",
+                if matches!(request.input, Input::Transcribe { .. }) {
+                    "2026-10-21"
+                } else {
+                    ANTHROPIC_VERSION
+                },
+            )
             .header("accept", "text/event-stream")
             .json(&payload)
             .send();
@@ -220,10 +233,12 @@ impl AnthropicProvider {
         let mut text_bytes: usize = 0;
         let mut ocr_buffer = String::new();
         let mut input_tokens: Option<u32> = None;
+        let mut cache_write = false;
         let mut output_tokens: Option<u32> = None;
         let mut stop_reason: Option<StopReason> = None;
         let mut message_stopped = false;
         let mut saw_delta = false;
+        let mut refused = false;
 
         let stream_result =
             read_sse_stream(response, cancel, deadline, self.timeouts.chunk, |sse| {
@@ -242,7 +257,21 @@ impl AnthropicProvider {
                             .and_then(Value::as_u64)
                             .and_then(|v| u32::try_from(v).ok())
                         {
-                            input_tokens = Some(tokens);
+                            let optional_count = |name| match value.pointer(name) {
+                                Some(field) => field.as_u64(),
+                                None => Some(0),
+                            };
+                            let cache_read =
+                                optional_count("/message/usage/cache_read_input_tokens");
+                            let cache_creation =
+                                optional_count("/message/usage/cache_creation_input_tokens");
+                            cache_write = cache_creation != Some(0);
+                            input_tokens = cache_read
+                                .zip(cache_creation)
+                                .and_then(|(read, write)| {
+                                    u64::from(tokens).checked_add(read)?.checked_add(write)
+                                })
+                                .and_then(|total| u32::try_from(total).ok());
                         }
                     }
                     "content_block_delta" => {
@@ -284,10 +313,17 @@ impl AnthropicProvider {
                         if let Some(reason) =
                             value.pointer("/delta/stop_reason").and_then(Value::as_str)
                         {
+                            output_tokens = value
+                                .pointer("/usage/output_tokens")
+                                .and_then(Value::as_u64)
+                                .and_then(|tokens| u32::try_from(tokens).ok());
+                            if reason == "refusal" {
+                                refused = true;
+                                return Ok(true);
+                            }
                             stop_reason = Some(match reason {
                                 "end_turn" | "stop_sequence" => StopReason::Complete,
                                 "max_tokens" => StopReason::OutputLimit,
-                                "refusal" => return Err(ProviderError::Refused),
                                 _ => return Err(ProviderError::MalformedResponse),
                             });
                         }
@@ -321,7 +357,22 @@ impl AnthropicProvider {
             })
             .await;
 
+        if input_tokens.is_some() || output_tokens.is_some() {
+            emit(Event::Usage(Usage {
+                input_tokens,
+                output_tokens,
+                image_units: estimate.image_units,
+                final_report: message_stopped && !cache_write,
+            }));
+        }
+
+        if is_ocr && !ocr_buffer.is_empty() {
+            emit(Event::OcrRaw(ocr_buffer.clone()));
+        }
         stream_result?;
+        if refused {
+            return Err(ProviderError::Refused);
+        }
         if !message_stopped {
             return Err(if saw_delta {
                 ProviderError::IncompleteResponse
@@ -336,20 +387,11 @@ impl AnthropicProvider {
         })?;
 
         if is_ocr && reason == StopReason::Complete {
-            let transcript = parse_ocr_transcript_json(&ocr_buffer)?;
+            let transcript = parse_cloud_ocr_transcript_json(&ocr_buffer)?;
             let draft = OcrDraft::bind(transcript, authorized, model)
                 .ok_or(ProviderError::MalformedResponse)?;
             cancel.check()?;
             emit(Event::OcrDraft(draft));
-        }
-
-        if input_tokens.is_some() || output_tokens.is_some() {
-            emit(Event::Usage(Usage {
-                input_tokens,
-                output_tokens,
-                image_units: estimate.image_units,
-                final_report: true,
-            }));
         }
         cancel.check()?;
         Ok(reason)
@@ -359,11 +401,11 @@ impl AnthropicProvider {
 fn vision_limits() -> ImageLimits {
     ImageLimits {
         max_images: 1,
-        max_bytes: ocr::MAX_BYTES,
-        max_edge: ocr::MAX_EDGE,
+        max_bytes: 7_500_000,
+        max_edge: 8_000,
         max_pixels: ocr::MAX_PIXELS,
         media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
-        token_model: ImageTokenModel::AnthropicPatches28,
+        token_model: ImageTokenModel::AnthropicFullPatches28,
     }
 }
 

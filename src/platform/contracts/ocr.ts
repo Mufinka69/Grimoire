@@ -64,6 +64,8 @@ export interface OcrModelOption {
   readonly modelVersion?: string;
   readonly execution: "local" | "remote";
   readonly supportsVision: boolean;
+  readonly structuredOutput?: boolean;
+  readonly outputLimit?: number;
   readonly requiresCredential: boolean;
   readonly priceVersion?: string;
   readonly inputMicrousdPerMillion?: number;
@@ -84,6 +86,7 @@ export interface OcrCostEstimate {
 export interface OcrProposal {
   readonly latex: string;
   readonly rawLatex?: string;
+  readonly rawModelResponse?: string;
   readonly normalizationNotes?: readonly string[];
   readonly blocks?: readonly OcrBlock[];
   readonly uncertainties: readonly OcrUncertainty[];
@@ -121,6 +124,8 @@ export interface OllamaOcrManifest {
   readonly inputTokensEstimate: number;
   readonly imageUnitsEstimate?: number;
   readonly costEstimateMicrousd: number;
+  readonly reservedMicrousd?: number;
+  readonly priceVersion?: string;
   readonly policyVersion: string;
   readonly schemaVersion: string;
 }
@@ -137,6 +142,10 @@ export interface OllamaOcrRunResult {
   readonly attemptId: string;
   readonly status: "complete" | "limited" | "cancelled" | "failed" | "interrupted" | "running";
   readonly durationMs?: number;
+  readonly actualCostMicrousd?: number;
+  readonly costKind?: "confirmed" | "conservative";
+  readonly usage?: { inputTokens?: number; outputTokens?: number; final: boolean };
+  readonly rawModelResponse?: string;
   readonly failure?: string;
   readonly failureMessage?: string;
   readonly latex?: string;
@@ -155,7 +164,31 @@ export interface OllamaOcrRunResult {
   };
 }
 
+export interface CloudOcrBudget {
+  readonly sessionBudgetMicrousd: number;
+  readonly requestBudgetMicrousd: number;
+  readonly remainingMicrousd: number;
+}
+export interface CredentialTarget {
+  readonly providerId: string;
+  readonly recipientId: string;
+}
+
 export interface NativeOcrPreparePort {
+  cloudBudget?(): Promise<CloudOcrBudget>;
+  credentialStatus?(input: CredentialTarget): Promise<{ status: "missing" | "configured" }>;
+  setCredential?(input: CredentialTarget & { apiKey: string }): Promise<void>;
+  removeCredential?(input: CredentialTarget): Promise<void>;
+  prepareCloudManifest?(input: CredentialTarget & {
+    modelId: string;
+    mediaType: "image/png" | "image/jpeg";
+    width: number;
+    height: number;
+    preparedBase64: string;
+    outputCap: number;
+  }): Promise<OllamaOcrManifest>;
+  runCloudOcr?(input: { attemptId: string; manifestHash: string; confirmedByUser: boolean }): Promise<OllamaOcrRunResult>;
+  cancelOcr?(attemptId: string): Promise<boolean>;
   catalog(): Promise<OcrModelOption[]>;
   ollamaStatus?(): Promise<OllamaBridgeStatus>;
   discoverOllama?(): Promise<OcrModelOption[]>;

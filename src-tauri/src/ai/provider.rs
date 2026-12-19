@@ -27,15 +27,24 @@ pub enum Execution {
 pub enum ImageTokenModel {
     /// OpenAI Responses API high-detail tiling: fit inside 2048x2048, scale
     /// shortest side to <= 768, then `base_tokens + ceil(w/512)*ceil(h/512)*tile_tokens`.
+    #[allow(dead_code, reason = "historical estimator covered by regression tests")]
     OpenAiHighDetail { base_tokens: u32, tile_tokens: u32 },
     /// Anthropic Messages API vision patches: fit inside 1568px long edge / 1.15Mpx,
     /// then `ceil(w/28) * ceil(h/28)` visual tokens.
+    #[allow(dead_code, reason = "historical estimator covered by regression tests")]
     AnthropicPatches28,
     /// Google Gemini API vision tiling: `<= 384x384` => 258 tokens, otherwise
     /// `ceil(w/768) * ceil(h/768) * 258` tokens.
+    #[allow(dead_code, reason = "historical estimator covered by regression tests")]
     GeminiTiles768,
     /// Informational patch estimate for local vision models (Ollama / zero API cost).
     LocalPatches28,
+    /// Full-resolution patch envelope for newer OpenAI models (estimate only).
+    OpenAiPatches32,
+    /// Full-resolution estimate for newer Claude models.
+    AnthropicFullPatches28,
+    /// Rough Gemini tile count based on the documented aspect-ratio crop rule.
+    GeminiAspectTiles,
 }
 
 impl ImageTokenModel {
@@ -91,6 +100,21 @@ impl ImageTokenModel {
                         .saturating_mul(h.div_ceil(768))
                         .saturating_mul(258)
                 }
+            }
+            Self::OpenAiPatches32 => w
+                .div_ceil(32)
+                .saturating_mul(h.div_ceil(32))
+                .saturating_mul(12)
+                .div_ceil(10),
+            Self::AnthropicFullPatches28 => w.div_ceil(28).saturating_mul(h.div_ceil(28)),
+            Self::GeminiAspectTiles => {
+                if w <= 384 && h <= 384 {
+                    return 258;
+                }
+                let crop_unit = (w.min(h).saturating_mul(2) / 3).clamp(1, 768);
+                w.div_ceil(crop_unit)
+                    .saturating_mul(h.div_ceil(crop_unit))
+                    .saturating_mul(258)
             }
             Self::LocalPatches28 => w.div_ceil(28).saturating_mul(h.div_ceil(28)),
         }
@@ -385,6 +409,7 @@ pub enum Event {
     Started,
     TextDelta { seq: u32, text: String },
     OcrDraft(OcrDraft),
+    OcrRaw(String),
     Usage(Usage),
     Finished(StopReason),
     Failed(ProviderError),
@@ -399,6 +424,10 @@ impl fmt::Debug for Event {
                 .debug_struct("TextDelta")
                 .field("seq", seq)
                 .field("bytes", &text.len())
+                .finish(),
+            Self::OcrRaw(raw) => formatter
+                .debug_struct("OcrRaw")
+                .field("bytes", &raw.len())
                 .finish(),
             Self::OcrDraft(draft) => formatter.debug_tuple("OcrDraft").field(draft).finish(),
             Self::Usage(usage) => formatter.debug_tuple("Usage").field(usage).finish(),
@@ -430,6 +459,8 @@ impl Cancellation {
             return;
         }
         let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if self.is_cancelled() {
             return;
         }
@@ -635,6 +666,13 @@ pub(super) fn estimate_with_pricing(
                 ))
                 .saturating_add(bytes_to_tokens(ocr_user_prompt_bytes))
                 .saturating_add(32);
+            if model.execution == Execution::Remote {
+                input_tokens = input_tokens.saturating_add(bytes_to_tokens(
+                    super::http_stream::cloud_ocr_json_schema()
+                        .to_string()
+                        .len(),
+                ));
+            }
             images.push(image);
         }
     }

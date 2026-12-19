@@ -7,8 +7,8 @@ use tokio::time::Instant;
 
 use super::{
     http_stream::{
-        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, OCR_JSON_FORMAT_INSTRUCTION, Timeouts,
-        append_bounded, build_client, map_http_error, parse_ocr_transcript_json, race_cancel,
+        MAX_OCR_RESPONSE_BYTES, MAX_TEXT_RESPONSE_BYTES, Timeouts, append_bounded, build_client,
+        cloud_ocr_instruction, map_http_error, parse_cloud_ocr_transcript_json, race_cancel,
         read_sse_stream, run_async, validate_endpoint,
     },
     ocr::{self, ImageMediaType, OcrDraft},
@@ -22,7 +22,7 @@ use super::{
 pub const PROVIDER_ID: &str = "openai";
 pub const RECIPIENT_ID: &str = "api.openai.com";
 pub const DEFAULT_ENDPOINT: &str = "https://api.openai.com/v1/responses";
-pub const PRICE_VERSION: &str = "2026-12-12";
+pub const PRICE_VERSION: &str = "2026-12-18";
 
 pub struct OpenAiProvider {
     models: Vec<ModelSpec>,
@@ -132,7 +132,7 @@ impl OpenAiProvider {
             }
             Input::Transcribe { image } => {
                 instructions.push('\n');
-                instructions.push_str(OCR_JSON_FORMAT_INSTRUCTION);
+                instructions.push_str(&cloud_ocr_instruction());
                 let encoded = BASE64.encode(image.bytes());
                 input_items.push(json!({
                     "role": "user",
@@ -159,14 +159,24 @@ impl OpenAiProvider {
         }
 
         // Stateless, streaming, no tools exposed.
-        json!({
+        let mut payload = json!({
             "model": request.model_id,
             "instructions": instructions,
             "input": input_items,
             "max_output_tokens": request.output_cap,
             "stream": true,
             "store": false,
-        })
+        });
+        if matches!(request.input, Input::Transcribe { .. }) {
+            payload["text"] = json!({"format": {
+                "type": "json_schema", "name": "mathnotes_ocr", "strict": true,
+                "schema": super::http_stream::cloud_ocr_json_schema()
+            }});
+            payload["reasoning"] = json!({"effort": "low"});
+            payload["service_tier"] = json!("default");
+            payload["prompt_cache_options"] = json!({"mode": "explicit"});
+        }
+        payload
     }
 
     async fn run_request(
@@ -228,6 +238,7 @@ impl OpenAiProvider {
         let mut final_usage: Option<Usage> = None;
         let mut stop_reason: Option<StopReason> = None;
         let mut saw_delta = false;
+        let mut refused = false;
 
         let stream_result =
             read_sse_stream(response, cancel, deadline, self.timeouts.chunk, |sse| {
@@ -267,7 +278,7 @@ impl OpenAiProvider {
                         }
                     }
                     "response.refusal.delta" | "response.refusal.done" => {
-                        return Err(ProviderError::Refused);
+                        refused = true;
                     }
                     "response.completed" => {
                         let resp = value.get("response").unwrap_or(&value);
@@ -293,6 +304,9 @@ impl OpenAiProvider {
                         return Ok(false);
                     }
                     "response.failed" | "error" => {
+                        final_usage = value
+                            .get("response")
+                            .and_then(|resp| extract_usage(resp, estimate.image_units, true));
                         return Err(if saw_delta {
                             ProviderError::IncompleteResponse
                         } else {
@@ -305,7 +319,16 @@ impl OpenAiProvider {
             })
             .await;
 
+        if let Some(usage) = final_usage {
+            emit(Event::Usage(usage));
+        }
+        if is_ocr && !ocr_buffer.is_empty() {
+            emit(Event::OcrRaw(ocr_buffer.clone()));
+        }
         stream_result?;
+        if refused {
+            return Err(ProviderError::Refused);
+        }
         let reason = stop_reason.ok_or(if saw_delta {
             ProviderError::IncompleteResponse
         } else {
@@ -313,15 +336,11 @@ impl OpenAiProvider {
         })?;
 
         if is_ocr && reason == StopReason::Complete {
-            let transcript = parse_ocr_transcript_json(&ocr_buffer)?;
+            let transcript = parse_cloud_ocr_transcript_json(&ocr_buffer)?;
             let draft = OcrDraft::bind(transcript, authorized, model)
                 .ok_or(ProviderError::MalformedResponse)?;
             cancel.check()?;
             emit(Event::OcrDraft(draft));
-        }
-
-        if let Some(usage) = final_usage {
-            emit(Event::Usage(usage));
         }
         cancel.check()?;
         Ok(reason)
@@ -345,7 +364,10 @@ fn extract_usage(response: &Value, image_units: Option<u32>, final_report: bool)
         input_tokens,
         output_tokens,
         image_units,
-        final_report,
+        final_report: final_report
+            && usage
+                .pointer("/input_tokens_details/cache_write_tokens")
+                .is_none_or(|value| value.as_u64() == Some(0)),
     })
 }
 
@@ -356,10 +378,7 @@ fn vision_limits() -> ImageLimits {
         max_edge: ocr::MAX_EDGE,
         max_pixels: ocr::MAX_PIXELS,
         media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
-        token_model: ImageTokenModel::OpenAiHighDetail {
-            base_tokens: 85,
-            tile_tokens: 170,
-        },
+        token_model: ImageTokenModel::OpenAiPatches32,
     }
 }
 

@@ -98,6 +98,32 @@ pub(super) fn ocr_response_json_schema() -> serde_json::Value {
     })
 }
 
+pub(super) fn cloud_ocr_instruction() -> String {
+    OCR_JSON_FORMAT_INSTRUCTION.replace(
+        "Fields blockIndex and bounds may be omitted or null",
+        "Fields blockIndex and bounds must be present and may be null",
+    )
+}
+
+/// Strict structured-output schema for remote APIs. Nullable fields are required
+/// for OpenAI's strict JSON Schema subset; the local parser accepts legacy omissions.
+pub(super) fn cloud_ocr_json_schema() -> serde_json::Value {
+    let mut schema = ocr_response_json_schema();
+    let item = &mut schema["properties"]["uncertainties"]["items"];
+    item["required"] = serde_json::json!(["label", "blockIndex", "bounds"]);
+    item["properties"]["blockIndex"]
+        .as_object_mut()
+        .unwrap()
+        .remove("minimum");
+    for field in ["x", "y", "width", "height"] {
+        item["properties"]["bounds"]["properties"][field]
+            .as_object_mut()
+            .unwrap()
+            .remove("minimum");
+    }
+    schema
+}
+
 pub(super) struct SseEvent {
     pub event: Option<String>,
     pub data: String,
@@ -538,6 +564,55 @@ struct RawPixelRect {
     y: u32,
     width: u32,
     height: u32,
+}
+
+/// Validate the actual cloud JSON structure before semantic provenance/bounds checks.
+pub(super) fn parse_cloud_ocr_transcript_json(raw: &str) -> Result<Transcript, ProviderError> {
+    if raw.len() > MAX_OCR_RESPONSE_BYTES {
+        return Err(ProviderError::MalformedResponse);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|_| ProviderError::MalformedResponse)?;
+    let fields = |value: &serde_json::Value, allowed: &[&str], required: &[&str]| {
+        value.as_object().is_some_and(|obj| {
+            obj.keys().all(|key| allowed.contains(&key.as_str()))
+                && required.iter().all(|key| obj.contains_key(*key))
+        })
+    };
+    if !fields(
+        &value,
+        &["blocks", "uncertainties"],
+        &["blocks", "uncertainties"],
+    ) {
+        return Err(ProviderError::MalformedResponse);
+    }
+    let blocks = value["blocks"]
+        .as_array()
+        .ok_or(ProviderError::MalformedResponse)?;
+    let uncertainties = value["uncertainties"]
+        .as_array()
+        .ok_or(ProviderError::MalformedResponse)?;
+    if blocks
+        .iter()
+        .any(|block| !fields(block, &["kind", "content"], &["kind", "content"]))
+        || uncertainties.iter().any(|region| {
+            !fields(
+                region,
+                &["label", "blockIndex", "bounds"],
+                &["label", "blockIndex", "bounds"],
+            ) || region.get("bounds").is_some_and(|bounds| {
+                !bounds.is_null()
+                    && !fields(
+                        bounds,
+                        &["x", "y", "width", "height"],
+                        &["x", "y", "width", "height"],
+                    )
+            })
+        })
+    {
+        return Err(ProviderError::MalformedResponse);
+    }
+    parse_ocr_transcript_json(raw)
 }
 
 /// Parses provider OCR JSON (stripping optional markdown code fences) into a
