@@ -115,3 +115,7 @@ Właściciel zamknął eksperyment v10.2 ze względu na niewystarczającą dokł
 ## Zlecenie v10.4 · 18 grudnia 2026
 
 Właściciel zlecił implementację chmurowego OCR na bazie review/v10.3.2 oraz dokumentację portfolio i rozszerzenie roadmapy o v10.6/v10.7. Budżet rzeczywistych żądań tej sesji to 0 USD, bez wysyłania prywatnych notatek. Dopuszczone są mocki lokalne i odczyt publicznej dokumentacji. Wysyłka w aplikacji pozostaje ręcznie zatwierdzana, z kluczem API i dodatnimi limitami uruchomienia. Niezależna recenzja ChatGPT i odbiór właściciela pozostają warunkami scalania i dalszych prac. [Warunki prób](CLOUD_OCR.md) · [Roadmapa](ROADMAP.md).
+
+## Zlecenie v10.4.1 · 19 grudnia 2026
+
+Właściciel zaakceptował wygląd i działanie interfejsu v10.4 z uwagą dotyczącą rozwijania folderów. Zlecił gałąź `review/v10.4.1` z `93d04673c5e7a7e9c3e881c3bbaf6510970d7009`, niezależny audyt bezpieczeństwa Cloud OCR, poprawki potwierdzonych ustaleń, pełną lokalną regresję oraz pojedyncze kliknięcie nazwy/ikony folderu jako zaznaczenie i przełączenie rozwinięcia. Potwierdził model implementacji v10.4 w Codex jako GPT-6.2 Sol z nakładem `xhigh`. Budżet API tej pracy wynosi 0 USD. Wysyłka prywatnych notatek i przejście do v10.5 wymagają osobnej decyzji. Zmiany oczekują na recenzję ChatGPT na gałęzi roboczej. [Ewidencja modeli](AI_DEVELOPMENT.md) · [Przegląd](../reports/REVIEWER.md).

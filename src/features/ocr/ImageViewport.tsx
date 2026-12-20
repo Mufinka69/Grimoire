@@ -8,6 +8,7 @@ interface ImageViewportProps {
   proposal?: OcrProposal;
   locked: boolean;
   highlightedUncertaintyIndex?: number | null;
+  onSelectionChange(pending: boolean): void;
   onApplyCrop(rect: OcrPixelRect, intent?: "crop" | "retranscribe"): void;
   onRotate(delta: 90 | 270): void;
   onResetTransform(): void;
@@ -41,6 +42,7 @@ export function ImageViewport({
   proposal,
   locked,
   highlightedUncertaintyIndex = null,
+  onSelectionChange,
   onApplyCrop,
   onRotate,
   onResetTransform,
@@ -67,10 +69,11 @@ export function ImageViewport({
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setSelection(null);
+    onSelectionChange(false);
     setDragging(false);
     panOrigin.current = null;
     cropOrigin.current = null;
-  }, [image.source.sha256, image.rotation]);
+  }, [image]);
 
   function clientToNorm(clientX: number, clientY: number): { nx: number; ny: number } | null {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -88,6 +91,7 @@ export function ImageViewport({
       if (!point) return;
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
       cropOrigin.current = { pointerId: event.pointerId, ...point };
+      onSelectionChange(true);
       setSelection({ x: point.nx, y: point.ny, width: 0, height: 0 });
       setDragging(true);
       return;
@@ -125,7 +129,10 @@ export function ImageViewport({
     if (cropOrigin.current && cropOrigin.current.pointerId === event.pointerId) {
       cropOrigin.current = null;
       setDragging(false);
-      setSelection((prev) => (prev && prev.width >= 0.01 && prev.height >= 0.01 ? prev : null));
+      if (!selection || selection.width < 0.01 || selection.height < 0.01) {
+        setSelection(null);
+        onSelectionChange(false);
+      }
     }
     if (panOrigin.current && panOrigin.current.pointerId === event.pointerId) {
       panOrigin.current = null;
@@ -179,6 +186,7 @@ export function ImageViewport({
             onClick={() => {
               setMode("pan");
               setSelection(null);
+              onSelectionChange(false);
             }}
           >
             <Move size={14} aria-hidden="true" /> Przesuwaj
@@ -255,6 +263,7 @@ export function ImageViewport({
         <div
           className="ocr-raster"
           style={{
+            maxWidth: `calc(27.875rem * ${image.source.width / image.source.height})`,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: "0 0",
           }}
@@ -315,7 +324,6 @@ export function ImageViewport({
               disabled={locked}
               onClick={() => {
                 onApplyCrop(selectionPx, "crop");
-                setSelection(null);
                 setMode("pan");
               }}
             >
@@ -327,7 +335,6 @@ export function ImageViewport({
               disabled={locked}
               onClick={() => {
                 onApplyCrop(selectionPx, "retranscribe");
-                setSelection(null);
                 setMode("pan");
               }}
             >
@@ -337,7 +344,7 @@ export function ImageViewport({
               type="button"
               className="ocr-mini-btn"
               disabled={locked}
-              onClick={() => setSelection(null)}
+              onClick={() => { setSelection(null); onSelectionChange(false); }}
             >
               <X size={14} aria-hidden="true" /> Anuluj zaznaczenie
             </button>

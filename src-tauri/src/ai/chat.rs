@@ -193,6 +193,7 @@ struct Active {
 
 struct Gate {
     budget: u64,
+    storage_failed: bool,
     actual_spent: u64,
     open_reserved: u64,
     manual: HashMap<Uuid, Approval>,
@@ -214,6 +215,9 @@ impl Gate {
     /// When actual_spent already meets or exceeds `budget`, paid/remote attempts
     /// are strictly refused regardless of any later refunds on other attempts.
     fn can_admit(&self, debit: u64, is_remote: bool) -> bool {
+        if self.storage_failed && is_remote {
+            return false;
+        }
         let committed = self.committed();
         if committed > self.budget {
             return debit == 0 && !is_remote;
@@ -351,6 +355,7 @@ impl<'db, P: Provider> Chat<'db, P> {
             session,
             gate: Mutex::new(Gate {
                 budget: budget_microusd,
+                storage_failed: false,
                 actual_spent: 0,
                 open_reserved: 0,
                 manual: HashMap::new(),
@@ -383,7 +388,11 @@ impl<'db, P: Provider> Chat<'db, P> {
 
     pub(in crate::ai) fn remaining_budget(&self) -> Result<u64, Failure> {
         let gate = self.gate.lock().map_err(|_| Failure::Storage)?;
-        Ok(gate.budget.saturating_sub(gate.committed()))
+        Ok(if gate.storage_failed {
+            0
+        } else {
+            gate.budget.saturating_sub(gate.committed())
+        })
     }
 
     pub fn create_conversation(&self) -> Result<Uuid, Failure> {
@@ -573,6 +582,8 @@ impl<'db, P: Provider> Chat<'db, P> {
             model_version: model.model_version.clone(),
             policy_version: request.system_policy().version().into(),
             schema_version: ocr::SCHEMA_VERSION.into(),
+            request_version: (model.execution == Execution::Remote)
+                .then(|| ocr::CLOUD_REQUEST_VERSION.into()),
             image_sha256: image.sha256().to_owned(),
             media_type: image.media_type().as_str().into(),
             width,
@@ -862,7 +873,7 @@ impl<'db, P: Provider> Chat<'db, P> {
     ) -> Result<Attempt, Failure> {
         let id = prepared.manifest.attempt;
         let mut guard = ActiveGuard::new(&self.gate, self.db.as_ref(), id);
-        match self.stream(prepared, cancel, credential) {
+        match self.stream(prepared, cancel, credential, &mut guard) {
             Ok(settlement) => {
                 let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
                 if let Some(active) = gate.active.remove(&id) {
@@ -1195,6 +1206,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 usage,
             )
         });
+        guard.note_cost(settled.as_ref());
         match sink.finish(prepared.manifest.reserved_microusd, settled) {
             Ok((settlement, draft)) => {
                 let mut gate = self.gate.lock().map_err(|_| Failure::Storage)?;
@@ -1403,6 +1415,7 @@ impl<'db, P: Provider> Chat<'db, P> {
         prepared: &Prepared,
         cancel: &Cancellation,
         credential: Option<Credential>,
+        guard: &mut ActiveGuard<'_>,
     ) -> Result<BudgetSettlement, Failure> {
         let attempt = prepared.manifest.attempt.to_string();
         let mut sink = Sink::new(self.db.as_ref(), &attempt);
@@ -1426,6 +1439,7 @@ impl<'db, P: Provider> Chat<'db, P> {
                 usage,
             )
         });
+        guard.note_cost(settled.as_ref());
         sink.finish(prepared.manifest.reserved_microusd, settled)
     }
 }
@@ -1550,6 +1564,7 @@ struct ActiveGuard<'a> {
     attempt: Uuid,
     failure: &'static str,
     armed: bool,
+    known_cost: u64,
 }
 
 impl<'a> ActiveGuard<'a> {
@@ -1560,11 +1575,16 @@ impl<'a> ActiveGuard<'a> {
             attempt,
             failure: "internalError",
             armed: true,
+            known_cost: 0,
         }
     }
 
     fn set_failure(&mut self, failure: &'static str) {
         self.failure = failure;
+    }
+
+    fn note_cost(&mut self, reported: Option<&super::provider::ReportedCost>) {
+        self.known_cost = reported.map_or(0, |cost| cost.microusd);
     }
 
     fn disarm(mut self) {
@@ -1580,21 +1600,27 @@ impl Drop for ActiveGuard<'_> {
         if let Ok(mut gate) = self.gate.lock()
             && let Some(active) = gate.active.remove(&self.attempt)
         {
+            gate.storage_failed = true;
             apply_gate_settlement(
                 &mut gate,
                 &active,
                 BudgetSettlement {
                     released: 0,
-                    committed_cost: active.debit,
+                    committed_cost: active.debit.max(self.known_cost),
                     cost_kind: CostKind::Conservative,
                 },
             );
         }
-        mark_interrupted(self.db, &self.attempt.to_string(), self.failure);
+        mark_interrupted(
+            self.db,
+            &self.attempt.to_string(),
+            self.failure,
+            self.known_cost,
+        );
     }
 }
 
-fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str) {
+fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str, known_cost: u64) {
     if let Ok(mut db) = db.lock()
         && let Ok(tx) = db.transaction()
     {
@@ -1608,18 +1634,19 @@ fn mark_interrupted(db: &Mutex<Connection>, attempt: &str, failure: &str) {
             .ok()
             .flatten();
         if let Some(reserved) = reserved
+            && let Ok(committed) = to_sql(known_cost.max(reserved as u64))
             && tx
                 .execute(
                     "UPDATE ai_attempts
                      SET status = 'interrupted', failure = ?1,
-                         actual_cost = COALESCE(actual_cost, reserved),
+                         actual_cost = ?3,
                          cost_kind = COALESCE(cost_kind, 'conservative')
                      WHERE id = ?2 AND status = 'running'",
-                    params![failure, attempt],
+                    params![failure, attempt, committed],
                 )
                 .ok()
                 == Some(1)
-            && settle_ledger(&tx, attempt, reserved, reserved, CostKind::Conservative).is_ok()
+            && settle_ledger(&tx, attempt, reserved, committed, CostKind::Conservative).is_ok()
         {
             let _ = tx.commit();
         }
@@ -1713,10 +1740,9 @@ impl<'a> Sink<'a> {
     fn finish(
         self,
         reserved: u64,
-        settled_microusd: Option<u64>,
+        settled_microusd: Option<super::provider::ReportedCost>,
     ) -> Result<BudgetSettlement, Failure> {
         if let Some(error) = self.error {
-            mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
         }
         let status = self.status.unwrap_or(Status::Failed);
@@ -1770,9 +1796,6 @@ impl<'a> Sink<'a> {
             tx.commit()?;
             Ok(applied)
         })();
-        if outcome.is_err() {
-            mark_interrupted(self.db, self.attempt, "storage");
-        }
         outcome
     }
 }
@@ -1781,7 +1804,7 @@ fn compute_settlement(
     status: Status,
     started: bool,
     reserved: u64,
-    settled_microusd: Option<u64>,
+    settled_microusd: Option<super::provider::ReportedCost>,
 ) -> BudgetSettlement {
     if status == Status::Cancelled && !started {
         return BudgetSettlement {
@@ -1790,15 +1813,20 @@ fn compute_settlement(
             cost_kind: CostKind::Confirmed,
         };
     }
-    if let Some(actual) = settled_microusd {
+    if let Some(reported) = settled_microusd {
+        let actual = reported.microusd;
         if actual > reserved {
             return BudgetSettlement {
                 released: 0,
                 committed_cost: actual,
-                cost_kind: CostKind::Confirmed,
+                cost_kind: if reported.complete {
+                    CostKind::Confirmed
+                } else {
+                    CostKind::Conservative
+                },
             };
         }
-        if matches!(status, Status::Complete | Status::Limited) {
+        if reported.complete && matches!(status, Status::Complete | Status::Limited) {
             return BudgetSettlement {
                 released: reserved - actual,
                 committed_cost: actual,
@@ -1922,10 +1950,9 @@ impl<'a> OcrSink<'a> {
     fn finish(
         self,
         reserved: u64,
-        settled_microusd: Option<u64>,
+        settled_microusd: Option<super::provider::ReportedCost>,
     ) -> Result<(BudgetSettlement, Option<OcrDraft>), Failure> {
         if let Some(error) = self.error {
-            mark_interrupted(self.db, self.attempt, "storage");
             return Err(error);
         }
         let mut status = self.status.unwrap_or(Status::Failed);
@@ -2013,10 +2040,7 @@ impl<'a> OcrSink<'a> {
         })();
         match outcome {
             Ok(applied) => Ok((applied, draft)),
-            Err(error) => {
-                mark_interrupted(self.db, self.attempt, "storage");
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 }

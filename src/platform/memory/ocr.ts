@@ -229,41 +229,10 @@ function estimateProviderImageTokens(providerId: string, width: number, height: 
   const w = Math.max(1, width);
   const h = Math.max(1, height);
   if (providerId === "openai") {
-    let sw = w;
-    let sh = h;
-    if (sw > 2048 || sh > 2048) {
-      const scale = Math.min(2048 / sw, 2048 / sh);
-      sw *= scale;
-      sh *= scale;
-    }
-    const shortest = Math.min(sw, sh);
-    if (shortest > 768) {
-      const scale = 768 / shortest;
-      sw *= scale;
-      sh *= scale;
-    }
-    return 85 + Math.max(1, Math.ceil(sw / 512)) * Math.max(1, Math.ceil(sh / 512)) * 170;
-  }
-  if (providerId === "anthropic") {
-    let sw = w;
-    let sh = h;
-    const maxEdge = Math.max(sw, sh);
-    if (maxEdge > 1568) {
-      const scale = 1568 / maxEdge;
-      sw *= scale;
-      sh *= scale;
-    }
-    const pixels = sw * sh;
-    if (pixels > 1_150_000) {
-      const scale = Math.sqrt(1_150_000 / pixels);
-      sw *= scale;
-      sh *= scale;
-    }
-    return Math.ceil(Math.ceil(sw) / 28) * Math.ceil(Math.ceil(sh) / 28);
+    return Math.ceil(Math.ceil(w / 32) * Math.ceil(h / 32) * 1.2);
   }
   if (providerId === "gemini") {
-    if (w <= 384 && h <= 384) return 258;
-    return Math.ceil(w / 768) * Math.ceil(h / 768) * 258;
+    return 1120;
   }
   return Math.ceil(w / 28) * Math.ceil(h / 28);
 }

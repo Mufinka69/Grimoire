@@ -75,6 +75,7 @@ function sortCatalog(entries: OcrModelOption[]): OcrModelOption[] {
 
 export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
   const cloudAttempts = new Set<string>();
+  const activeCloudAttempts = new Set<string>();
   return {
     cloudBudget: () => invoke<CloudOcrBudget>("ai_ocr_cloud_budget"),
     credentialStatus: (input) => invoke("ai_credential_status", { input }),
@@ -86,19 +87,22 @@ export function createDesktopOcrPreparePort(): NativeOcrPreparePort {
       return manifest;
     },
     async runCloudOcr(input) {
+      if (activeCloudAttempts.has(input.attemptId)) throw new Error("Ta próba OCR jest już uruchomiona.");
+      activeCloudAttempts.add(input.attemptId);
       try {
         return await invoke<OllamaOcrRunResult>("ai_ocr_cloud_run", { input });
       } catch (error) {
         await invoke("ai_ocr_cloud_cancel", { attemptId: input.attemptId }).catch(() => {});
         throw error;
       } finally {
+        activeCloudAttempts.delete(input.attemptId);
         cloudAttempts.delete(input.attemptId);
       }
     },
     async cancelOcr(attemptId) {
-      if (cloudAttempts.has(attemptId)) {
+      if (cloudAttempts.has(attemptId) || activeCloudAttempts.has(attemptId)) {
         const cancelled = await invoke<boolean>("ai_ocr_cloud_cancel", { attemptId });
-        cloudAttempts.delete(attemptId);
+        if (!activeCloudAttempts.has(attemptId)) cloudAttempts.delete(attemptId);
         return cancelled;
       }
       return invoke<boolean>("ai_ocr_ollama_cancel", { attemptId });

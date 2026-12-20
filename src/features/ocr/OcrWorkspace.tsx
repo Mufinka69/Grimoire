@@ -197,6 +197,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const [exporting, setExporting] = useState(false);
   const [approvedBinding, setApprovedBinding] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState({ x: "0", y: "0", width: "", height: "" });
+  const [selectionPending, setSelectionPending] = useState(false);
 
   const active = useRef<AbortController | null>(null);
   const manualModelChoice = useRef(false);
@@ -205,10 +206,16 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const currentManifestRef = useRef<OllamaOcrManifest | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const originalDraft = exported ?? proposal?.latex ?? "";
+  const originalDraft = proposal?.latex ?? exported ?? "";
   const dirty = source !== originalDraft;
   const hasUnsavedResult = Boolean(source.trim() && source !== exported);
   const hasUnsavedWork = hasUnsavedResult || Boolean(pendingRun);
+  const numericCropPending = Boolean(image && (
+    cropDraft.x !== String(image.crop?.x ?? 0) || cropDraft.y !== String(image.crop?.y ?? 0)
+    || cropDraft.width !== String(image.crop?.width ?? image.source.width)
+    || cropDraft.height !== String(image.crop?.height ?? image.source.height)
+  ));
+  const cropPending = selectionPending || numericCropPending;
 
   const isVerifiedLocalOllama = Boolean(
     selectedModel.providerId === "ollama"
@@ -289,7 +296,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   const currentBinding = usesManifest
     ? (manifestMatchesCurrent && localManifest ? `manifest::${localManifest.manifestHash}` : null)
     : (image ? `${image.source.sha256}::${modelKey(selectedModel)}` : null);
-  const imageApproved = Boolean(currentBinding && approvedBinding === currentBinding);
+  const imageApproved = Boolean(!cropPending && currentBinding && approvedBinding === currentBinding);
 
   const validation = useMemo(() => validateLatexDocument(source), [source]);
 
@@ -539,6 +546,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
   }, [registerCloseGuard]);
 
   function syncCropDraft(next: InspectedLocalImage) {
+    setSelectionPending(false);
     setCropDraft({
       x: String(next.crop?.x ?? 0),
       y: String(next.crop?.y ?? 0),
@@ -679,6 +687,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function applyTransform(rotation: OcrRotation, crop: OcrPixelRect | undefined, label: string) {
     if (!image) return;
+    setApprovedBinding(null);
     void run(
       "Przygotowywanie kadru bez metadanych…",
       (signal) => prepareWithNativeOrLocal(image, rotation, crop, signal),
@@ -798,15 +807,20 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function applyHistoryEntry(entry: OcrHistoryEntry, mode: "replace" | "append") {
     if (mode === "append") {
-      if (source.trim()) setPreviousManualEdit(source);
       const separator = source.trim().length > 0 ? "\n\n" : "";
-      const next = `${source.trimEnd()}${separator}% --- ${entry.strategyLabel} (${entry.createdAt}) ---\n${entry.latex}`;
-      setSource(next.slice(0, MAX_TRANSCRIPT_LENGTH));
+      const next = `${source}${separator}% --- ${entry.strategyLabel} (${entry.createdAt}) ---\n${entry.latex}`;
+      if (next.length > MAX_TRANSCRIPT_LENGTH) {
+        setStatus({ message: "Dołączenie przekroczyłoby limit długości transkrypcji. Zachowano obie treści.", error: true });
+        return;
+      }
+      if (source.trim()) setPreviousManualEdit(source);
+      setSource(next);
       setProposal(entry.proposal);
       setPendingRun(null);
       setStatus({ message: `Dołączono transkrypcję (${entry.strategyLabel}) na końcu edytora.` });
       return;
     }
+    if (hasUnsavedResult && !window.confirm("Zastąpić niewyeksportowaną treść edytora wybraną transkrypcją?")) return;
     if (source.trim()) {
       setPreviousManualEdit(source);
     }
@@ -824,9 +838,13 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
     const selected = source.slice(start, end).trim();
     const snippet = selected ? selected.replace(/\s+/g, " ").slice(0, 60) : "niepewny fragment";
     const marker = selected
-      ? `${source.slice(start, end)} % [niepewny fragment: do weryfikacji]`
-      : `\n% [niepewny fragment: do weryfikacji]\n`;
-    const next = `${source.slice(0, start)}${marker}${source.slice(end)}`.slice(0, MAX_TRANSCRIPT_LENGTH);
+      ? `\n% [niepewny fragment: do weryfikacji, znaki ${start + 1}–${end}]\n`
+      : `\n% [niepewny fragment: do weryfikacji, pozycja ${start + 1}]\n`;
+    const next = source + marker;
+    if (next.length > MAX_TRANSCRIPT_LENGTH) {
+      setStatus({ message: "Oznaczenie przekroczyłoby limit długości transkrypcji. Zachowano treść.", error: true });
+      return;
+    }
     setSource(next);
     setUserUncertainties((prev) => [`Oznaczono w edytorze: ${snippet}`, ...prev.slice(0, 19)]);
     setStatus({ message: "Oznaczono niepewny fragment w roboczym LaTeX." });
@@ -861,6 +879,10 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function transcribe() {
     if (!image || active.current || activeExport.current || credentialBusy) return;
+    if (cropPending) {
+      setStatus({ message: "Zastosuj lub anuluj niezastosowany kadr przed rozpoznawaniem OCR.", error: true });
+      return;
+    }
     if (!selectedModel.supportsVision) {
       setStatus({
         message: "Wybrany model nie obsługuje wejścia obrazowego. Wybierz model wizyjny.",
@@ -1004,8 +1026,9 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
   function restorePreviousManualEdit() {
     if (previousManualEdit === null) return;
+    if (hasUnsavedResult && !window.confirm("Przywrócić poprzednią korektę? Bieżąca treść pozostanie dostępna do przywrócenia.")) return;
     setSource(previousManualEdit);
-    setPreviousManualEdit(null);
+    setPreviousManualEdit(source || null);
     setStatus({ message: "Przywrócono poprzednią ręczną korektę." });
   }
 
@@ -1234,7 +1257,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           {lastCloudResult?.status !== "complete" && lastCloudResult?.rawModelResponse && (
             <details><summary>Niekompletna odpowiedź API do diagnostyki</summary><pre className="ocr-raw-json">{lastCloudResult.rawModelResponse}</pre></details>
           )}
-          {lastCloudResult && <p role="status">Ostatnia próba: {formatMicroUsd(lastCloudResult.actualCostMicrousd)} ({lastCloudResult.costKind === "confirmed" ? "wyliczenie z raportu tokenów i cennika" : "zachowana rezerwacja, koszt niepotwierdzony"}) · tokeny wejścia {lastCloudResult.usage?.inputTokens ?? "?"}, wyjścia {lastCloudResult.usage?.outputTokens ?? "?"}.</p>}
+          {lastCloudResult && <p role="status">Ostatnia próba: {formatMicroUsd(lastCloudResult.actualCostMicrousd)} ({lastCloudResult.costKind === "confirmed" ? "wyliczenie z raportu tokenów i cennika" : "rozliczenie ostrożne, koszt niepotwierdzony"}) · tokeny wejścia {lastCloudResult.usage?.inputTokens ?? "?"}, wyjścia {lastCloudResult.usage?.outputTokens ?? "?"}.</p>}
         </div>
       )}
       {requiresExplicitApproval && (!usesManifest || manifestMatchesCurrent) && (
@@ -1242,7 +1265,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           <input
             type="checkbox"
             checked={imageApproved}
-            disabled={locked || (usesManifest && manifestBusy)}
+            disabled={locked || cropPending || (usesManifest && manifestBusy)}
             onChange={(event) => setApprovedBinding(event.target.checked ? currentBinding : null)}
           />
           <span>
@@ -1301,17 +1324,20 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
 
           <div className="ocr-crop-row">
             <span className="ocr-crop-label"><Crop size={14} aria-hidden="true" /> Dokładny kadr (px):</span>
-            <label>x <input type="number" min={0} value={cropDraft.x} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, x: e.target.value }))} /></label>
-            <label>y <input type="number" min={0} value={cropDraft.y} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, y: e.target.value }))} /></label>
-            <label>szer. <input type="number" min={1} value={cropDraft.width} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, width: e.target.value }))} /></label>
-            <label>wys. <input type="number" min={1} value={cropDraft.height} disabled={locked} onChange={(e) => setCropDraft((d) => ({ ...d, height: e.target.value }))} /></label>
+            <label>x <input type="number" min={0} value={cropDraft.x} disabled={locked} onChange={(e) => { setApprovedBinding(null); setCropDraft((d) => ({ ...d, x: e.target.value })); }} /></label>
+            <label>y <input type="number" min={0} value={cropDraft.y} disabled={locked} onChange={(e) => { setApprovedBinding(null); setCropDraft((d) => ({ ...d, y: e.target.value })); }} /></label>
+            <label>szer. <input type="number" min={1} value={cropDraft.width} disabled={locked} onChange={(e) => { setApprovedBinding(null); setCropDraft((d) => ({ ...d, width: e.target.value })); }} /></label>
+            <label>wys. <input type="number" min={1} value={cropDraft.height} disabled={locked} onChange={(e) => { setApprovedBinding(null); setCropDraft((d) => ({ ...d, height: e.target.value })); }} /></label>
             <button type="button" className="ocr-mini-btn" disabled={locked} onClick={applyNumericCrop}>Zastosuj kadr</button>
+            {numericCropPending && <button type="button" className="ocr-mini-btn" disabled={locked} onClick={() => {
+              if (image) setCropDraft({ x: String(image.crop?.x ?? 0), y: String(image.crop?.y ?? 0), width: String(image.crop?.width ?? image.source.width), height: String(image.crop?.height ?? image.source.height) });
+            }}>Anuluj zmiany kadru</button>}
           </div>
 
           <div className="ocr-estimate-row">
             {estimate ? (
               <span>
-                Szacunek przed wysyłką (orientacyjny): ~{estimate.inputTokens} tok. wejścia (w tym {estimate.imageUnits ?? 0} tok. obrazu) + maks. {estimate.outputCap} tok. wyjścia · koszt bazowy: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong> · rezerwacja (+20%): <strong>{formatMicroUsd(estimate.budgetDebitMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
+                Szacunek przed wysyłką (orientacyjny): ~{estimate.inputTokens} tok. wejścia (w tym {estimate.imageUnits ?? 0} tok. obrazu) + maks. {estimate.outputCap} tok. wyjścia · koszt bazowy: <strong>{formatMicroUsd(estimate.costEstimateMicrousd, estimate.currency)}</strong> · rezerwacja: <strong>{formatMicroUsd(estimate.budgetDebitMicrousd, estimate.currency)}</strong>{estimate.priceVersion ? ` (cennik ${estimate.priceVersion})` : ""}
               </span>
             ) : (
               <span>Wybrany model nie obsługuje wejścia obrazowego — wycena i wysyłka są zablokowane.</span>
@@ -1330,7 +1356,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
           {usesManifest && localManifest && manifestMatchesCurrent && (
             <div className="ocr-tech-meta" aria-label="Szczegóły niezmiennego manifestu OCR">
               <span>
-                Manifest <code>{localManifest.manifestHash}</code> · próba <code>{localManifest.attemptId.slice(0, 8)}…</code> · wersja katalogu / digest <code>{localManifest.modelVersion.slice(0, 16)}…</code> · polityka <code>{localManifest.policyVersion}</code> · schemat <code>{localManifest.schemaVersion}</code> · limit wyjścia {localManifest.outputCap} tok.
+                Manifest <code>{localManifest.manifestHash}</code> · próba <code>{localManifest.attemptId.slice(0, 8)}…</code> · wersja katalogu / digest <code>{localManifest.modelVersion.slice(0, 16)}…</code> · polityka <code>{localManifest.policyVersion}</code> · schemat <code>{localManifest.schemaVersion}</code>{localManifest.requestVersion && <> · żądanie <code>{localManifest.requestVersion}</code></>} · limit wyjścia {localManifest.outputCap} tok.
               </span>
             </div>
           )}
@@ -1381,6 +1407,7 @@ export function OcrWorkspace({ onClose, onExport, registerCloseGuard, adapter = 
       <section aria-labelledby="ocr-original-title">
         <h3 id="ocr-original-title">Oryginał (kadrowanie i podgląd)</h3>
         <ImageViewport
+          onSelectionChange={(pending) => { setSelectionPending(pending); if (pending) setApprovedBinding(null); }}
           image={image}
           proposal={proposal}
           locked={locked}

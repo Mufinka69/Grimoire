@@ -286,7 +286,7 @@ fn openai_sse_text(deltas: &[&str], input_tokens: u32, output_tokens: u32) -> Sc
         "type": "response.completed",
         "response": {
             "status": "completed",
-            "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens }
+            "usage": { "input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": u64::from(input_tokens) + u64::from(output_tokens) }
         }
     });
     chunks.push((
@@ -1233,7 +1233,8 @@ fn gemini_sse_text(
                 "usageMetadata": {
                     "promptTokenCount": prompt_tokens,
                     "candidatesTokenCount": cand_tokens,
-                    "thoughtsTokenCount": thought_tokens
+                    "thoughtsTokenCount": thought_tokens,
+                    "totalTokenCount": u64::from(prompt_tokens) + u64::from(cand_tokens) + u64::from(thought_tokens)
                 }
             })
         } else {
@@ -1255,7 +1256,8 @@ fn gemini_sse_text(
                     "usageMetadata": {
                         "promptTokenCount": prompt_tokens,
                         "candidatesTokenCount": cand_tokens,
-                        "thoughtsTokenCount": thought_tokens
+                        "thoughtsTokenCount": thought_tokens,
+                        "totalTokenCount": u64::from(prompt_tokens) + u64::from(cand_tokens) + u64::from(thought_tokens)
                     }
                 })
             ),
@@ -2065,6 +2067,7 @@ fn v10_distinguishes_confirmed_costs_from_conservatively_retained_reservations()
 fn cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_providers() {
     use super::ocr_commands::{
         CloudOcrState, EstimateOcrInput, RunOllamaOcrInput, prepare_cloud_manifest, run_cloud_ocr,
+        run_cloud_ocr_with_confirmation,
     };
     let server = LoopbackServer::start();
     let dir = tempfile::tempdir().unwrap();
@@ -2139,6 +2142,11 @@ fn cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_prov
         let manifest =
             prepare_cloud_manifest(&state, Arc::clone(&chat), input(provider, recipient, model))
                 .unwrap();
+        assert_eq!(
+            manifest.request_version.as_deref(),
+            Some(super::ocr::CLOUD_REQUEST_VERSION)
+        );
+        assert!(manifest.reserved_microusd > manifest.cost_estimate_microusd);
         let run = |hash: String, confirmed| RunOllamaOcrInput {
             attempt_id: manifest.attempt_id.clone(),
             manifest_hash: hash,
@@ -2157,6 +2165,58 @@ fn cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_prov
             "unapproved"
         );
         assert!(server.take_requests().is_empty());
+        // Even a forged true checkbox supplies no native approval. The callback
+        // sees the exact sealed crop and declining consumes the attempt.
+        let declined =
+            prepare_cloud_manifest(&state, Arc::clone(&chat), input(provider, recipient, model))
+                .unwrap();
+        let declined_run = || RunOllamaOcrInput {
+            attempt_id: declined.attempt_id.clone(),
+            manifest_hash: declined.manifest_hash.clone(),
+            confirmed_by_user: true,
+        };
+        let before = chat.remaining_budget().unwrap();
+        assert_eq!(
+            run_cloud_ocr_with_confirmation(&state, declined_run(), |prepared| {
+                assert_eq!(prepared.hash(), declined.manifest_hash);
+                assert_eq!(prepared.image.sha256(), declined.image_sha256);
+                Ok(false)
+            })
+            .unwrap_err()
+            .code,
+            "cancelled"
+        );
+        assert_eq!(
+            run_cloud_ocr(&state, declined_run()).unwrap_err().code,
+            "notFound"
+        );
+        assert_eq!(chat.remaining_budget().unwrap(), before);
+        assert!(server.take_requests().is_empty());
+        // Revoke while the native confirmation is outstanding. A late Accept
+        // cannot resurrect the claimed manifest or consume the remaining budget.
+        let revoked =
+            prepare_cloud_manifest(&state, Arc::clone(&chat), input(provider, recipient, model))
+                .unwrap();
+        let revoked_run = || RunOllamaOcrInput {
+            attempt_id: revoked.attempt_id.clone(),
+            manifest_hash: revoked.manifest_hash.clone(),
+            confirmed_by_user: true,
+        };
+        assert_eq!(
+            run_cloud_ocr_with_confirmation(&state, revoked_run(), |_| {
+                assert_eq!(
+                    run_cloud_ocr(&state, revoked_run()).unwrap_err().code,
+                    "notFound"
+                );
+                assert!(state.cancel_test_attempt(&revoked.attempt_id).unwrap());
+                Ok(true)
+            })
+            .unwrap_err()
+            .code,
+            "cancelled"
+        );
+        assert_eq!(chat.remaining_budget().unwrap(), before);
+        assert!(server.take_requests().is_empty());
         server.push(event);
         let result = run_cloud_ocr(&state, run(manifest.manifest_hash.clone(), true)).unwrap();
         assert_eq!(result.status, "complete");
@@ -2171,6 +2231,16 @@ fn cloud_ocr_native_manifest_gate_binds_approval_budget_and_request_for_all_prov
         assert!(!requests[0].body.contains(SYNTHETIC_OPENAI_KEY));
         assert!(!requests[0].body.contains(SYNTHETIC_ANTHROPIC_KEY));
         assert!(!requests[0].body.contains(SYNTHETIC_GEMINI_KEY));
+        let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+        if provider == "anthropic" {
+            assert_eq!(body["service_tier"], "standard_only");
+        } else if provider == "gemini" {
+            assert_eq!(
+                body["generationConfig"]["mediaResolution"],
+                "MEDIA_RESOLUTION_HIGH"
+            );
+            assert_eq!(manifest.image_units_estimate, Some(1120));
+        }
         assert_eq!(
             run_cloud_ocr(&state, run(manifest.manifest_hash.clone(), true))
                 .unwrap_err()
@@ -2356,4 +2426,121 @@ fn cloud_gemini_malformed_usage_timeout_and_cancel_keep_reservation() {
         // Allow this scripted server connection to finish before the next request.
         thread::sleep(Duration::from_millis(550));
     }
+
+    // Inconsistent totals must not allow a refund, even for an otherwise valid
+    // JSON result. The larger reported total establishes a conservative overrun.
+    let payload = serde_json::json!({
+        "candidates": [{"content": {"parts": [{"text": raw}]}, "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 10, "totalTokenCount": 30_000}
+    });
+    server.push(ScriptedResponse::ChunkedSse {
+        chunks: vec![(Duration::ZERO, format!("data: {payload}\n\n"))],
+        drop_midstream: false,
+    });
+    let prepared = chat.prepare_ocr_target(convo, &tgt, image, 600).unwrap();
+    let result = chat
+        .send_ocr(&prepared, chat.approve_ocr(&prepared).unwrap())
+        .unwrap();
+    assert_eq!(result.attempt.status, Status::Complete);
+    assert_eq!(result.attempt.cost_kind, Some(CostKind::Conservative));
+    assert_eq!(result.attempt.actual_cost_microusd, Some(449_760));
+    assert_eq!(result.attempt.released_microusd, 0);
+}
+
+#[test]
+fn cloud_ocr_cumulative_usage_and_storage_failure_keep_known_overrun() {
+    let server = LoopbackServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::open(&dir.path().join("profile")).unwrap();
+    let registry = ProviderRegistry::new(vec![
+        Box::new(OpenAiProvider::with_test_endpoint(
+            server.url("/v1/responses"),
+        )),
+        Box::new(AnthropicProvider::with_test_endpoint(
+            server.url("/v1/messages"),
+        )),
+    ])
+    .unwrap();
+    let chat = Chat::with_registry(
+        &profile.writer,
+        registry,
+        setup_store() as Arc<dyn CredentialGate>,
+        100_000,
+    )
+    .unwrap();
+    let conversation = chat.create_conversation().unwrap();
+    let image = Image::from_prepared(ImageMediaType::Png, 960, 720, PL_03.to_vec()).unwrap();
+    let raw = ocr_json_payload();
+    let ant = target("anthropic", "api.anthropic.com", "claude-sonnet-5-5");
+    let mut response = anthropic_sse_text(&[&raw], 100, 10, "end_turn");
+    if let ScriptedResponse::ChunkedSse { chunks, .. } = &mut response {
+        let terminal = serde_json::json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"},
+            "usage":{"input_tokens":2_000, "cache_read_input_tokens":500, "output_tokens":10}});
+        let index = chunks.len() - 2;
+        chunks[index].1 = format!("event: message_delta\ndata: {terminal}\n\n");
+    }
+    server.push(response);
+    let prepared = chat
+        .prepare_ocr_target(conversation, &ant, image.clone(), 600)
+        .unwrap();
+    let result = chat
+        .send_ocr(&prepared, chat.approve_ocr(&prepared).unwrap())
+        .unwrap();
+    assert_eq!(result.attempt.actual_cost_microusd, Some(5100));
+    assert_eq!(result.attempt.cost_kind, Some(CostKind::Confirmed));
+    assert_eq!(result.attempt.status, Status::Complete);
+
+    // A terminal response with inconsistent totals is conservative; if the
+    // final SQLite write fails, the known overrun must nevertheless be charged.
+    let oai = target("openai", "api.openai.com", "gpt-6.2-sol");
+    profile
+        .writer
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_completed_ocr BEFORE UPDATE OF status ON ai_attempts
+         WHEN new.status = 'complete' BEGIN SELECT RAISE(FAIL, 'synthetic commit error'); END",
+        )
+        .unwrap();
+    let mut response = openai_sse_text(&[&raw], 20, 10);
+    if let ScriptedResponse::ChunkedSse { chunks, .. } = &mut response {
+        let terminal = serde_json::json!({"type":"response.completed", "response":{"status":"completed",
+            "usage":{"input_tokens":20, "output_tokens":10, "total_tokens":20_000}}});
+        chunks.last_mut().unwrap().1 = format!("event: response.completed\ndata: {terminal}\n\n");
+    }
+    server.push(response);
+    let prepared = chat
+        .prepare_ocr_target(conversation, &oai, image.clone(), 600)
+        .unwrap();
+    let approval = chat.approve_ocr(&prepared).unwrap();
+    assert!(matches!(
+        chat.send_ocr(&prepared, approval),
+        Err(Failure::Storage)
+    ));
+    let saved = chat
+        .attempt(conversation, prepared.manifest().attempt)
+        .unwrap();
+    assert_eq!(saved.status, Status::Interrupted);
+    assert_eq!(saved.actual_cost_microusd, Some(199_840));
+    assert_eq!(saved.cost_kind, Some(CostKind::Conservative));
+    assert_eq!(chat.remaining_budget().unwrap(), 0);
+    let next = chat
+        .prepare_ocr_target(conversation, &ant, image, 600)
+        .unwrap();
+    assert!(matches!(
+        chat.send_ocr(&next, chat.approve_ocr(&next).unwrap()),
+        Err(Failure::Budget)
+    ));
+    assert_eq!(server.take_requests().len(), 2);
+    let (spent, reserved): (i64, i64) = profile
+        .writer
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT actual_spent, open_reserved FROM ai_sessions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((spent, reserved), (204_940, 0));
 }

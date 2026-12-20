@@ -1,3 +1,35 @@
+# Architektura · v10.4.1
+
+Baza `review/v10.4` (`93d04673`), gałąź `review/v10.4.1`. Właściciel odebrał interfejs v10.4 z uwagą o folderach i zlecił audyt Cloud OCR. Zachowano schemat SQLite 10 i dotychczasowe zależności. Zmiany po stronie Rust, portu OCR TypeScript i widoku odpowiadają ustaleniom niezależnego recenzenta oraz kryteriom nawigacji.
+
+```mermaid
+flowchart TD
+    Preview["Kanoniczny PNG i podgląd"] --> Crop{"Kadr zastosowany?"}
+    Crop -->|Tak| Manifest["PreparedOcr + SHA-256 + requestVersion"]
+    Crop -->|Nie| Hold["Zablokowany OCR, wyzerowana zgoda"]
+    Manifest --> Check["IPC: hash, jednokrotne przejęcie, budżet"]
+    Check --> Credential["Rewizja klucza"]
+    Credential --> Dialog{"Natywne okno GTK: kadr, odbiorca, koszt"}
+    Dialog -->|Odmowa / anulowanie| Cancel["Unieważniona próba"]
+    Dialog -->|Akceptacja| Admit["Chat: rewizja klucza + rezerwacja w transakcji"]
+    Admit --> Request["Provider: HTTPS, limit czasu i wyjścia"]
+    Request --> Usage["Walidacja JSON i rozliczenie liczników"]
+    Usage --> Ledger[("SQLite: próba i koszt")]
+    Usage -->|Błąd zapisu| Block["Znane przekroczenie + blokada chmury w sesji"]
+    Ledger --> Draft["Szkic, surowe wyjście, historia"]
+```
+
+- `confirmedByUser` jest sygnałem z interfejsu. Natywne okno zatwierdzające jest oddzielną granicą zaufania dla chmury. Obraz w oknie pochodzi z przejętego manifestu i jest dekodowany przez Rust poza wątkiem GUI. GTK wyświetla przygotowane piksele i pełny digest; okno ma bezpieczną domyślną odmowę, obsługę zamknięcia, cancel i ograniczony czas oczekiwania. Tylko jedna natywna prośba o zgodę może jednocześnie oczekiwać na decyzję. `Chat` sprawdza jeszcze raz rewizję klucza i budżet przed wysyłką. Próby lokalne korzystają z wcześniejszej ścieżki.
+- `requestVersion` w JSON manifestu pozwala zachować porównywalność historycznych prób po aktualizacji konfiguracji Claude/Gemini. Opcjonalność pola zachowuje odczyt dawnych manifestów. Port TS pokazuje wersję w szczegółach w istniejącym widoku OCR.
+- Rezerwacja w chmurze korzysta z pełnego rozmiaru tekstu stałego i schematu, wyceny obrazu oraz limitu wyjścia z 20% zapasem. Standardowa kwota z raportowanych tokenów może zwalniać rezerwację w poprawnie zakończonej próbie. Niespójny lub częściowy raport zachowuje co najmniej rezerwację, a większy znany koszt jest rejestrowany jako conservative. W razie błędu rozliczenia `ActiveGuard` utrzymuje znane przekroczenie, próbuje utrwalić przerwaną próbę i blokuje kolejne płatne dopuszczenia w sesji. Zmiana chwili naliczenia czasu oddziela oczekiwanie na decyzję od czasu wykonania.
+- Widok kadrowania wstrzymuje wysyłkę przy roboczej selekcji i przy zmienionych polach liczbowych. Odmowa i nieudana transformacja zachowują poprzedni obraz z wyzerowaną zgodą. Dopasowanie pokazuje cały kadr. Historyczny wynik i ręczna redakcja pozostają chronione przed ucięciem przy dołączaniu i oznaczaniu niepewności. Strukturalna walidacja błędnego LaTeX ogranicza liczbę diagnostyk.
+- Biblioteka korzysta z istniejących `selectFolderOnly`, `toggleExpand` i `useIds("expanded")`. Jedno kliknięcie wiersza folderu przełącza rozwinięcie i wskazuje go jako aktywny. Strzałka, menu, klawiatura i próg przeciągania korzystają z istniejącej obsługi. Stan rozwinięcia jest odczytywany z Web Storage w nowej sesji aplikacji. Breadcrumbs zachowują wcześniejszy sposób nawigacji.
+- Import benchmarku sprawdza zakres zamrożonego zbioru, zgodność trwałej autoryzacji i manifestu, a ewaluacja wymaga jawnego potwierdzenia referencji oraz dopuszczonych ID.
+
+[Integracja i źródła API](../docs/CLOUD_OCR.md) · [Przegląd](REVIEWER.md) · [Próby](TEST_RESULTS.md). Kolejny etap wymaga odrębnej decyzji właściciela po niezależnej recenzji ChatGPT.
+
+---
+
 # Architektura · v10.4
 
 Baza review/v10.3.2 a3fef58, gałąź review/v10.4. Rozszerzono istniejący port Provider/Registry i ledger bez nowych zależności oraz migracji (schemat 10).

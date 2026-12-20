@@ -43,8 +43,8 @@ pub enum ImageTokenModel {
     OpenAiPatches32,
     /// Full-resolution estimate for newer Claude models.
     AnthropicFullPatches28,
-    /// Rough Gemini tile count based on the documented aspect-ratio crop rule.
-    GeminiAspectTiles,
+    /// Gemini 3/4 high (also default) media resolution for an image.
+    GeminiHighResolution,
 }
 
 impl ImageTokenModel {
@@ -107,15 +107,7 @@ impl ImageTokenModel {
                 .saturating_mul(12)
                 .div_ceil(10),
             Self::AnthropicFullPatches28 => w.div_ceil(28).saturating_mul(h.div_ceil(28)),
-            Self::GeminiAspectTiles => {
-                if w <= 384 && h <= 384 {
-                    return 258;
-                }
-                let crop_unit = (w.min(h).saturating_mul(2) / 3).clamp(1, 768);
-                w.div_ceil(crop_unit)
-                    .saturating_mul(h.div_ceil(crop_unit))
-                    .saturating_mul(258)
-            }
+            Self::GeminiHighResolution => 1120,
             Self::LocalPatches28 => w.div_ceil(28).saturating_mul(h.div_ceil(28)),
         }
     }
@@ -214,6 +206,11 @@ pub struct Usage {
     pub output_tokens: Option<u32>,
     pub image_units: Option<u32>,
     pub final_report: bool,
+}
+
+pub struct ReportedCost {
+    pub microusd: u64,
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,27 +478,36 @@ pub trait Provider: Send + Sync {
     /// Local preflight, without credentials or network calls.
     fn estimate(&self, request: &Request) -> Result<Estimate, ProviderError>;
 
-    /// Computes final reported cost in micro-USD for a completed attempt when
-    /// the provider reported authoritative final token counts and pricing is
-    /// known. Returning `None` keeps the full conservative reservation.
+    /// Price the known counters even on partial reports. Only complete reports
+    /// can release a reservation; partial counters can still establish an overrun.
     fn settle_usage(
         &self,
         provider_id: &str,
         recipient_id: &str,
         model_id: &str,
         usage: &Usage,
-    ) -> Option<u64> {
-        if !usage.final_report {
+    ) -> Option<ReportedCost> {
+        if usage.input_tokens.is_none() && usage.output_tokens.is_none() {
             return None;
         }
-        let (input, output) = (usage.input_tokens?, usage.output_tokens?);
         let model = self.models().iter().find(|model| {
             model.provider_id == provider_id
                 && model.recipient_id == recipient_id
                 && model.model_id == model_id
         })?;
         let pricing = model.pricing?;
-        Some(pricing.cost_microusd(input, output, usage.image_units.unwrap_or(0)))
+        Some(ReportedCost {
+            microusd: pricing.cost_microusd(
+                usage.input_tokens.unwrap_or(0),
+                usage.output_tokens.unwrap_or(0),
+                usage.image_units.unwrap_or(0),
+            ),
+            complete: usage.final_report
+                && usage
+                    .input_tokens
+                    .is_some_and(|tokens| model.execution == Execution::Local || tokens > 0)
+                && usage.output_tokens.is_some(),
+        })
     }
 
     /// Runs on the native job worker. Emits exactly one terminal event and never retries.
@@ -580,7 +586,7 @@ impl Provider for ProviderRegistry {
         recipient_id: &str,
         model_id: &str,
         usage: &Usage,
-    ) -> Option<u64> {
+    ) -> Option<ReportedCost> {
         self.route(provider_id, recipient_id, model_id)?
             .settle_usage(provider_id, recipient_id, model_id, usage)
     }
@@ -628,6 +634,7 @@ pub(super) fn estimate_with_pricing(
     let bytes_to_tokens = |len: usize| -> u32 { (len.div_ceil(2)).min(u32::MAX as usize) as u32 };
     let mut input_tokens =
         bytes_to_tokens(request.system_policy().instructions().len()).saturating_add(64);
+    let mut reservation_extra = 0;
     let mut images = Vec::new();
     match &request.input {
         Input::Explain {
@@ -660,18 +667,31 @@ pub(super) fn estimate_with_pricing(
             // Account for the real JSON schema instruction and user turn prompt sent on the wire.
             let ocr_user_prompt_bytes =
                 "Przepisz ten przygotowany obraz (schemat ).".len() + ocr::SCHEMA_VERSION.len();
+            let instruction_bytes = if model.execution == Execution::Remote {
+                super::http_stream::cloud_ocr_instruction().len()
+            } else {
+                super::http_stream::OCR_JSON_FORMAT_INSTRUCTION.len()
+            };
             input_tokens = input_tokens
-                .saturating_add(bytes_to_tokens(
-                    super::http_stream::OCR_JSON_FORMAT_INSTRUCTION.len(),
-                ))
+                .saturating_add(bytes_to_tokens(instruction_bytes))
                 .saturating_add(bytes_to_tokens(ocr_user_prompt_bytes))
                 .saturating_add(32);
             if model.execution == Execution::Remote {
-                input_tokens = input_tokens.saturating_add(bytes_to_tokens(
-                    super::http_stream::cloud_ocr_json_schema()
-                        .to_string()
-                        .len(),
-                ));
+                let schema_bytes = super::http_stream::cloud_ocr_json_schema()
+                    .to_string()
+                    .len();
+                input_tokens = input_tokens.saturating_add(bytes_to_tokens(schema_bytes));
+                // Reserve one token per byte of all fixed textual input, then
+                // apply the usual headroom. The displayed estimate stays separate.
+                reservation_extra = [
+                    request.system_policy().instructions().len(),
+                    instruction_bytes,
+                    ocr_user_prompt_bytes,
+                    schema_bytes,
+                ]
+                .into_iter()
+                .map(|bytes| (bytes / 2) as u32)
+                .sum();
             }
             images.push(image);
         }
@@ -722,7 +742,7 @@ pub(super) fn estimate_with_pricing(
         Some(pricing) => (
             Some(pricing.cost_microusd(input_tokens, request.output_cap, image_units.unwrap_or(0))),
             Some(pricing.conservative_debit(
-                input_tokens,
+                input_tokens.saturating_add(reservation_extra),
                 request.output_cap,
                 image_units.unwrap_or(0),
             )),

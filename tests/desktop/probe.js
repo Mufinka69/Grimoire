@@ -189,7 +189,7 @@ async function checkOcrNativeIpc() {
       outputCap: 500,
     },
   });
-  assert(estGemini.imageUnits === 258 && estGemini.costEstimateMicrousd > 0, "estimate gemini");
+  assert(estGemini.imageUnits === 1120 && estGemini.costEstimateMicrousd > 0, "estimate gemini");
 
   const estOllama = await invoke("ai_ocr_estimate", {
     input: {

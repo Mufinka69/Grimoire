@@ -2,13 +2,15 @@
 
 This document records model provenance from repository evidence. Names identify the reported development or inference model. A tool name, a catalog entry or a configured default alone cannot establish that a specific model executed a task.
 
+Historical attribution distinguishes the owner's confirmation, the model and effort selected in an agent invocation or configuration, and an identifier independently reported by the runtime. The first two are recorded with their respective evidence even when the third is unavailable. The exact coordinating runtime model for v10.4.1 is unavailable in the recorded session.
+
 ## Implementation models
 
 | Model | Environment and stage | Work | Limitations and verification |
 |---|---|---|---|
 | GPT-6.2 Sol | Codex, P1 (9 December 2026) | Frontend, backend and AI-engineer roles for the initial local foundation, application ports, prototype OCR and storage. | Verified by an independent GPT-6.2 Astra reviewer who repeated Rust, browser and local typesetting tests. [P1 review](P1_REVIEW.md) |
 | Gemini 4 Neon | Gemini/AGY development sessions, v10.1–v10.3.2 where explicitly recorded | Local OCR fixes and benchmark development, WebKitGTK diagnostics, v10.3.1 library ergonomics and v10.3.2 streamlined header and unsaved OCR protection. | The corresponding reviewer reports explicitly describe self-review. Evidence includes local Rust, Firefox, WebKitGTK and synthetic evaluation runs. [Review history](../reports/REVIEWER.md) · [Test history](../reports/TEST_RESULTS.md) |
-| Codex (GPT-6 family, exact implementation variant unverified) | Codex, v10.4 | Cloud OCR IPC integration, UI, budget and credential wiring, structured responses, benchmark import and documentation. | The exact parent model identifier is unavailable in the recorded session. Tested with local mocks and native/browser regressions. Independent internal review was requested from a separately selected GPT-6.3 Astra instance (high). The tool result did not expose a runtime model identifier. [v10.4 review](../reports/REVIEWER.md) |
+| GPT-6.2 Sol (`xhigh`) | Codex, v10.4 | Cloud OCR IPC integration, UI, budget and credential wiring, structured responses, benchmark import and documentation. | The owner explicitly confirmed the implementation model and reasoning effort when commissioning v10.4.1. This is owner-reported provenance. The v10.4 session did not expose an independent runtime model identifier. Tested with local mocks and native/browser regressions. An independent reviewer was separately selected as GPT-6.3 Astra (`high`). [v10.4 review](../reports/REVIEWER.md) |
 
 ## Architecture models
 
@@ -22,6 +24,7 @@ The P0 project record describes three specialist analyses and an architecture sy
 |---|---|---|---|
 | GPT-6.2 Astra | Codex reviewer, P1/P2, v6/v7 and T06 | Requirements, data durability, editor conflict handling, PDF, compiler isolation and release tests. | Independent review reports and repeated tests. [P1](P1_REVIEW.md) · [P2](P2_REVIEW.md) · [v6](V6_REVIEW.md) · [v7](V7_REVIEW.md) · [T06](T06_REVIEW.md) |
 | GPT-6.3 Astra | Codex reviewer, v10.3 and v10.4 (high) | v10.3 SQLite/IPC/tree regressions, v10.4 manifest, cloud dispatch, budget, cancellation, credentials and image privacy. | Separate agent from implementer. The model was selected from the available catalog; the runtime identifier was unavailable in the v10.4 review result. Findings are recorded with fixes and tests. External ChatGPT review and owner acceptance remain open. [Reviewer report](../reports/REVIEWER.md) |
+| GPT-6.3 Astra (`xhigh`) | Codex independent reviewer, v10.4.1 | Reviewed base commit `93d0467`, official API documentation, native consent, usage settlement, privacy, OCR drafting and benchmark integrity. Reproduced defects with synthetic local tests and reviewed selected corrections. | Model and effort explicitly selected through the current agent catalog. The runtime result did not report an independent executing-model identifier. The reviewer delivered findings and interim verification before reaching a usage limit. Final-candidate review by ChatGPT remains pending. [Reviewer report](../reports/REVIEWER.md) |
 | Gemini 4 Neon | Gemini/AGY, v10.1, v10.2, v10.3.1 and v10.3.2 | Review of its own implementation, diagnostics and regression. | Self-review as explicitly recorded in reports. The owner and external reviewer provide separate acceptance. [Reviewer history](../reports/REVIEWER.md) |
 
 ## Models used inside MathNotes

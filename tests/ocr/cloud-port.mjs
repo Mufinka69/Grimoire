@@ -4,6 +4,7 @@ import { createDesktopOcrPreparePort } from "../../src/platform/tauri/ocr.ts";
 // Synthetic IPC responses only. No desktop process, credentials or provider requests.
 const calls = [];
 let rejectCancel = true;
+let finishRun;
 globalThis.window = {
   __TAURI_INTERNALS__: {
     async invoke(command, args) {
@@ -17,6 +18,8 @@ globalThis.window = {
             throw new Error("synthetic IPC interruption");
           }
           return true;
+        case "ai_ocr_cloud_run":
+          return new Promise(resolve => { finishRun = resolve; });
         case "ai_ocr_ollama_cancel":
           return true;
         default:
@@ -39,6 +42,17 @@ try {
     "ai_ocr_ollama_cancel",
   ]);
   assert.equal(calls[1].args.attemptId, calls[2].args.attemptId);
+  calls.length = 0;
+  await port.prepareCloudManifest({ providerId: "openai", modelId: "gpt-6.2-sol" });
+  const running = port.runCloudOcr({ attemptId: "cloud-attempt", manifestHash: "synthetic-hash", confirmedByUser: true });
+  await assert.rejects(port.runCloudOcr({ attemptId: "cloud-attempt", manifestHash: "synthetic-hash", confirmedByUser: true }), /już uruchomiona/);
+  assert.equal(await port.cancelOcr("cloud-attempt"), true);
+  assert.equal(await port.cancelOcr("cloud-attempt"), true);
+  finishRun({ status: "cancelled" });
+  assert.equal((await running).status, "cancelled");
+  assert.deepEqual(calls.map(({ command }) => command), [
+    "ai_ocr_cloud_prepare_manifest", "ai_ocr_cloud_run", "ai_ocr_cloud_cancel", "ai_ocr_cloud_cancel",
+  ]);
   console.log("PASS cloud OCR IPC cancellation retry and local routing");
 } finally {
   delete globalThis.window;

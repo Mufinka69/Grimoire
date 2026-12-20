@@ -17,7 +17,7 @@ Mathematics involves moving between handwritten calculations, textbooks, referen
 - PDF reading, per-document positions and zoom, text selections, local indexing and page search.
 - Standalone `.tex` export, plus a gated local Tectonic compilation profile on Arch.
 - Single-image OCR workspace with PNG, JPEG and static WebP import, crop, rotation, side-by-side review, uncertainties and export.
-- Experimental isolated Ollama OCR and consent-gated OpenAI, Anthropic and Google Gemini adapters in v10.4. The cloud path has reproducible mock API coverage and awaits live evaluation and acceptance.
+- Experimental isolated Ollama OCR and consent-gated OpenAI, Anthropic and Google Gemini adapters. v10.4.1 adds native confirmation and strengthens budget settlement and crop privacy. The cloud path has reproducible mock API coverage and awaits live evaluation and acceptance.
 
 ![PDF reading with local indexing](reports/v10.4/pdf-reader.png)
 
@@ -56,7 +56,7 @@ flowchart LR
 
 ![Cloud OCR configuration and explicit consent in an offline test with a zero API budget](reports/v10.4/cloud-ocr-zero-budget.png)
 
-The current OCR route sends one prepared image and a fixed mathematical transcription instruction. Model selection comes from the native registry. Each approved operation binds its exact image digest, provider, model, output limit and price snapshot. A shared validation layer checks structured output and uncertainty coordinates, preserving the returned block order in an editable draft.
+The current OCR route sends one prepared image and a fixed mathematical transcription instruction. Model selection comes from the native registry. Each approved operation binds its exact image digest, provider, model, request version, output limit and price snapshot. On Linux, cloud dispatch also requires explicit acceptance in a native GTK dialog showing the sealed crop and the recipient/cost details. A shared validation layer checks structured output and uncertainty coordinates, preserving the returned block order in an editable draft.
 
 ```mermaid
 flowchart TD
@@ -64,7 +64,9 @@ flowchart TD
     Sanitize --> Preview["Preview + SHA-256"]
     Preview --> Manifest["Immutable manifest + cost estimate"]
     Manifest --> Consent{"Explicit approval?"}
-    Consent -->|Approved| Gate["Credential snapshot + budget reservation"]
+    Consent -->|Approved| Native["Native confirmation of sealed image (cloud)"]
+    Native -->|Accepted| Gate["Credential revision + budget reservation"]
+    Native -->|Declined| Stop
     Consent -->|Declined| Stop["No dispatch"]
     Gate --> Provider["Selected provider"]
     Provider --> Validate["Bounded structured response validation"]
@@ -188,6 +190,7 @@ Initial toolchain/dependency installation can require internet access. [Local La
 |---|---|
 | v10.3.2 | Library UX polish and unsaved OCR protection |
 | v10.4 | Cloud OCR and portfolio documentation — review branch |
+| v10.4.1 | Cloud OCR security audit and folder navigation — review branch |
 | v10.5 | Multi-image OCR and document creation |
 | v10.6 | Digital Ink Engine |
 | v10.7 | Document Annotation Engine |
@@ -211,6 +214,6 @@ Planned ink features include vector strokes, pressure and tilt, pen/touch/mouse 
 
 ## Project status
 
-Active development. v10.4 is prepared on `review/v10.4`, based on `review/v10.3.2`, for external review and owner acceptance. GitHub history, reports and the handoff document are the authoritative development record.
+Active development. v10.4.1 is prepared on `review/v10.4.1`, based on `review/v10.4` (`93d0467`), for independent ChatGPT review and owner acceptance. GitHub history, reports and the handoff document are the authoritative development record.
 
 [Current handoff](NEXT_TASK.md) · [Progress](docs/PROGRESS.md) · [Tasks](docs/TASKS.md)

@@ -1,5 +1,9 @@
 # Stan projektu
 
+## v10.4.1 · Audyt bezpieczeństwa Cloud OCR i foldery · 19–20 grudnia 2026
+
+Gałąź `review/v10.4.1` z `93d04673` zawiera korekty po niezależnym przeglądzie wybranego recenzenta GPT-6.3 Astra (`xhigh`) oraz po akceptacji interfejsu v10.4 przez właściciela z uwagą o folderach. Natywne potwierdzenie zgody, kontrola rozliczeń i błędów zapisu, kadrowanie przed wysyłką, ochrona transkrypcji i bramki benchmarku zostały wzmocnione. Kliknięcie nazwy lub ikony w drzewie przełącza rozwinięcie i ustawia folder aktywny. Zachowano klawiaturę, menu, drag and drop i trwałość rozwinięcia. Próby na syntetycznych danych i lokalnym izolowanym Ollama wykonano przy budżecie 0 USD. Oczekuje na niezależną recenzję ChatGPT i odbiór właściciela przed dalszymi etapami. [Wyniki](../reports/TEST_RESULTS.md) · [Przegląd](../reports/REVIEWER.md) · [Architektura](../reports/ARCHITECT.md) · [Przekazanie](../NEXT_TASK.md)
+
 ## v10.4 · Cloud OCR i dokumentacja portfolio · 18–19 grudnia 2026
 
 Na review/v10.4 zintegrowano chmurową ścieżkę OCR z istniejącymi adapterami, SystemCredentialStore i wspólnym Chat/ProviderRegistry. Ręczna zgoda obejmuje kanoniczny kadr, koszt, model i odbiorcę, limity są zerowe domyślnie. Surowe wyniki i rozliczenia pozostają w lokalnej historii. Rozszerzono benchmark o import prób z ledgeru i ocenę powtarzalności, z zachowaniem zamrożonych zbiorów i niezależnych referencji. Zaktualizowano angielskie README, ewidencję modeli i przyszłe wymagania ink/annotation. Budżet rzeczywistych API wyniósł 0 USD. Nie mierzono jakości cloud OCR na żywym modelu. Dowody i ograniczenia prób w [raporcie](../reports/TEST_RESULTS.md), ustalenia recenzji w [REVIEWER](../reports/REVIEWER.md). Oczekuje na zewnętrzną recenzję ChatGPT i odbiór właściciela.

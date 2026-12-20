@@ -472,9 +472,23 @@ def cmd_param_study(args: argparse.Namespace) -> None:
     print(json.dumps({"split": args.split, "variant": variant, "paramSweep": reports}, indent=2))
 
 
+def _validate_run_split(root: Path, run: dict, allow_final: bool) -> str:
+    split = run.get("split")
+    if split not in {"dev", "val", "final"} or (split == "final" and not allow_final):
+        raise SystemExit("Invalid split or missing --allow-final for held-out data")
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    allowed = {item["id"] for item in manifest["items"] if item["split"] == split}
+    identifiers = [item["id"] for item in run.get("results", [])]
+    if len(identifiers) != len(set(identifiers)) or not set(identifiers) <= allowed:
+        raise SystemExit("Run contains repeated, unknown or out-of-split samples")
+    return split
+
+
 def cmd_eval_refs(args: argparse.Namespace) -> None:
     root = Path(args.dataset)
-    refs_info = load_references(root)
+    run_data = json.loads(Path(args.run).read_text(encoding="utf-8"))
+    split = _validate_run_split(root, run_data, args.allow_final)
+    refs_info = load_references(root, split)
     if not refs_info["canDeclareAccuracy"]:
         print(json.dumps({
             "status": refs_info["status"],
@@ -486,9 +500,6 @@ def cmd_eval_refs(args: argparse.Namespace) -> None:
         }, indent=2))
         return
 
-    run_data = json.loads(Path(args.run).read_text(encoding="utf-8"))
-    if run_data.get("split") == "final" and not args.allow_final:
-        raise SystemExit("Held-out evaluation requires --allow-final")
     refs = refs_info["references"]
     per_page = []
     for item in run_data.get("results", []):
@@ -507,7 +518,7 @@ def cmd_eval_refs(args: argparse.Namespace) -> None:
 
     print(json.dumps({
         "status": "reference_ready",
-        "canDeclareAccuracy": True,
+        "canDeclareAccuracy": bool(per_page),
         "runLabel": run_data.get("runLabel"),
         "evaluatedPages": len(per_page),
         "perPage": per_page,
@@ -534,8 +545,8 @@ def cmd_compare_cloud(args: argparse.Namespace) -> None:
     from .cloud import compare_cloud_runs
 
     runs = [json.loads(Path(path).read_text(encoding="utf-8")) for path in args.runs]
-    if any(run["split"] == "final" for run in runs) and not args.allow_final:
-        raise SystemExit("Held-out comparison requires --allow-final")
+    for run in runs:
+        _validate_run_split(Path(args.dataset), run, args.allow_final)
     print(json.dumps(compare_cloud_runs(runs), indent=2))
 
 

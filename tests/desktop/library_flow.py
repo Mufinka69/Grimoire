@@ -77,6 +77,21 @@ def run(binary, fixtures, images, profile):
                 "mousemove", str(int(x)+20), str(int(y)-10), "sleep", ".3",
                 "mousemove", *point("Analiza matematyczna"), "sleep", ".4", "mouseup", "1"], check=True)
         until(lambda: read("SELECT count(*) FROM notes WHERE folder_id IS NOT NULL") == 2, "Native drag failed")
+        # A real pointer click on the folder row collapses and selects it.
+        sp.run(["xdotool", "mousemove", *point("Analiza matematyczna"), "click", "1"], check=True)
+        until(lambda: find("Szeregi", "button") is None, "Folder click did not collapse")
+        control("Przejdź do folderu Analiza matematyczna", "button")
+        # WebKitGTK exposes aria-haspopup=menu as a combo box in AT-SPI.
+        options = control("Opcje Analiza matematyczna")
+        bounds = options.get_extents(Atspi.CoordType.SCREEN)
+        sp.run(["xdotool", "mousemove", str(bounds.x + bounds.width // 2),
+                str(bounds.y + bounds.height // 2), "click", "1"], check=True)
+        control("Przenieś…", prefix=True)
+        key("Escape")
+        assert find("Szeregi", "button") is None
+        menu("Analiza matematyczna")
+        key("Escape")
+        assert find("Szeregi", "button") is None
         size = control("Szerokość biblioteki", "separator")
         size.grab_focus()
         pause(.2)
@@ -89,6 +104,8 @@ def run(binary, fixtures, images, profile):
         process = start()
         assert control("Szerokość biblioteki", "separator").get_extents(Atspi.CoordType.SCREEN).x == 328
         control("Geometria", "button")
+        assert find("Szeregi", "button") is None, "Collapsed folder must survive relaunch"
+        sp.run(["xdotool", "mousemove", *point("Analiza matematyczna"), "click", "1"], check=True)
         control("Szeregi", "button")
         click("Szereg geometryczny", "button")
         control("Historia", "button")

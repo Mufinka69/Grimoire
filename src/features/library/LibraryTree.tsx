@@ -161,14 +161,10 @@ export function LibraryTree({ rows, expanded, starred, active, current, busy, se
               suppressClick.current = false;
               if (entry.kind === "folder") {
                 onSelectFolder(entry.id, search);
+                if (!search) onToggleExpand(entry.id);
               } else {
                 onOpenDocument(entry);
               }
-            }}
-            onDoubleClick={event => {
-              if (busy || entry.kind !== "folder" || search) return;
-              event.preventDefault();
-              onToggleExpand(entry.id);
             }}
             onKeyDown={event => key(event, entry, i)}
             onPointerDown={event => {

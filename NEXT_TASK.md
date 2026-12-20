@@ -1,24 +1,24 @@
-# MathNotes · v10.4 · przekazanie do recenzji ChatGPT
+# MathNotes · v10.4.1 · przekazanie do recenzji ChatGPT
 
-**19 grudnia 2026.** Gałąź `review/v10.4` utworzona na podstawie `review/v10.3.2` (`a3fef58`). Właściciel zlecił Cloud OCR i dokumentację portfolio wraz z planem przyszłych silników ink/annotation. Budżet zewnętrznych API w sesji implementacyjnej = **0 USD**, bez przesyłania prywatnych zdjęć i bez pobierania modeli.
+**19–20 grudnia 2026 r.** Gałąź `review/v10.4.1` utworzona na podstawie `review/v10.4` (`93d04673c5e7a7e9c3e881c3bbaf6510970d7009`). Właściciel zaakceptował interfejs v10.4 z uwagą o rozwijaniu folderów i zlecił niezależny audyt bezpieczeństwa Cloud OCR oraz poprawkę nawigacji. Budżet rzeczywistych zewnętrznych API = **0 USD**, bez przesyłania prywatnych notatek i bez pobierania modeli.
 
 ## Materiał do recenzji
 
-- [Porównanie zmian](https://github.com/Mufinka69/MathNotes/compare/review/v10.3.2...review/v10.4).
-- [README](README.md) · [Cloud OCR, źródła, konfiguracja i benchmark](docs/CLOUD_OCR.md) · [AI-assisted development](docs/AI_DEVELOPMENT.md).
-- [Architektura](reports/ARCHITECT.md) · [Przegląd wewnętrzny](reports/REVIEWER.md) · [Wyniki wykonanych prób](reports/TEST_RESULTS.md) · [Roadmapa](docs/ROADMAP.md).
-- [Zrzuty z bieżącego natywnego wydania](reports/v10.4/) (dane syntetyczne, bez kluczy i bez płatnych wywołań).
-- Pełny SHA końcowy można zweryfikować przez `git rev-parse HEAD` oraz `git ls-remote origin refs/heads/review/v10.4`. Przed scaleniem porównać obydwa.
+- [Porównanie zmian](https://github.com/Mufinka69/MathNotes/compare/review/v10.4...review/v10.4.1).
+- [Cloud OCR, źródła i konfiguracja](docs/CLOUD_OCR.md) · [AI-assisted development](docs/AI_DEVELOPMENT.md) · [Ewidencja decyzji](docs/DECISIONS.md).
+- [Przegląd bezpieczeństwa i reprodukcje](reports/REVIEWER.md) · [Architektura](reports/ARCHITECT.md) · [Wyniki wykonanych prób](reports/TEST_RESULTS.md) · [Roadmapa](docs/ROADMAP.md).
+- Pełny SHA końcowy jest dostępny przez `git rev-parse HEAD` i `git ls-remote origin refs/heads/review/v10.4.1`. Oba należy porównać przed odbiorem. SHA bazowy podano powyżej, a SHA-256 przebadanego binarium release w TEST_RESULTS.
 
-## Zakres
+## Zakres i stan
 
-Natychmiastowo dostępne w trybie lokalnym pozostają notatki i biblioteka, edycja, PDF, eksport i eksperymentalny Ollama. Chmurowa ścieżka używa istniejącego ProviderRegistry, zgód, budżetu, historii i magazynu sekretów. Nowy port OCR dopuszcza wyłącznie kanoniczny PNG odpowiadający podglądowi. Budżet uruchomienia jest domyślnie zerowy. Rezerwację i koszt ostatniego żądania wyświetla UI. Klucz konfiguruje się w polu OCR, a zapis wykonuje Rust w systemowym store. Płatna próba wymaga oddzielnej zgody i odpowiednio skonfigurowanego konta API.
+Recenzent został wybrany jako GPT-6.3 Astra (`xhigh`) w osobnym wywołaniu Codex. Przeanalizował rzeczywisty kod i publiczne API, zreprodukował problemy na syntetycznych próbach oraz zweryfikował wybrane poprawki do czasu osiągnięcia limitu użycia. Koordynator dokończył poprawki i końcową regresję. Pochodzenie modeli, łącznie z potwierdzeniem właściciela dotyczącym GPT-6.2 Sol `xhigh` w v10.4, zapisano w AI_DEVELOPMENT.md. Zewnętrzna recenzja końcowego kandydata pozostaje otwarta.
 
-Benchmark importuje lokalne próby po SHA-256 z zachowaniem frozen split i właścicielskich referencji. Nie wykonano pomiaru jakości chmury. Roadmapa i wymagania obejmują v10.6 Digital Ink Engine oraz v10.7 Document Annotation Engine bez ich implementacji.
+Zabezpieczenia obejmują natywną bramkę osobistej zgody na kanoniczny kadr, dokładny model/odbiorcę, rewizję klucza i rezerwację, korekty wyceny i rozliczenia częściowego/nieudanego raportu, blokadę wysyłki przy niezastosowanym kadrze, ochronę niewyeksportowanego tekstu i wiarygodność importu benchmarku. Biblioteka przełącza rozwinięcie folderu pojedynczym kliknięciem nazwy lub ikony i jednocześnie wskazuje aktywny folder. Zachowano strzałkę, menu, drag and drop, obsługę klawiatury, breadcrumbs i trwałość rozwinięcia. Schemat SQLite pozostaje w wersji 10.
 
-## Blokady i warunki kolejnej pracy
+Końcowe Rust domyślne: 107 zaliczonych (4 ignorowane), z `local-latex`: 108 zaliczonych (5 ignorowanych), Clippy, TypeScript/Vite, Node, Python, pięć scenariuszy Firefox oraz natywne GUI release, sonda IPC/CSP, prywatny Secret Service, odmowa zgody z dodatnim budżetem syntetycznym i rzeczywiste lokalne OCR zostały zaliczone. Szczegóły, powtórki i ograniczenia udokumentowano w TEST_RESULTS. Nie wykonano specjalnej próby składu z nieobecnym przypiętym Tectonic ani płatnego benchmarku chmurowego.
 
-- Niezależna zewnętrzna recenzja ChatGPT i akceptacja właściciela pozostają otwarte. **Nie scalać do master, nie rozpoczynać v10.5.**
-- Rzeczywiste integracyjne próby providerów, rachunki i jakość na rzeczywistych odręcznych notatkach wymagają osobnej zgody właściciela na dane, budżet i protokół.
-- Przed wydaniem sprawdzić aktualność cenników (w tym zapowiedziane zmiany Gemini 4 w styczniu 2027), dostępność modeli na koncie, limity operatorów i politykę retencji.
-- Odbiór wydaniowy LaTeX oraz środowiska Ubuntu/Windows pozostają osobne. Szczegóły niewykonanych i wykonanych prób w raporcie TEST_RESULTS.
+## Warunki kolejnej pracy
+
+- Najpierw niezależna recenzja ChatGPT końcowego SHA i odbiór właściciela. **Wstrzymano v10.5, nie scalać do master.**
+- Testy rzeczywistych providerów, rachunki i jakość na odręcznych notatkach wymagają osobnej zgody dotyczącej danych, budżetu i protokołu. Zweryfikować ponownie stawki i zmiany w katalogu, w tym cache Gemini 4 od 12 stycznia 2027.
+- Zweryfikować lokalny profil Tectonic do pełnego składu, kwalifikację Ubuntu 24.04 i Windows w osobnych etapach. Natywna bramka cloud jest obecnie implementacją Linux. Próby na pozostałych platformach są wymagane przed ich dopuszczeniem.

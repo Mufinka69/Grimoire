@@ -11,6 +11,7 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 | v10.3.1 | Dopracowanie UX i nawigacji (breadcrumbs folderów, rozdzielenie zaznaczania od rozwijania, przycisk zwijania biblioteki w lewym górnym rogu, ergonomia okna OCR z `X`/`Anuluj`/`Escape`, automatyczne zamykanie menu, usunięcie panelu „Tytuł i folder”). |
 | v10.3.2 | Uproszczenie nagłówka biblioteki (jednowierszowy nagłówek z ikonami i podpowiedziami, domyślnie ukryta wyszukiwarka otwierana lupą i `Ctrl+P`) oraz poprawka bezpieczeństwa OCR (ochrona niewyeksportowanej transkrypcji bez ręcznej edycji przed utratą przy imporcie kolejnego zdjęcia, próbce i ponownym OCR). Przekazane do zewnętrznej recenzji. |
 | v10.4 | Cloud OCR i dokumentacja portfolio (OpenAI, Anthropic, Gemini, wspólne zgody, koszty, benchmark i uczciwy opis projektu). |
+| v10.4.1 | Audyt bezpieczeństwa Cloud OCR, dodatkowa natywna zgoda, regresja oraz nawigacja folderów pojedynczym kliknięciem. |
 | v10.5 | Multi-image OCR and document creation. |
 | v10.6 | Digital Ink Engine — wektorowe pismo odręczne, narzędzia i OCR zaznaczenia. |
 | v10.7 | Document Annotation Engine — nieniszczące warstwy PDF, zdjęć i renderowanego LaTeX. |
@@ -22,7 +23,7 @@ Ta kolejność ma pierwszeństwo przed historycznym podziałem P0–P10 poniżej
 | v15 | Aplikacja webowa |
 | v16 | Android i iOS/iPadOS |
 
-Właściciel zlecił implementację v10.4 na gałęzi review/v10.4. Po tym etapie obowiązuje przerwa na niezależną recenzję ChatGPT, odbiór właściciela i osobną zgodę przed v10.5 lub próbami płatnymi. Wersje v10.6–v10.7 pozostają planem.
+Właściciel zaakceptował interfejs v10.4 z uwagą dotyczącą folderów i zlecił audyt oraz poprawki v10.4.1 na gałęzi `review/v10.4.1`. Po audycie obowiązuje przerwa na niezależną recenzję ChatGPT, odbiór właściciela i osobną zgodę przed v10.5 lub próbami płatnymi. Wersje v10.6–v10.7 pozostają planem.
 
 P0 zakończono po drugiej recenzji. Po odbiorze T01–T05 właściciel dopuścił warunkowo P2 i odroczył część OCR. Po odbiorze v7 (czytnik P3, eksport `.tex`, lokalny skład Arch P2 i prototyp OCR) właściciel zatwierdził fundament P4 (`v8`). Każdy etap implementacji kończy się działającym scenariuszem i dowodem z próby odbiorowej. [Rejestr decyzji](DECISIONS.md)
 

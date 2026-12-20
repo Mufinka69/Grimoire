@@ -13,6 +13,7 @@ from pathlib import Path
 import sqlite3
 from contextlib import closing
 from typing import Any
+from uuid import UUID
 
 from .metrics import compute_cer_wer, validate_latex_batch
 
@@ -42,7 +43,7 @@ def import_cloud_run(
             if sample not in sample_ids or sample in seen_samples or attempt in seen_attempts:
                 raise ValueError("Unknown, out-of-split or repeated sample/attempt")
             row = db.execute(
-                """SELECT manifest, manifest_hash, approval, status, response, usage,
+                """SELECT manifest, manifest_hash, approval, authorization, session_id, status, response, usage,
                           reserved, actual_cost, cost_kind, failure
                    FROM ai_attempts WHERE id = ?""", (attempt,),
             ).fetchone()
@@ -56,11 +57,25 @@ def import_cloud_run(
                 or approved.get("target", {}).get("provider") not in CLOUD_PROVIDERS
                 or approved.get("schemaVersion") is None):
                 raise ValueError("Attempt is not the mapped cloud OCR manifest")
+            proof = json.loads(row["authorization"] or "{}")
+            if (proof.get("mode") != "manual" or proof.get("task") != "transcribe"
+                or proof.get("imageSha256") != approved["imageSha256"]
+                or proof.get("sessionId") != row["session_id"]
+                or type(proof.get("reservedMicrousd")) is not int
+                or proof["reservedMicrousd"] != row["reserved"]
+                or approved.get("reservedMicrousd") != row["reserved"]):
+                raise ValueError("Invalid native OCR authorization proof")
+            try:
+                for field in ("id", "sessionId", "credentialRevision"):
+                    UUID(proof[field])
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise ValueError("Missing or invalid native authorization identifier") from exc
             identity = {
                 **approved["target"],
                 "catalogVersion": approved.get("modelVersion"),
                 "policyVersion": approved["policyVersion"],
                 "schemaVersion": approved["schemaVersion"],
+                "requestVersion": approved.get("requestVersion"),
                 "outputCap": approved["outputCap"],
                 "priceVersion": approved.get("priceVersion"),
             }

@@ -161,6 +161,7 @@ impl AnthropicProvider {
             "stream": true,
         });
         if matches!(request.input, Input::Transcribe { .. }) {
+            payload["service_tier"] = json!("standard_only");
             payload["output_config"] = json!({"format": {
                 "type": "json_schema", "schema": super::http_stream::cloud_ocr_json_schema()
             }});
@@ -223,7 +224,9 @@ impl AnthropicProvider {
         let status = response.status();
         let headers = response.headers().clone();
         if !status.is_success() {
-            return Err(map_http_error(status, &headers, response, deadline).await);
+            return Err(
+                race_cancel(cancel, map_http_error(status, &headers, response, deadline)).await?,
+            );
         }
 
         cancel.check()?;
@@ -232,9 +235,12 @@ impl AnthropicProvider {
         let mut seq: u32 = 0;
         let mut text_bytes: usize = 0;
         let mut ocr_buffer = String::new();
-        let mut input_tokens: Option<u32> = None;
-        let mut cache_write = false;
+        let mut uncached_input: Option<u32> = None;
+        let mut cache_read = Some(0);
+        let mut cache_creation = Some(0);
         let mut output_tokens: Option<u32> = None;
+        let mut usage_valid = true;
+        let mut terminal_usage = false;
         let mut stop_reason: Option<StopReason> = None;
         let mut message_stopped = false;
         let mut saw_delta = false;
@@ -252,26 +258,21 @@ impl AnthropicProvider {
 
                 match kind {
                     "message_start" => {
-                        if let Some(tokens) = value
-                            .pointer("/message/usage/input_tokens")
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u32::try_from(v).ok())
-                        {
-                            let optional_count = |name| match value.pointer(name) {
-                                Some(field) => field.as_u64(),
-                                None => Some(0),
-                            };
-                            let cache_read =
-                                optional_count("/message/usage/cache_read_input_tokens");
-                            let cache_creation =
-                                optional_count("/message/usage/cache_creation_input_tokens");
-                            cache_write = cache_creation != Some(0);
-                            input_tokens = cache_read
-                                .zip(cache_creation)
-                                .and_then(|(read, write)| {
-                                    u64::from(tokens).checked_add(read)?.checked_add(write)
-                                })
-                                .and_then(|total| u32::try_from(total).ok());
+                        if let Some(usage) = value.pointer("/message/usage") {
+                            usage_valid &=
+                                update_usage_count(usage, "input_tokens", &mut uncached_input);
+                            usage_valid &= update_usage_count(
+                                usage,
+                                "cache_read_input_tokens",
+                                &mut cache_read,
+                            );
+                            usage_valid &= update_usage_count(
+                                usage,
+                                "cache_creation_input_tokens",
+                                &mut cache_creation,
+                            );
+                            usage_valid &=
+                                update_usage_count(usage, "output_tokens", &mut output_tokens);
                         }
                     }
                     "content_block_delta" => {
@@ -303,20 +304,30 @@ impl AnthropicProvider {
                         }
                     }
                     "message_delta" => {
-                        if let Some(tokens) = value
-                            .pointer("/usage/output_tokens")
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u32::try_from(v).ok())
-                        {
-                            output_tokens = Some(tokens);
+                        if let Some(usage) = value.get("usage") {
+                            usage_valid &=
+                                update_usage_count(usage, "input_tokens", &mut uncached_input);
+                            usage_valid &= update_usage_count(
+                                usage,
+                                "cache_read_input_tokens",
+                                &mut cache_read,
+                            );
+                            usage_valid &= update_usage_count(
+                                usage,
+                                "cache_creation_input_tokens",
+                                &mut cache_creation,
+                            );
+                            usage_valid &=
+                                update_usage_count(usage, "output_tokens", &mut output_tokens);
                         }
                         if let Some(reason) =
                             value.pointer("/delta/stop_reason").and_then(Value::as_str)
                         {
-                            output_tokens = value
+                            terminal_usage = value
                                 .pointer("/usage/output_tokens")
                                 .and_then(Value::as_u64)
-                                .and_then(|tokens| u32::try_from(tokens).ok());
+                                .and_then(|tokens| u32::try_from(tokens).ok())
+                                .is_some();
                             if reason == "refusal" {
                                 refused = true;
                                 return Ok(true);
@@ -357,12 +368,20 @@ impl AnthropicProvider {
             })
             .await;
 
+        let input_tokens = uncached_input.and_then(|input| {
+            input
+                .checked_add(cache_read.unwrap_or(0))?
+                .checked_add(cache_creation.unwrap_or(0))
+        });
         if input_tokens.is_some() || output_tokens.is_some() {
             emit(Event::Usage(Usage {
                 input_tokens,
                 output_tokens,
                 image_units: estimate.image_units,
-                final_report: message_stopped && !cache_write,
+                final_report: message_stopped
+                    && terminal_usage
+                    && usage_valid
+                    && cache_creation == Some(0),
             }));
         }
 
@@ -396,6 +415,22 @@ impl AnthropicProvider {
         cancel.check()?;
         Ok(reason)
     }
+}
+
+/// Anthropic message_delta usage is cumulative and may update the input as well
+/// as the output counters. Preserve known counts when a later field is malformed.
+fn update_usage_count(usage: &Value, name: &str, count: &mut Option<u32>) -> bool {
+    let Some(value) = usage.get(name) else {
+        return true;
+    };
+    let Some(value) = value.as_u64().and_then(|value| u32::try_from(value).ok()) else {
+        return false;
+    };
+    if count.is_some_and(|previous| value < previous) {
+        return false;
+    }
+    *count = Some(value);
+    true
 }
 
 fn vision_limits() -> ImageLimits {

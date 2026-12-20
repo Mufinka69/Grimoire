@@ -570,6 +570,7 @@ pub(crate) struct OllamaOcrManifestDto {
     pub price_version: Option<String>,
     pub policy_version: String,
     pub schema_version: String,
+    pub request_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -854,6 +855,7 @@ fn manifest_dto(prepared: &PreparedOcr) -> OllamaOcrManifestDto {
         price_version: manifest.price_version.clone(),
         policy_version: manifest.policy_version.clone(),
         schema_version: manifest.schema_version.clone(),
+        request_version: manifest.request_version.clone(),
     }
 }
 
@@ -881,13 +883,14 @@ pub(crate) fn run_ollama_ocr_dto(
             config_err.clone(),
         ));
     }
-    run_ocr_dto(&state.queue, input, false)
+    run_ocr_dto(&state.queue, input, false, |_| Ok(true))
 }
 
 fn run_ocr_dto(
     queue: &Mutex<OcrQueue>,
     input: RunOllamaOcrInput,
     cloud: bool,
+    confirm: impl FnOnce(&PendingOcr) -> Result<bool, OcrCommandError>,
 ) -> Result<OllamaOcrRunDto, OcrCommandError> {
     if !input.confirmed_by_user {
         return Err(OcrCommandError::new(
@@ -927,12 +930,21 @@ fn run_ocr_dto(
         queue.active.insert(attempt_id, entry.clone());
         entry
     };
-    let started_at = Instant::now();
     let result = (|| -> Result<OllamaOcrRunDto, OcrCommandError> {
         let approval = entry
             .chat
             .approve_ocr(&entry.prepared)
             .map_err(|err| map_run_failure(err, cloud))?;
+        if !confirm(&entry)? {
+            return Err(map_run_failure(Failure::Cancelled, cloud));
+        }
+        if cloud && !cloud_price_current(&entry.prepared.manifest().target.model) {
+            return Err(OcrCommandError::new(
+                "priceChanged",
+                "Cennik modelu wymaga ponownej weryfikacji.",
+            ));
+        }
+        let started_at = Instant::now();
         let outcome = entry
             .chat
             .send_ocr(&entry.prepared, approval)
@@ -1177,6 +1189,7 @@ pub(crate) struct CloudOcrState {
     request_budget: u64,
     session: Mutex<Option<Arc<Chat<'static, ProviderRegistry>>>>,
     queue: Mutex<OcrQueue>,
+    confirming: Mutex<()>,
 }
 
 impl Default for CloudOcrState {
@@ -1196,6 +1209,7 @@ impl Default for CloudOcrState {
             request_budget,
             session: Mutex::new(None),
             queue: Mutex::new(OcrQueue::default()),
+            confirming: Mutex::new(()),
         }
     }
 }
@@ -1216,6 +1230,7 @@ impl CloudOcrState {
             request_budget,
             session: Mutex::new(None),
             queue: Mutex::new(OcrQueue::default()),
+            confirming: Mutex::new(()),
         }
     }
 
@@ -1279,6 +1294,7 @@ fn map_run_failure(error: Failure, cloud: bool) -> OcrCommandError {
             "budget",
             "Przekroczono limit kosztu żądania lub pozostały budżet sesji OCR.",
         ),
+        Failure::Cancelled => OcrCommandError::new("cancelled", "Anulowano żądanie OCR."),
         Failure::Credential(err) => {
             let error: super::secrets_commands::CredentialCommandError = err.into();
             OcrCommandError::new(error.code, error.message)
@@ -1393,9 +1409,18 @@ pub(crate) async fn ai_ocr_cloud_prepare_manifest(
     .await
 }
 
+#[cfg(test)]
 pub(super) fn run_cloud_ocr(
     state: &CloudOcrState,
     input: RunOllamaOcrInput,
+) -> Result<OllamaOcrRunDto, OcrCommandError> {
+    run_cloud_ocr_with_confirmation(state, input, |_| Ok(true))
+}
+
+pub(super) fn run_cloud_ocr_with_confirmation(
+    state: &CloudOcrState,
+    input: RunOllamaOcrInput,
+    confirm: impl FnOnce(&Arc<PreparedOcr>) -> Result<bool, OcrCommandError>,
 ) -> Result<OllamaOcrRunDto, OcrCommandError> {
     let id = Uuid::parse_str(&input.attempt_id)
         .map_err(|_| OcrCommandError::new("invalidRequest", "Błędny identyfikator próby."))?;
@@ -1414,25 +1439,153 @@ pub(super) fn run_cloud_ocr(
         }
         if let Some(entry) = queue.pending.get(&id)
             && (state.request_budget == 0
-                || entry.prepared.manifest().reserved_microusd > state.request_budget)
+                || entry.prepared.manifest().reserved_microusd > state.request_budget
+                || entry.prepared.manifest().reserved_microusd
+                    > entry.chat.remaining_budget().map_err(map_chat_failure)?)
         {
             return Err(map_run_failure(Failure::Budget, true));
         }
     }
-    run_ocr_dto(&state.queue, input, true)
+    run_ocr_dto(&state.queue, input, true, |entry| confirm(&entry.prepared))
 }
 
 #[tauri::command]
 pub(crate) async fn ai_ocr_cloud_run(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<CloudOcrState>>,
     input: RunOllamaOcrInput,
 ) -> Result<OllamaOcrRunDto, OcrCommandError> {
     let state = Arc::clone(state.inner());
     spawn_os_blocking(
-        move || run_cloud_ocr(&state, input),
+        move || {
+            run_cloud_ocr_with_confirmation(&state, input, |prepared| {
+                let _guard = state
+                    .confirming
+                    .try_lock()
+                    .map_err(|_| map_chat_failure(Failure::Busy))?;
+                confirm_cloud_in_native_window(window, Arc::clone(prepared))
+            })
+        },
         OcrCommandError::new("storageUnavailable", "Przerwano próbę OCR."),
     )
     .await
+}
+
+/// A renderer that can invoke IPC can also forge its checkbox value. Only a
+/// response to this native dialog authorizes the already claimed manifest.
+#[cfg(target_os = "linux")]
+fn confirm_cloud_in_native_window(
+    window: tauri::WebviewWindow,
+    prepared: Arc<PreparedOcr>,
+) -> Result<bool, OcrCommandError> {
+    use gtk::{
+        Dialog, DialogFlags, Label, ResponseType,
+        gdk_pixbuf::{Colorspace, Pixbuf},
+        glib,
+        prelude::*,
+    };
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    let unavailable = || {
+        OcrCommandError::new(
+            "unapproved",
+            "Nie można wyświetlić natywnego potwierdzenia OCR.",
+        )
+    };
+    let (send, receive) = std::sync::mpsc::channel();
+    let parent = window.clone();
+    let cancel = Arc::clone(&prepared.cancel);
+    let pixels = prepared.image.cloud_preview_rgb()?;
+    window.run_on_main_thread(move || {
+        if prepared.cancel.is_cancelled() {
+            let _ = send.send(false);
+            return;
+        }
+        let Ok(parent) = parent.gtk_window() else {
+            let _ = send.send(false);
+            return;
+        };
+        let manifest = prepared.manifest();
+        let bytes = glib::Bytes::from_owned(pixels);
+        let full = Pixbuf::from_bytes(&bytes, Colorspace::Rgb, false, 8,
+            manifest.width as i32, manifest.height as i32, manifest.width as i32 * 3);
+        let scale = (580.0 / f64::from(full.width())).min(360.0 / f64::from(full.height())).min(1.0);
+        let Some(pixbuf) = full.scale_simple((f64::from(full.width()) * scale).round().max(1.0) as i32,
+            (f64::from(full.height()) * scale).round().max(1.0) as i32, gtk::gdk_pixbuf::InterpType::Bilinear) else {
+            let _ = send.send(false);
+            return;
+        };
+        let dialog = Dialog::with_buttons(
+            Some("Potwierdź wysłanie zdjęcia do API"), Some(&parent),
+            DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
+            &[("Anuluj", ResponseType::Cancel), ("Wyślij zdjęcie", ResponseType::Accept)],
+        );
+        dialog.set_default_response(ResponseType::Cancel);
+        let area = dialog.content_area();
+        area.set_spacing(8);
+        area.set_border_width(12);
+        let label = Label::new(Some(&format!(
+            "Odbiorca: {} / {} / {}\nKadr PNG: {} × {} px, {} B\nSHA-256: {}\nPolecenie transkrypcji: {} / {} / {}\nLimit wyjścia: {} tokenów · szacunek: {} mikroUSD · rezerwacja: {} mikroUSD\nCennik: {}. Żądanie może być płatne także po anulowaniu.",
+            manifest.target.provider, manifest.target.recipient, manifest.target.model,
+            manifest.width, manifest.height, manifest.byte_length, manifest.image_sha256,
+            manifest.policy_version, manifest.schema_version, manifest.request_version.as_deref().unwrap_or("—"), manifest.output_cap,
+            manifest.cost_estimate_microusd.unwrap_or(0), manifest.reserved_microusd, manifest.price_version.as_deref().unwrap_or("—"),
+        )));
+        label.set_line_wrap(true);
+        label.set_max_width_chars(72);
+        label.set_xalign(0.0);
+        area.pack_start(&label, false, false, 0);
+        let image = gtk::Image::from_pixbuf(Some(&pixbuf));
+        let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        scroll.set_min_content_width(580);
+        scroll.set_min_content_height(360);
+        scroll.add(&image);
+        area.pack_start(&scroll, true, true, 0);
+        let original = gtk::CheckButton::with_label("Pokaż obraz w pełnym rozmiarze");
+        original.connect_toggled(move |check| {
+            image.set_from_pixbuf(Some(if check.is_active() { &full } else { &pixbuf }));
+        });
+        area.pack_start(&original, false, false, 0);
+        let send = Rc::new(RefCell::new(Some(send)));
+        let response = Rc::clone(&send);
+        let response_cancel = Arc::clone(&prepared.cancel);
+        dialog.connect_response(move |dialog, choice| {
+            if let Some(send) = response.borrow_mut().take() {
+                let _ = send.send(choice == ResponseType::Accept && !response_cancel.is_cancelled());
+            }
+            dialog.hide();
+        });
+        dialog.show_all();
+        let expires = Instant::now() + Duration::from_secs(120);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            if send.borrow().is_some() && !prepared.cancel.is_cancelled() && Instant::now() < expires {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(send) = send.borrow_mut().take() {
+                let _ = send.send(false);
+            }
+            dialog.close();
+            glib::ControlFlow::Break
+        });
+    }).map_err(|_| unavailable())?;
+    match receive.recv_timeout(Duration::from_secs(121)) {
+        Ok(approved) => Ok(approved && !cancel.is_cancelled()),
+        Err(_) => {
+            cancel.cancel();
+            Err(unavailable())
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn confirm_cloud_in_native_window(
+    _: tauri::WebviewWindow,
+    _: Arc<PreparedOcr>,
+) -> Result<bool, OcrCommandError> {
+    Err(OcrCommandError::new(
+        "unapproved",
+        "Natywne potwierdzenie OCR jest niedostępne na tej platformie.",
+    ))
 }
 
 #[tauri::command]
@@ -1543,8 +1696,8 @@ mod tests {
             output_cap: 500,
         })
         .unwrap();
-        // 300x200 <= 384x384 -> flat 258 Gemini tokens.
-        assert_eq!(est_gemini.image_units, Some(258));
+        // Gemini 3/4 high-resolution image estimate is independent of dimensions.
+        assert_eq!(est_gemini.image_units, Some(1120));
         assert!(est_gemini.cost_estimate_microusd.unwrap() > 0);
 
         let est_ollama = estimate_ocr_dto(EstimateOcrInput {

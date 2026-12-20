@@ -10,10 +10,14 @@ Security & scientific integrity invariants:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
-FORBIDDEN_GROUND_TRUTH_MARKERS = ("qwen", "ollama", "qwen3-vl", "local-ocr-draft")
+FORBIDDEN_GROUND_TRUTH_MARKERS = (
+    "qwen", "ollama", "local-ocr-draft", "cloud-ocr", "claude-", "gemini-",
+    "claude sonnet", "claude opus", "gemini 4", "gemini 3",
+)
 
 
 class ReferenceImportError(ValueError):
@@ -29,6 +33,8 @@ def _assert_not_model_generated(meta: dict[str, Any], path_label: str) -> None:
         str(meta.get("model", "")),
     ]
     joined = " ".join(fields).lower()
+    if re.search(r"\bgpt[- ]?\d", joined):
+        raise ReferenceImportError(f"Refusing reference '{path_label}': model-generated GPT reference.")
     for marker in FORBIDDEN_GROUND_TRUTH_MARKERS:
         if marker in joined:
             raise ReferenceImportError(
@@ -79,7 +85,7 @@ def _normalize_reference_entry(
         "sourceSha256": manifest_item["sha256"],
         "sha256Verified": ref_sha == manifest_item["sha256"],
         "annotator": str(raw.get("annotator") or raw.get("author") or "external-reviewer"),
-        "ownerVerified": bool(raw.get("ownerVerified", False)),
+        "ownerVerified": raw.get("ownerVerified") is True,
         "latex": latex,
         "blocks": blocks if isinstance(blocks, list) else None,
         "illegibleSpans": raw.get("illegibleSpans", []),
@@ -88,7 +94,7 @@ def _normalize_reference_entry(
     }
 
 
-def load_references(dataset_root: Path) -> dict[str, Any]:
+def load_references(dataset_root: Path, split: str | None = None) -> dict[str, Any]:
     """Load and validate independent reference transcriptions from dataset_root/reference/.
 
     Supported layouts inside `private_ocr_dataset/reference/`:
@@ -99,6 +105,8 @@ def load_references(dataset_root: Path) -> dict[str, Any]:
     manifest_path = dataset_root / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest_by_id = {item["id"]: item for item in manifest["items"]}
+    selected_ids = {item_id for item_id, item in manifest_by_id.items()
+                    if split is None or item["split"] == split}
 
     ref_dir = dataset_root / "reference"
     loaded: dict[str, dict[str, Any]] = {}
@@ -111,6 +119,8 @@ def load_references(dataset_root: Path) -> dict[str, Any]:
                 doc = json.loads(unified.read_text(encoding="utf-8"))
                 _assert_not_model_generated(doc if isinstance(doc, dict) else {}, unified.name)
                 for entry in doc.get("items", []):
+                    if entry.get("id") in manifest_by_id and entry["id"] not in selected_ids:
+                        continue
                     norm = _normalize_reference_entry(entry, manifest_by_id, unified.name)
                     loaded[norm["id"]] = norm
             except Exception as exc:
@@ -119,10 +129,14 @@ def load_references(dataset_root: Path) -> dict[str, Any]:
         for json_file in sorted(ref_dir.glob("*.json")):
             if json_file.name in ("references.json", "SCHEMA.json") or json_file.name.endswith(".meta.json"):
                 continue
+            if json_file.stem in manifest_by_id and json_file.stem not in selected_ids:
+                continue
             try:
                 entry = json.loads(json_file.read_text(encoding="utf-8"))
                 if "id" not in entry:
                     entry["id"] = json_file.stem
+                if entry["id"] in manifest_by_id and entry["id"] not in selected_ids:
+                    continue
                 norm = _normalize_reference_entry(entry, manifest_by_id, json_file.name)
                 loaded[norm["id"]] = norm
             except Exception as exc:
@@ -130,7 +144,7 @@ def load_references(dataset_root: Path) -> dict[str, Any]:
 
         for tex_file in sorted(ref_dir.glob("*.tex")):
             item_id = tex_file.stem
-            if item_id in loaded or item_id not in manifest_by_id:
+            if item_id in loaded or item_id not in selected_ids:
                 continue
             meta_file = ref_dir / f"{item_id}.meta.json"
             if not meta_file.is_file():
@@ -145,7 +159,7 @@ def load_references(dataset_root: Path) -> dict[str, Any]:
             except Exception as exc:
                 errors.append(str(exc))
 
-    total = len(manifest_by_id)
+    total = len(selected_ids)
     verified_count = sum(1 for r in loaded.values() if r["ownerVerified"] and r["sha256Verified"])
     if not loaded:
         status = "reference_pending"

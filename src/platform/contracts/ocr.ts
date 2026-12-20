@@ -128,6 +128,7 @@ export interface OllamaOcrManifest {
   readonly priceVersion?: string;
   readonly policyVersion: string;
   readonly schemaVersion: string;
+  readonly requestVersion?: string | null;
 }
 
 export interface OllamaBridgeStatus {

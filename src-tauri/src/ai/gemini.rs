@@ -168,6 +168,7 @@ impl GeminiProvider {
             },
         });
         if matches!(request.input, Input::Transcribe { .. }) {
+            payload["generationConfig"]["mediaResolution"] = json!("MEDIA_RESOLUTION_HIGH");
             payload["generationConfig"]["responseMimeType"] = json!("application/json");
             payload["generationConfig"]["responseJsonSchema"] =
                 super::http_stream::cloud_ocr_json_schema();
@@ -216,7 +217,9 @@ impl GeminiProvider {
         let status = response.status();
         let headers = response.headers().clone();
         if !status.is_success() {
-            return Err(map_http_error(status, &headers, response, deadline).await);
+            return Err(
+                race_cancel(cancel, map_http_error(status, &headers, response, deadline)).await?,
+            );
         }
 
         cancel.check()?;
@@ -239,7 +242,7 @@ impl GeminiProvider {
                     serde_json::from_str(trimmed).map_err(|_| ProviderError::MalformedResponse)?;
 
                 if let Some(mut usage) = extract_usage(&value, estimate.image_units) {
-                    usage.final_report = stop_reason.is_some()
+                    usage.final_report &= stop_reason.is_some()
                         || value
                             .pointer("/candidates/0/finishReason")
                             .and_then(Value::as_str)
@@ -248,6 +251,14 @@ impl GeminiProvider {
                             .pointer("/promptFeedback/blockReason")
                             .and_then(Value::as_str)
                             .is_some();
+                    if let Some(previous) = &final_usage
+                        && (previous.input_tokens > usage.input_tokens
+                            || previous.output_tokens > usage.output_tokens)
+                    {
+                        usage.final_report = false;
+                        usage.input_tokens = usage.input_tokens.max(previous.input_tokens);
+                        usage.output_tokens = usage.output_tokens.max(previous.output_tokens);
+                    }
                     final_usage = Some(usage);
                 }
                 if value.get("error").is_some() {
@@ -266,6 +277,22 @@ impl GeminiProvider {
                 }
 
                 if let Some(candidate) = value.pointer("/candidates/0") {
+                    if is_ocr
+                        && value["candidates"]
+                            .as_array()
+                            .is_some_and(|candidates| candidates.len() != 1)
+                    {
+                        return Err(ProviderError::MalformedResponse);
+                    }
+                    if stop_reason.is_some()
+                        && (candidate.get("finishReason").is_some()
+                            || candidate
+                                .pointer("/content/parts")
+                                .and_then(Value::as_array)
+                                .is_some_and(|parts| !parts.is_empty()))
+                    {
+                        return Err(ProviderError::MalformedResponse);
+                    }
                     if let Some(parts) = candidate
                         .pointer("/content/parts")
                         .and_then(Value::as_array)
@@ -347,9 +374,22 @@ fn extract_usage(payload: &Value, image_units: Option<u32>) -> Option<Usage> {
         Some(value) => value.as_u64(),
         None => Some(0),
     };
-    let output_tokens = candidate_tokens
+    let component_output = candidate_tokens
         .zip(thought_tokens)
-        .and_then(|(tokens, thoughts)| tokens.checked_add(thoughts))
+        .and_then(|(tokens, thoughts)| tokens.checked_add(thoughts));
+    let total_output = usage
+        .get("totalTokenCount")
+        .and_then(Value::as_u64)
+        .and_then(|total| total.checked_sub(u64::from(input_tokens.unwrap_or(0))));
+    let tools_absent = usage
+        .get("toolUsePromptTokenCount")
+        .is_none_or(|v| v.as_u64() == Some(0));
+    let complete = tools_absent && component_output.is_some() && component_output == total_output;
+    // Keep the larger known counter for conservative settlement when a provider
+    // supplies inconsistent cumulative usage. Never refund from such a report.
+    let output_tokens = component_output
+        .max(total_output)
+        .or(candidate_tokens)
         .and_then(|tokens| u32::try_from(tokens).ok());
     if input_tokens.is_none() && output_tokens.is_none() {
         return None;
@@ -358,7 +398,7 @@ fn extract_usage(payload: &Value, image_units: Option<u32>) -> Option<Usage> {
         input_tokens,
         output_tokens,
         image_units,
-        final_report: false,
+        final_report: complete,
     })
 }
 
@@ -369,7 +409,7 @@ fn vision_limits() -> ImageLimits {
         max_edge: ocr::MAX_EDGE,
         max_pixels: ocr::MAX_PIXELS,
         media_types: vec![ImageMediaType::Png, ImageMediaType::Jpeg],
-        token_model: ImageTokenModel::GeminiAspectTiles,
+        token_model: ImageTokenModel::GeminiHighResolution,
     }
 }
 

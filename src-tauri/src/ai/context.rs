@@ -206,6 +206,8 @@ pub struct OcrManifest {
     pub model_version: Option<String>,
     pub policy_version: String,
     pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_version: Option<String>,
     pub image_sha256: String,
     pub media_type: String,
     pub width: u32,

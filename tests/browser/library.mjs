@@ -144,15 +144,41 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await keys(Escape);
   await gone("dialog");
 
-  // v10.3.1: Folder navigation via terminal-style breadcrumbs, no ArrowUp, separated selection vs expansion, scroll/layout stability.
+  // Folder activation toggles expansion while keeping breadcrumbs and layout stable.
   const breadcrumbText = () => evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].map(b => b.textContent.trim()).join(" / ")');
   assert.equal(await evaluate('Boolean(document.querySelector("[aria-label=\'W górę\']"))'), false);
   const scrollTopBefore = await evaluate('document.querySelector(".library-scroll").getBoundingClientRect().top');
-  await click(item("Analiza"));
-  // Single click selects folder without collapsing it!
+  const expandedState = name => evaluate(node(item(name)) + '.getAttribute("aria-expanded")');
+  const mouseClick = async selector => {
+    const position = JSON.parse(await evaluate(`(() => {
+      const el = ${node(selector)};
+      el.scrollIntoView({block:"nearest"});
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return JSON.stringify({type:"pointerMove", x:Math.floor(x+width/2), y:Math.floor(y+height/2)});
+    })()`));
+    await pointer([position, {type:"pointerDown", button:0}, {type:"pointerUp", button:0}]);
+  };
+  await mouseClick(item("Analiza") + " span");
   assert.equal(await evaluate(node(item("Analiza")) + '.getAttribute("aria-selected")'), "true");
-  assert.equal(await evaluate(node(item("Analiza")) + '.getAttribute("aria-expanded")'), "true");
+  assert.equal(await expandedState("Analiza"), "false");
+  await gone(item("Wektory"));
   assert.equal(await breadcrumbText(), "Biblioteka / Analiza");
+  await mouseClick(item("Analiza") + " .icon-folder");
+  await visible(item("Wektory"));
+  assert.equal(await expandedState("Analiza"), "true");
+  await mouseClick('[aria-label="Opcje Analiza"]');
+  await visible('[role=menu]');
+  assert.equal(await expandedState("Analiza"), "true");
+  await keys(Escape);
+  await gone('[role=menu]');
+  await context("Analiza");
+  assert.equal(await expandedState("Analiza"), "true");
+  await keys(Escape);
+  await gone('[role=menu]');
+  // An attempted drag into its own descendant must not toggle the source folder.
+  await drag("Analiza", "Wektory");
+  await waitFor('document.querySelector("[role=alert]")?.textContent.includes("podfolderu")');
+  assert.equal(await expandedState("Analiza"), "true");
   assert.equal(await evaluate('document.querySelectorAll(".library-breadcrumbs .breadcrumb-sep").length'), 1);
   assert.equal(await evaluate('document.querySelector(".library-scroll").getBoundingClientRect().top'), scrollTopBefore);
   // Click chevron on Algebra to collapse it without changing selected folder (Analiza)!
@@ -169,7 +195,8 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await evaluate('document.querySelector(".library-scroll").scrollTop = 36');
   const savedScroll = await evaluate('document.querySelector(".library-scroll").scrollTop');
   assert.ok(savedScroll > 0, "Library list must be scrolled for stability check");
-  await click(item("Algebra"));
+  await evaluate(node(item("Algebra")) + '.focus({preventScroll:true})');
+  await keys(" ");
   assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
   await evaluate('[...document.querySelectorAll(".library-breadcrumbs .breadcrumb-item")].find(b => b.textContent.trim() === "Biblioteka").click()');
   assert.equal(await evaluate('document.querySelector(".library-scroll").scrollTop'), savedScroll);
@@ -296,6 +323,7 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   await waitFor('document.querySelector("#document-title").textContent === "Granice ciągów"');
   await keys(["b", Ctrl]);
   await waitFor('document.querySelector("#library-panel").hidden');
+  await waitFor('document.activeElement.matches(\'button[aria-controls="library-panel"]\')');
   await keys(["p", Ctrl]);
   await waitFor('document.activeElement.type === "search"');
   await keys(..."wektor");
@@ -347,8 +375,13 @@ export async function checkLibrary({ evaluate, focus, keys, openPage, waitFor, p
   })()`), true);
   await keys("\uE014");
   assert.equal(await evaluate('JSON.parse(localStorage.getItem("mathnotes.library.expanded")).length >= 2'),true);
+  await click(item("Analiza"));
+  assert.equal(await expandedState("Analiza"), "false");
+  const savedExpansion = await evaluate('localStorage.getItem("mathnotes.library.expanded")');
   await openPage("/", 1280, 800);
   await waitFor('document.querySelector(".separator-left")?.getAttribute("aria-valuenow") === "192"');
+  // Memory items are recreated on reload. Persisted expansion IDs must survive it.
+  assert.equal(await evaluate('localStorage.getItem("mathnotes.library.expanded")'), savedExpansion);
   assert.equal(await evaluate(`(async () => {
     const { pages, treeIndex } = await import("/src/features/library/tree.ts");
     const folders = Array.from({length: 700}, (_, i) => ({ id: String(i), title: "F" + i, parentId: i ? String(i-1) : null }));

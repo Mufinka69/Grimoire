@@ -61,6 +61,16 @@ try {
   await click("Wczytaj próbkę");
   await waitFor("document.querySelector('canvas')?.width === 960");
   assert.equal(await evaluate("document.querySelector('canvas').getContext('2d').getImageData(0,0,1,1).data[3]"), 255);
+  // The fit view must show the entire portrait image, including its bottom edge.
+  await click("Obróć +90°");
+  await waitFor("document.querySelector('figcaption')?.textContent.includes('obrót 90°')");
+  assert.equal(await evaluate(`(() => {
+    const canvas = document.querySelector('.ocr-raster canvas').getBoundingClientRect();
+    const viewport = document.querySelector('.ocr-viewport').getBoundingClientRect();
+    return canvas.top >= viewport.top && canvas.bottom <= viewport.bottom + 1;
+  })()`), true);
+  await click("Resetuj kadr");
+  await waitFor("document.querySelector('canvas')?.width === 960");
   await click("Pokaż transkrypcję testową");
   await waitFor("Boolean(document.querySelector('.ocr-markers rect'))");
   assert.match(await evaluate(source), /W dowodzie użyję dwóch równości\./);
@@ -174,6 +184,8 @@ try {
     }],
   });
   await waitFor("Boolean(document.querySelector('.ocr-crop-confirm'))");
+  await click("Pokaż transkrypcję testową");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('niezastosowany kadr')");
   await click("Zastosuj zaznaczony kadr");
   await waitFor("document.querySelector('figcaption')?.textContent.includes('kadr ')");
   await click("Resetuj kadr");
@@ -205,13 +217,14 @@ try {
   await click("Pokaż transkrypcję testową");
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('nie obsługuje wejścia obrazowego')");
 
-  // Switch to Google Gemini model -> exact Gemini 258-token estimate & cennik displayed.
+  // Gemini 3/4 high-resolution image estimate and price version.
   await evaluate(`(() => {
     const sel = document.querySelector('select[aria-label="Dostawca i model OCR"]');
     sel.value = 'gemini::generativelanguage.googleapis.com::gemini-3.8-flash';
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await waitFor("document.querySelector('.ocr-estimate-row')?.textContent.includes('2026-12-12-intro')");
+  assert.match(await evaluate("document.querySelector('.ocr-estimate-row').textContent"), /1120 tok\. obrazu/);
 
   // Switch to local Ollama model -> 0 USD estimate displayed.
   await evaluate(`(() => {
@@ -230,6 +243,22 @@ try {
   await waitFor("document.querySelector('.ocr-estimate-row')?.textContent.includes('2026-12-12')");
   await click("Wyślij do wybranego modelu");
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('jawne zatwierdzenie')");
+  await evaluate("document.querySelector('.ocr-approval-check input').click()");
+  await evaluate(`(() => {
+    document.querySelector('.ocr-advanced').open = true;
+    const width = document.querySelectorAll('.ocr-crop-row input')[2];
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(width, '500');
+    width.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('.ocr-approval-check input').disabled && !document.querySelector('.ocr-approval-check input').checked");
+  await click("Wyślij do wybranego modelu");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('niezastosowany kadr')");
+  await click("Zastosuj kadr");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('wykracza poza wymiary')");
+  assert.equal(await evaluate("document.querySelector('.ocr-approval-check input').checked"), false);
+  await click("Anuluj zmiany kadru");
+  await waitFor("!document.querySelector('.ocr-approval-check input').disabled");
+  assert.equal(await evaluate("document.querySelector('.ocr-approval-check input').checked"), false);
   await evaluate("document.querySelector('.ocr-approval-check input').click()");
   await click("Wyślij do wybranego modelu");
   await waitFor("document.querySelector('[role=alert]')?.textContent.includes('zablokowana w trybie testowym')");
@@ -269,6 +298,23 @@ try {
   await waitFor("document.querySelector('.ocr-history-panel summary')?.textContent.includes('(2)')");
   await evaluate("document.querySelector('.ocr-history-panel summary').click()");
   await waitFor("Boolean(document.querySelector('.ocr-compare-grid'))");
+
+  // Oversized annotations and appending another OCR result must preserve the entire draft.
+  const atLimit = "a".repeat(262138) + "😀TAIL";
+  await setEditorValue(atLimit);
+  await evaluate("document.querySelector('textarea').setSelectionRange(2, 5)");
+  await click("Oznacz niepewny fragment");
+  await waitFor("document.querySelector('[role=alert]')?.textContent.includes('limit długości')");
+  assert.equal(await evaluate(`${editorVal}.slice(-6)`), "😀TAIL");
+  assert.equal(await evaluate(`${editorVal}.length`), atLimit.length);
+  await click("Dołącz na końcu");
+  assert.equal(await evaluate(`${editorVal}.length`), atLimit.length);
+  assert.equal(await evaluate("Boolean(document.querySelector('.ocr-pending-run-banner'))"), true);
+  await setEditorValue("$x+y$");
+  await evaluate("document.querySelector('textarea').setSelectionRange(1, 2)");
+  await click("Oznacz niepewny fragment");
+  assert.match(await evaluate(editorVal), /^\$x\+y\$\n% \[niepewny fragment:/);
+  await setEditorValue(manualWithFlag);
 
   // v10.3.1 OCR ergonomic close, Escape, unsaved transcription guard & abort on close.
   assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Powrót')"), false);

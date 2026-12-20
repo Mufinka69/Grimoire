@@ -54,6 +54,8 @@ function isEscaped(source: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
+const MAX_STRUCTURAL_DIAGNOSTICS = 200;
+
 function scanDocumentStructure(source: string): LatexDiagnostic[] {
   const diagnostics: LatexDiagnostic[] = [];
   const braceStack: number[] = [];
@@ -61,6 +63,9 @@ function scanDocumentStructure(source: string): LatexDiagnostic[] {
   let i = 0;
 
   while (i < source.length) {
+    // Imported or model-generated text can contain hundreds of thousands of
+    // stray delimiters. The document is already invalid at this point.
+    if (diagnostics.length >= MAX_STRUCTURAL_DIAGNOSTICS) return diagnostics;
     const ch = source[i];
     // Skip `%` comments up to end of line.
     if (ch === "%" && !isEscaped(source, i)) {
@@ -148,6 +153,7 @@ function scanDocumentStructure(source: string): LatexDiagnostic[] {
   }
 
   for (const openIdx of braceStack) {
+    if (diagnostics.length >= MAX_STRUCTURAL_DIAGNOSTICS) return diagnostics;
     const { line, column } = offsetToLineCol(source, openIdx);
     diagnostics.push({
       severity: "syntax",
@@ -163,6 +169,7 @@ function scanDocumentStructure(source: string): LatexDiagnostic[] {
   }
 
   for (const unclosed of envStack) {
+    if (diagnostics.length >= MAX_STRUCTURAL_DIAGNOSTICS) return diagnostics;
     const { line, column } = offsetToLineCol(source, unclosed.start);
     diagnostics.push({
       severity: "syntax",

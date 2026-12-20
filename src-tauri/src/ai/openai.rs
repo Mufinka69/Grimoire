@@ -226,7 +226,9 @@ impl OpenAiProvider {
         let status = response.status();
         let headers = response.headers().clone();
         if !status.is_success() {
-            return Err(map_http_error(status, &headers, response, deadline).await);
+            return Err(
+                race_cancel(cancel, map_http_error(status, &headers, response, deadline)).await?,
+            );
         }
 
         cancel.check()?;
@@ -281,15 +283,22 @@ impl OpenAiProvider {
                         refused = true;
                     }
                     "response.completed" => {
-                        let resp = value.get("response").unwrap_or(&value);
+                        let resp = value
+                            .get("response")
+                            .ok_or(ProviderError::MalformedResponse)?;
                         if let Some(usage) = extract_usage(resp, estimate.image_units, true) {
                             final_usage = Some(usage);
+                        }
+                        if resp.get("status").and_then(Value::as_str) != Some("completed") {
+                            return Err(ProviderError::MalformedResponse);
                         }
                         stop_reason = Some(StopReason::Complete);
                         return Ok(false);
                     }
                     "response.incomplete" => {
-                        let resp = value.get("response").unwrap_or(&value);
+                        let resp = value
+                            .get("response")
+                            .ok_or(ProviderError::MalformedResponse)?;
                         if let Some(usage) = extract_usage(resp, estimate.image_units, true) {
                             final_usage = Some(usage);
                         }
@@ -299,6 +308,11 @@ impl OpenAiProvider {
                             .unwrap_or("");
                         if reason == "content_filter" {
                             return Err(ProviderError::Refused);
+                        }
+                        if resp.get("status").and_then(Value::as_str) != Some("incomplete")
+                            || reason != "max_output_tokens"
+                        {
+                            return Err(ProviderError::MalformedResponse);
                         }
                         stop_reason = Some(StopReason::OutputLimit);
                         return Ok(false);
@@ -353,10 +367,18 @@ fn extract_usage(response: &Value, image_units: Option<u32>, final_report: bool)
         .get("input_tokens")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok());
-    let output_tokens = usage
+    let reported_output = usage
         .get("output_tokens")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok());
+    let total = usage.get("total_tokens").and_then(Value::as_u64);
+    let consistent_total = input_tokens
+        .zip(reported_output)
+        .is_some_and(|(input, output)| total == Some(u64::from(input) + u64::from(output)));
+    let total_output = total
+        .and_then(|total| total.checked_sub(u64::from(input_tokens.unwrap_or(0))))
+        .and_then(|value| u32::try_from(value).ok());
+    let output_tokens = reported_output.max(total_output);
     if input_tokens.is_none() && output_tokens.is_none() {
         return None;
     }
@@ -365,6 +387,7 @@ fn extract_usage(response: &Value, image_units: Option<u32>, final_report: bool)
         output_tokens,
         image_units,
         final_report: final_report
+            && consistent_total
             && usage
                 .pointer("/input_tokens_details/cache_write_tokens")
                 .is_none_or(|value| value.as_u64() == Some(0)),

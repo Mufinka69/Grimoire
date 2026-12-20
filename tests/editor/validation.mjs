@@ -134,4 +134,13 @@ import { validateLatexDocument } from "../../src/features/editor/latexValidation
   console.log("OK validation: nested $, unclosed brace, mismatched env, Polish in math, unclosed delimiter, env typo");
 }
 
+// An invalid model response at the OCR length limit has bounded diagnostics.
+{
+  const report = validateLatexDocument("}".repeat(256 * 1024));
+  assert.equal(report.status, "invalid");
+  assert.equal(report.syntaxErrors.length, 200);
+  assert.equal(report.syntaxErrors[0].code, "unmatchedBrace");
+  console.log("OK validation: bounded diagnostics for oversized invalid structure");
+}
+
 console.log("PASS LATEX VALIDATION SUITE");

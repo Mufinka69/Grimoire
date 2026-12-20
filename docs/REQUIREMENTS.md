@@ -21,6 +21,7 @@ Dokument opisuje docelowe zachowanie. Kolejność dostarczania określa [plan et
 | L2 | Czytnik pozwala przewijać, powiększać i wrócić na ostatnią stronę osobno dla każdego PDF. | Otworzyć dwa dokumenty, przejść na różne strony i wznowić czytanie po restarcie. Strona fizyczna pozostaje jednoznaczna także przy numeracji drukowanej zaczynającej się za okładką. |
 | L3 | Zaznaczenie tekstu można utrwalić i przekazać do czatu. | Zaznaczyć fragment obejmujący dwa wiersze, zmienić skalę, obrócić stronę i otworzyć dokument ponownie. Zaznaczenie nadal wskazuje te same słowa i stronę. |
 | L4 | Wyszukiwanie w PDF wskazuje stronę i fragment. Czytnik rozróżnia brak tekstu na skanie, brak wyniku oraz trwające indeksowanie. | Wyszukać polską frazę w książce oraz otworzyć skan bez warstwy tekstowej. Podczas indeksowania nadal można czytać, przejść do znalezionej strony i anulować pracę. |
+| L5 | Pojedyncze kliknięcie nazwy lub ikony folderu w drzewie przełącza rozwinięcie i ustawia folder aktywny. Strzałka osobno przełącza rozwinięcie. Menu i przeciąganie zachowują stan folderu. | Kliknąć nazwę i ikonę, sprawdzić ścieżkę, menu, drag and drop i klawiaturę, zamknąć i ponownie uruchomić aplikację z rozwiniętym lub zwiniętym folderem. |
 
 ## Asystent AI
 
@@ -50,6 +51,7 @@ Dokument opisuje docelowe zachowanie. Kolejność dostarczania określa [plan et
 | Q3 | Uruchomić kompilację i indeksowanie dużego PDF, rozpocząć odpowiedź AI, pisać i przewijać. Zmierzyć opóźnienie wejścia, pamięć całego drzewa procesów i czas anulowania na referencyjnym urządzeniu. Udokumentować rozmiary danych, limity i wyniki dla kompilacji wydaniowej. |
 | Q4 | Importowany tekst, PDF, zdjęcie i odpowiedź modelu są niezaufane. Próbki z instrukcją ujawnienia innego dokumentu oraz elementami aktywnymi pozostają danymi. Próba odczytu pliku spoza katalogu zadania, połączenia sieciowego lub przekroczenia limitu w kompilatorze musi zakończyć się w izolacji. Przy niedostępnej izolacji pełna kompilacja jest zablokowana. |
 | Q5 | Klucze API są przechowywane w systemowym magazynie sekretów, przekazywane do dostawcy przez warstwę natywną. Sprawdzić brak sekretu w repozytorium, SQLite, logach i odpowiedziach IPC. Przy niedostępnym magazynie interfejs pokazuje błąd konfiguracji. Sprawdzić brak niejawnej zmiany dostawcy oraz transmisji po anulowaniu przed wysyłką. |
+| Q6 | W Cloud OCR zgoda obejmuje rzeczywisty niezmienny kadr, odbiorcę, model i koszt, potwierdzone w natywnym oknie. Niezastosowany kadr wstrzymuje wysyłkę. Syntetyczne żądanie z samym `confirmedByUser: true`, bez potwierdzenia natywnego, pozostawia zero prób i zero wydatków. W razie niespójnego raportu tokenów, przerwania lub błędu rozliczenia nie zwalniać niepewnej rezerwy i uwzględnić znane przekroczenie. |
 
 ## Przyszłe wymagania wieloplatformowe i wielostronicowego OCR (P8–P10 · niezatwierdzone do bieżącej implementacji)
 
